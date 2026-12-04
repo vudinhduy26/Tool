@@ -1,0 +1,1537 @@
+from __future__ import annotations
+
+import copy
+import datetime
+import json
+import threading
+import time
+import tkinter as tk
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from tkinter import messagebox, scrolledtext, ttk
+from typing import Callable, Dict, List, Optional, Tuple
+import winsound
+
+import cv2
+import mss
+import numpy as np
+import win32api
+from PIL import Image, ImageTk
+
+from bag_config import BAG_CONFIG_PATH, TEMPLATES_DIR
+from config import APP_DIR, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
+from matcher import EvaluationResult, evaluate_ocr_lines, normalize_text
+from ocr_engine import VietnameseOCREngine
+from screen_selector import ScreenOverlaySelector
+from win_input import (
+    bring_window_to_front,
+    click_at,
+    drag_and_drop,
+    find_tngh_game_hwnd,
+    get_game_scale_factors,
+    get_virtual_screen_rect,
+    list_visible_windows,
+    move_to,
+    press_vk,
+    resolve_game_point,
+    resolve_game_region,
+    right_click,
+    snap_game_window,
+    to_ref_point,
+    to_ref_region,
+)
+
+
+TU_LINH_CONFIG_PATH = APP_DIR / "tu_linh_config.json"
+
+TU_LINH_ITEMS = [
+    ("thanh_long", "Thanh Long Giới Chỉ"),
+    ("bach_ho", "Bạch Hổ Giới Chỉ"),
+    ("huyen_vu", "Huyền Vũ Hộ Phù"),
+    ("chu_tuoc", "Chu Tước Hộ Phù"),
+]
+TU_LINH_KEY_TO_NAME = {k: name for k, name in TU_LINH_ITEMS}
+
+
+def default_rules_for_item(item_key: str) -> List[StatRule]:
+    """Bộ thuộc tính gợi ý ban đầu cho từng món Tứ Linh (có thể tự chỉnh riêng từng món)."""
+    if item_key == "thanh_long":
+        return [
+            StatRule(name="Ngoại Công", min_value=None, required=False, enabled=True),
+            StatRule(name="Lực Đạo", min_value=None, required=False, enabled=True),
+            StatRule(name="Bạo Kích", min_value=None, required=False, enabled=True),
+            StatRule(name="Sát Thương Thổ", min_value=None, required=False, enabled=True),
+            StatRule(name="Giảm Kháng Thổ", min_value=None, required=False, enabled=True),
+        ]
+    if item_key == "bach_ho":
+        return [
+            StatRule(name="Ngoại Công", min_value=None, required=False, enabled=True),
+            StatRule(name="Lực Đạo", min_value=None, required=False, enabled=True),
+            StatRule(name="Thể Phách", min_value=None, required=False, enabled=True),
+            StatRule(name="Sát Thương Thổ", min_value=None, required=False, enabled=True),
+            StatRule(name="Giảm Kháng Thổ", min_value=None, required=False, enabled=True),
+        ]
+    # Huyền Vũ Hộ Phù & Chu Tước Hộ Phù
+    return [
+        StatRule(name="Sinh Lực", min_value=None, required=False, enabled=True),
+        StatRule(name="Thể Phách", min_value=None, required=False, enabled=True),
+        StatRule(name="Kháng Hỏa", min_value=None, required=False, enabled=True),
+        StatRule(name="Kháng Độc", min_value=None, required=False, enabled=True),
+        StatRule(name="Kháng Thổ", min_value=None, required=False, enabled=True),
+    ]
+
+
+@dataclass
+class TuLinhItemProfile:
+    min_matched_rules: int = 3
+    rules: List[StatRule] = field(default_factory=list)
+    enabled: bool = True
+    slot_point: Optional[Tuple[int, int]] = None  # Tọa độ ô trang bị Tứ Linh để tự bấm chuyển sang món tiếp theo
+
+    @classmethod
+    def from_dict(cls, data: dict, item_key: str) -> "TuLinhItemProfile":
+        raw_rules = data.get("rules", []) if isinstance(data, dict) else []
+        rules = [StatRule.from_dict(r) for r in raw_rules if isinstance(r, dict) and r.get("name")]
+        if not rules:
+            rules = default_rules_for_item(item_key)
+        min_m = max(1, int(data.get("min_matched_rules", 3))) if isinstance(data, dict) else 3
+        en = bool(data.get("enabled", True)) if isinstance(data, dict) else True
+        raw_pt = data.get("slot_point") if isinstance(data, dict) else None
+        slot_pt = (int(raw_pt[0]), int(raw_pt[1])) if isinstance(raw_pt, list) and len(raw_pt) == 2 else None
+        return cls(min_matched_rules=min_m, rules=rules, enabled=en, slot_point=slot_pt)
+
+
+def default_tu_linh_profiles() -> Dict[str, TuLinhItemProfile]:
+    return {
+        key: TuLinhItemProfile(min_matched_rules=3, rules=default_rules_for_item(key))
+        for key, _ in TU_LINH_ITEMS
+    }
+
+
+@dataclass
+class TuLinhConfig:
+    click_point: Optional[Tuple[int, int]] = None  # Nút Rèn lại
+    confirm_point: Optional[Tuple[int, int]] = None
+    scan_region: Optional[Tuple[int, int, int, int]] = None
+    active_item: str = "thanh_long"
+    auto_next_item: bool = True  # Tẩy xong món này tự click chọn món Tứ Linh tiếp theo để tẩy nối tiếp
+    # Tự mở giao diện Đúc lại Truyền Kỳ: Túi B -> Cấp T.Bị -> Truyền Kỳ -> Đúc lại Truyền Kỳ
+    auto_open_forge: bool = True
+    cap_tb_point: Optional[Tuple[int, int]] = None
+    truyen_ky_point: Optional[Tuple[int, int]] = None
+    duc_lai_point: Optional[Tuple[int, int]] = None
+    forge_title_target: Optional[Tuple[int, int]] = None
+    # Sau khi bấm Rèn lại tự trỏ chuột lại vào ô trang bị Tứ Linh để hiện tooltip và đọc opt xanh
+    hover_after_click: bool = True
+    hover_wait: float = 0.60
+    select_item_right_click: bool = True
+    green_only_ocr: bool = True
+    delay_after_click: float = 0.45
+    delay_between_loops: float = 0.15
+    max_clicks: int = 0
+    ignore_diacritics: bool = True
+    upscale_factor: float = 2.5
+    invert_image: bool = True
+    yield_to_user_mouse: bool = True
+    yield_idle_sec: float = 3.0
+    beep_on_match: bool = True
+    save_match_screenshot: bool = True
+    profiles: Dict[str, TuLinhItemProfile] = field(default_factory=default_tu_linh_profiles)
+
+    def current_profile(self) -> TuLinhItemProfile:
+        if self.active_item not in self.profiles:
+            self.profiles[self.active_item] = TuLinhItemProfile(
+                min_matched_rules=3, rules=default_rules_for_item(self.active_item)
+            )
+        return self.profiles[self.active_item]
+
+    def save(self, path: Path = TU_LINH_CONFIG_PATH) -> None:
+        path.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path = TU_LINH_CONFIG_PATH) -> "TuLinhConfig":
+        if not path.exists():
+            return cls()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return cls()
+
+        def _pt(key: str) -> Optional[Tuple[int, int]]:
+            v = raw.get(key)
+            return (int(v[0]), int(v[1])) if isinstance(v, list) and len(v) == 2 else None
+
+        def _reg(key: str) -> Optional[Tuple[int, int, int, int]]:
+            v = raw.get(key)
+            return tuple(int(x) for x in v) if isinstance(v, list) and len(v) == 4 else None
+
+        profiles: Dict[str, TuLinhItemProfile] = {}
+        raw_profiles = raw.get("profiles")
+        if isinstance(raw_profiles, dict):
+            for key, _ in TU_LINH_ITEMS:
+                profiles[key] = TuLinhItemProfile.from_dict(raw_profiles.get(key, {}), key)
+        else:
+            # Tương thích ngược từ cấu hình cũ 1 bộ rule -> nạp vào Thanh Long, các món còn lại dùng mặc định
+            profiles = default_tu_linh_profiles()
+            old_rules = raw.get("rules", [])
+            if isinstance(old_rules, list) and old_rules:
+                parsed = [StatRule.from_dict(r) for r in old_rules if isinstance(r, dict) and r.get("name")]
+                if parsed:
+                    profiles["thanh_long"] = TuLinhItemProfile(
+                        min_matched_rules=max(1, int(raw.get("min_matched_rules", 3))),
+                        rules=parsed,
+                    )
+
+        active = str(raw.get("active_item", "thanh_long"))
+        if active not in TU_LINH_KEY_TO_NAME:
+            active = "thanh_long"
+
+        return cls(
+            click_point=_pt("click_point"),
+            confirm_point=_pt("confirm_point"),
+            scan_region=_reg("scan_region"),
+            active_item=active,
+            auto_next_item=bool(raw.get("auto_next_item", True)),
+            auto_open_forge=bool(raw.get("auto_open_forge", True)),
+            cap_tb_point=_pt("cap_tb_point"),
+            truyen_ky_point=_pt("truyen_ky_point"),
+            duc_lai_point=_pt("duc_lai_point"),
+            forge_title_target=_pt("forge_title_target"),
+            hover_after_click=bool(raw.get("hover_after_click", True)),
+            hover_wait=max(0.08, float(raw.get("hover_wait", 0.60))),
+            select_item_right_click=bool(raw.get("select_item_right_click", True)),
+            green_only_ocr=bool(raw.get("green_only_ocr", True)),
+            delay_after_click=max(0.05, float(raw.get("delay_after_click", 0.45))),
+            delay_between_loops=max(0.02, float(raw.get("delay_between_loops", 0.15))),
+            max_clicks=max(0, int(raw.get("max_clicks", 0))),
+            ignore_diacritics=bool(raw.get("ignore_diacritics", True)),
+            upscale_factor=min(5.0, max(1.0, float(raw.get("upscale_factor", 2.5)))),
+            invert_image=bool(raw.get("invert_image", True)),
+            yield_to_user_mouse=bool(raw.get("yield_to_user_mouse", True)),
+            yield_idle_sec=max(0.5, float(raw.get("yield_idle_sec", 3.0))),
+            beep_on_match=bool(raw.get("beep_on_match", True)),
+            save_match_screenshot=bool(raw.get("save_match_screenshot", True)),
+            profiles=profiles,
+        )
+
+
+class TuLinhTab(ttk.Frame):
+    """Tab Auto Tẩy Luyện Tứ Linh với 4 bộ opt tách biệt (Thanh Long, Bạch Hổ, Huyền Vũ, Chu Tước)."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        root: tk.Tk,
+        ocr: VietnameseOCREngine,
+        on_before_start: Optional[Callable[[], None]] = None,
+    ) -> None:
+        super().__init__(parent, padding=8)
+        self.root = root
+        self.ocr = ocr
+        self._on_before_start = on_before_start
+        self.config = TuLinhConfig.load()
+
+        self._running = False
+        self._stop_event = threading.Event()
+        self._worker_thread: Optional[threading.Thread] = None
+        self._preview_photo: Optional[ImageTk.PhotoImage] = None
+        self._click_count = 0
+        self._expected_mouse_pos: Optional[Tuple[int, int]] = None
+        self._last_bot_move_ts: float = 0.0
+        self._layout_mode = ""
+
+        self._build_ui()
+        self._load_config_to_ui()
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def _build_ui(self) -> None:
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        self._outer_canvas = tk.Canvas(self, highlightthickness=0)
+        sb = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self._outer_canvas.yview)
+        self._inner = ttk.Frame(self._outer_canvas)
+        self._inner.bind(
+            "<Configure>",
+            lambda _e: self._outer_canvas.configure(scrollregion=self._outer_canvas.bbox("all")),
+        )
+        self._inner_win_id = self._outer_canvas.create_window((0, 0), window=self._inner, anchor="nw")
+        self._outer_canvas.configure(yscrollcommand=sb.set)
+        self._outer_canvas.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+
+        self._left_panel = ttk.Frame(self._inner)
+        self._left_panel.columnconfigure(0, weight=1)
+
+        self._right_panel = ttk.Frame(self._inner)
+        self._right_panel.columnconfigure(0, weight=1)
+        self._right_panel.rowconfigure(4, weight=1)
+
+        def on_resize(event: tk.Event) -> None:
+            w = max(480, event.width)
+            self._outer_canvas.itemconfigure(self._inner_win_id, width=w)
+            new_mode = "wide" if w >= 1020 else "narrow"
+            if new_mode != self._layout_mode:
+                self._layout_mode = new_mode
+                self._apply_responsive_layout(new_mode)
+
+        self._outer_canvas.bind("<Configure>", on_resize)
+        self._apply_responsive_layout("wide")
+
+        left = self._left_panel
+        right = self._right_panel
+
+        # === LEFT 1: Chọn món Tứ Linh (4 hồ sơ opt tách biệt + tự chạy nối tiếp cả 4 món) ===
+        f_item = ttk.LabelFrame(
+            left,
+            text="1. 4 món Tứ Linh (Mỗi món lưu riêng OPT + chọn tọa độ ô món để tự tẩy nối tiếp)",
+            style="Section.TLabelframe",
+            padding=8,
+        )
+        f_item.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        f_item.columnconfigure(2, weight=1)
+
+        self.var_active_item = tk.StringVar(value=self.config.active_item)
+        self.var_item_enabled: Dict[str, tk.BooleanVar] = {}
+        self.lbl_item_slot: Dict[str, ttk.Label] = {}
+
+        for idx, (key, label) in enumerate(TU_LINH_ITEMS):
+            en_var = tk.BooleanVar(value=True)
+            self.var_item_enabled[key] = en_var
+            ttk.Checkbutton(f_item, variable=en_var, command=self.sync_ui_to_config).grid(row=idx, column=0, padx=(0, 2), pady=2)
+            ttk.Radiobutton(
+                f_item,
+                text=label,
+                value=key,
+                variable=self.var_active_item,
+                command=self._on_switch_item,
+                width=20,
+            ).grid(row=idx, column=1, sticky="w", padx=2, pady=2)
+            lbl_pt = ttk.Label(f_item, text="(Chưa chọn ô)", foreground="#475569", font=("Consolas", 8))
+            lbl_pt.grid(row=idx, column=2, sticky="w", padx=4)
+            self.lbl_item_slot[key] = lbl_pt
+            ttk.Button(f_item, text="Chọn ô món", width=11, command=lambda k=key: self._pick_item_slot(k)).grid(
+                row=idx, column=3, padx=2, pady=1
+            )
+
+        sync_row = ttk.Frame(f_item)
+        sync_row.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        self.var_auto_next = tk.BooleanVar(value=True)
+        ttk.Checkbutton(sync_row, text="Xong món này tự chuyển món tiếp theo", variable=self.var_auto_next).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            sync_row,
+            text="Chép Huyền Vũ → Chu Tước",
+            command=lambda: self._copy_profile("huyen_vu", "chu_tuoc"),
+        ).pack(side=tk.RIGHT, padx=2)
+        ttk.Button(
+            sync_row,
+            text="Chu Tước → Huyền Vũ",
+            command=lambda: self._copy_profile("chu_tuoc", "huyen_vu"),
+        ).pack(side=tk.RIGHT, padx=2)
+
+        # === LEFT 2: Tự mở Đúc lại Truyền Kỳ, Nút Rèn lại & Vùng quét OPT xanh ===
+        f1 = ttk.LabelFrame(
+            left,
+            text="2. Tự mở Đúc lại Truyền Kỳ, Nút Rèn lại & Vùng quét OPT xanh",
+            style="Section.TLabelframe",
+            padding=8,
+        )
+        f1.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        f1.columnconfigure(1, weight=1)
+
+        open_r1 = ttk.Frame(f1)
+        open_r1.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 3))
+        self.var_auto_open_forge = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            open_r1,
+            text="Tự kiểm tra Túi B → Cấp T.Bị → Truyền Kỳ → Đúc lại khi bắt đầu",
+            variable=self.var_auto_open_forge,
+        ).pack(side=tk.LEFT)
+        ttk.Button(open_r1, text="Test mở Đúc lại", command=self._test_open_forge).pack(side=tk.RIGHT, padx=2)
+
+        open_r2 = ttk.Frame(f1)
+        open_r2.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(0, 6))
+        self.btn_cap_tb = ttk.Button(open_r2, text="Cấp T.Bị", command=self._pick_cap_tb_pt)
+        self.btn_cap_tb.pack(side=tk.LEFT, padx=(0, 3))
+        self.btn_truyen_ky = ttk.Button(open_r2, text="Truyền Kỳ", command=self._pick_truyen_ky_pt)
+        self.btn_truyen_ky.pack(side=tk.LEFT, padx=(0, 3))
+        self.btn_duc_lai = ttk.Button(open_r2, text="Đúc lại TK", command=self._pick_duc_lai_pt)
+        self.btn_duc_lai.pack(side=tk.LEFT, padx=(0, 3))
+        self.btn_bag_tpl = ttk.Button(open_r2, text="Tiêu đề B", command=self._save_bag_title_tpl)
+        self.btn_bag_tpl.pack(side=tk.LEFT, padx=(0, 3))
+        self.btn_forge_tpl = ttk.Button(open_r2, text="Tiêu đề N.Cấp", command=self._save_forge_title_tpl)
+        self.btn_forge_tpl.pack(side=tk.LEFT, padx=(0, 3))
+
+        ttk.Label(f1, text="Nút Rèn lại:").grid(row=2, column=0, sticky="w", pady=2)
+        self.lbl_click_pt = ttk.Label(f1, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 9, "bold"))
+        self.lbl_click_pt.grid(row=2, column=1, sticky="w", padx=6)
+        ttk.Button(f1, text="Chọn điểm", command=self._pick_click_pt).grid(row=2, column=2, padx=2)
+        ttk.Button(f1, text="Test Click", command=self._test_click).grid(row=2, column=3, padx=2)
+
+        ttk.Label(f1, text="Nút Xác nhận (nếu có):").grid(row=3, column=0, sticky="w", pady=2)
+        self.lbl_confirm_pt = ttk.Label(f1, text="(Tùy chọn)", foreground="#475569", font=("Consolas", 9))
+        self.lbl_confirm_pt.grid(row=3, column=1, sticky="w", padx=6)
+        ttk.Button(f1, text="Chọn điểm", command=self._pick_confirm_pt).grid(row=3, column=2, padx=2)
+        ttk.Button(f1, text="Bỏ", width=6, command=self._clear_confirm_pt).grid(row=3, column=3, padx=2)
+
+        ttk.Label(f1, text="Vùng quét Tooltip:").grid(row=4, column=0, sticky="w", pady=2)
+        self.lbl_scan_reg = ttk.Label(f1, text="(Tự động cạnh ô món)", foreground="#475569", font=("Consolas", 9))
+        self.lbl_scan_reg.grid(row=4, column=1, sticky="w", padx=6)
+        ttk.Button(f1, text="Chọn vùng", command=self._pick_scan_reg).grid(row=4, column=2, padx=2)
+        ttk.Button(f1, text="Test OCR", command=self._test_ocr).grid(row=4, column=3, padx=2)
+
+        opt_r = ttk.Frame(f1)
+        opt_r.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        self.var_hover_after = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            opt_r,
+            text="Bấm Rèn lại xong tự trỏ lại ô Tứ Linh để check OPT",
+            variable=self.var_hover_after,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        self.var_green_only = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            opt_r,
+            text="Chỉ đọc OPT xanh (bỏ xanh dương & bộ)",
+            variable=self.var_green_only,
+        ).pack(side=tk.LEFT)
+
+        opt_r2 = ttk.Frame(f1)
+        opt_r2.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(2, 0))
+        self.var_select_rclick = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            opt_r2,
+            text="Chọn/đổi món vào ô Đúc bằng Click phải (mặc định)",
+            variable=self.var_select_rclick,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(opt_r2, text="Đợi tooltip(s):").pack(side=tk.LEFT)
+        self.var_hover_wait = tk.DoubleVar(value=0.60)
+        ttk.Spinbox(opt_r2, from_=0.10, to=2.0, increment=0.05, width=4, textvariable=self.var_hover_wait).pack(side=tk.LEFT, padx=2)
+
+        # === LEFT 3: Điều kiện dừng riêng cho món đang chọn ===
+        self.f2 = ttk.LabelFrame(left, text="3. Bộ OPT riêng cho: Thanh Long Giới Chỉ", style="Section.TLabelframe", padding=8)
+        self.f2.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        self.f2.columnconfigure(0, weight=1)
+
+        cond_r = ttk.Frame(self.f2)
+        cond_r.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(cond_r, text="Số dòng tối thiểu cần đạt:").pack(side=tk.LEFT)
+        self.var_min_matched = tk.IntVar(value=3)
+        ttk.Spinbox(cond_r, from_=1, to=10, width=4, textvariable=self.var_min_matched).pack(side=tk.LEFT, padx=(4, 12))
+        self.var_ignore_diac = tk.BooleanVar(value=True)
+        ttk.Checkbutton(cond_r, text="Bỏ qua dấu tiếng Việt", variable=self.var_ignore_diac).pack(side=tk.LEFT)
+
+        add_r = ttk.Frame(self.f2)
+        add_r.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(add_r, text="Dòng:").pack(side=tk.LEFT)
+        self.var_new_name = tk.StringVar()
+        ttk.Combobox(add_r, textvariable=self.var_new_name, values=TNGH_STAT_PRESETS, width=18).pack(side=tk.LEFT, padx=3)
+        ttk.Label(add_r, text=">=:").pack(side=tk.LEFT, padx=(4, 2))
+        self.var_new_min = tk.StringVar()
+        ttk.Entry(add_r, textvariable=self.var_new_min, width=6).pack(side=tk.LEFT, padx=2)
+        self.var_new_req = tk.BooleanVar(value=False)
+        ttk.Checkbutton(add_r, text="Bắt buộc", variable=self.var_new_req).pack(side=tk.LEFT, padx=4)
+        ttk.Button(add_r, text="+ Thêm", command=self._add_rule).pack(side=tk.LEFT, padx=2)
+
+        cols = ("enabled", "name", "min_val", "required")
+        self.tree_rules = ttk.Treeview(self.f2, columns=cols, show="headings", height=6, selectmode="browse")
+        self.tree_rules.heading("enabled", text="Bật")
+        self.tree_rules.heading("name", text="Tên dòng thuộc tính")
+        self.tree_rules.heading("min_val", text="Giá trị >=")
+        self.tree_rules.heading("required", text="Bắt buộc")
+        self.tree_rules.column("enabled", width=45, anchor="center")
+        self.tree_rules.column("name", width=220, anchor="w")
+        self.tree_rules.column("min_val", width=80, anchor="center")
+        self.tree_rules.column("required", width=80, anchor="center")
+        self.tree_rules.grid(row=2, column=0, sticky="ew")
+
+        br = ttk.Frame(self.f2)
+        br.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        ttk.Button(br, text="Bật / Tắt", command=self._toggle_rule_enabled).pack(side=tk.LEFT, padx=(0, 3))
+        ttk.Button(br, text="Đổi Bắt buộc", command=self._toggle_rule_required).pack(side=tk.LEFT, padx=3)
+        ttk.Button(br, text="Xóa dòng", command=self._delete_selected_rule).pack(side=tk.LEFT, padx=3)
+        ttk.Button(br, text="Reset mặc định món này", command=self._load_default_preset).pack(side=tk.RIGHT)
+
+        # === RIGHT 1: Điều khiển ===
+        ctrl = ttk.LabelFrame(right, text="Điều khiển Tứ Linh (F5 Bắt đầu / F6 hoặc ESC Dừng)", style="Section.TLabelframe", padding=8)
+        ctrl.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ctrl.columnconfigure(0, weight=1)
+        ctrl.columnconfigure(1, weight=1)
+
+        self.btn_start = tk.Button(
+            ctrl,
+            text="▶ BẮT ĐẦU TỨ LINH (F5)",
+            bg="#16a34a",
+            fg="#ffffff",
+            activebackground="#15803d",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 10, "bold"),
+            relief=tk.FLAT,
+            pady=7,
+            command=self.start_auto,
+        )
+        self.btn_start.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        self.btn_stop = tk.Button(
+            ctrl,
+            text="■ DỪNG (F6 / ESC)",
+            bg="#dc2626",
+            fg="#ffffff",
+            activebackground="#b91c1c",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 10, "bold"),
+            relief=tk.FLAT,
+            pady=7,
+            state=tk.DISABLED,
+            command=self.stop_auto,
+        )
+        self.btn_stop.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        self.lbl_status = ttk.Label(ctrl, text="Trạng thái: Sẵn sàng", font=("Segoe UI", 9, "bold"), foreground="#0f172a")
+        self.lbl_status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        self.lbl_stats = ttk.Label(ctrl, text="Đang chọn: Thanh Long Giới Chỉ  |  Lần tẩy: 0", font=("Consolas", 9), foreground="#334155")
+        self.lbl_stats.grid(row=2, column=0, columnspan=2, sticky="w")
+
+        # === RIGHT 2: Tốc độ & OCR ===
+        spd = ttk.LabelFrame(right, text="Tốc độ, OCR & Tự nhường chuột", style="Section.TLabelframe", padding=6)
+        spd.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        s1 = ttk.Frame(spd)
+        s1.pack(fill=tk.X)
+        ttk.Label(s1, text="Đợi sau click(s):").pack(side=tk.LEFT)
+        self.var_delay_click = tk.DoubleVar(value=0.45)
+        ttk.Spinbox(s1, from_=0.1, to=5.0, increment=0.05, width=5, textvariable=self.var_delay_click).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Label(s1, text="Tối đa(0=∞):").pack(side=tk.LEFT)
+        self.var_max_clicks = tk.IntVar(value=0)
+        ttk.Spinbox(s1, from_=0, to=99999, increment=10, width=6, textvariable=self.var_max_clicks).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Label(s1, text="Zoom:").pack(side=tk.LEFT)
+        self.var_upscale = tk.DoubleVar(value=2.5)
+        ttk.Spinbox(s1, from_=1.0, to=4.0, increment=0.5, width=4, textvariable=self.var_upscale).pack(side=tk.LEFT, padx=2)
+
+        s2 = ttk.Frame(spd)
+        s2.pack(fill=tk.X, pady=(4, 0))
+        self.var_yield_mouse = tk.BooleanVar(value=True)
+        ttk.Checkbutton(s2, text="Tự nhường chuột, chạy lại sau(s):", variable=self.var_yield_mouse).pack(side=tk.LEFT)
+        self.var_yield_sec = tk.DoubleVar(value=3.0)
+        ttk.Spinbox(s2, from_=1.0, to=30.0, increment=0.5, width=4, textvariable=self.var_yield_sec).pack(side=tk.LEFT, padx=2)
+
+        s3 = ttk.Frame(spd)
+        s3.pack(fill=tk.X, pady=(3, 0))
+        self.var_invert = tk.BooleanVar(value=True)
+        ttk.Checkbutton(s3, text="Đảo màu", variable=self.var_invert).pack(side=tk.LEFT, padx=(0, 8))
+        self.var_beep = tk.BooleanVar(value=True)
+        ttk.Checkbutton(s3, text="Kêu bíp", variable=self.var_beep).pack(side=tk.LEFT, padx=(0, 8))
+        self.var_save_ss = tk.BooleanVar(value=True)
+        ttk.Checkbutton(s3, text="Lưu ảnh khi trúng", variable=self.var_save_ss).pack(side=tk.LEFT)
+
+        # === RIGHT 3: Preview ===
+        prev = ttk.LabelFrame(right, text="Ảnh vùng Tứ Linh gần nhất", style="Section.TLabelframe", padding=4)
+        prev.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        self.lbl_preview = tk.Label(
+            prev,
+            text="Chọn vùng dòng Tứ Linh rồi bấm 'Test OCR'",
+            bg="#0f172a",
+            fg="#94a3b8",
+            height=6,
+            font=("Segoe UI", 9),
+        )
+        self.lbl_preview.pack(fill=tk.X)
+
+        # === RIGHT 4: OCR ===
+        ocr_f = ttk.LabelFrame(right, text="Các dòng OCR đọc được", style="Section.TLabelframe", padding=4)
+        ocr_f.grid(row=3, column=0, sticky="ew", pady=(0, 6))
+        self.txt_ocr = tk.Text(ocr_f, height=5, font=("Consolas", 9), state=tk.DISABLED, bg="#f8fafc")
+        self.txt_ocr.tag_configure("match", background="#dcfce7", foreground="#166534", font=("Consolas", 9, "bold"))
+        self.txt_ocr.tag_configure("normal", foreground="#334155")
+        self.txt_ocr.pack(fill=tk.X)
+
+        # === RIGHT 5: Log ===
+        log_f = ttk.LabelFrame(right, text="Nhật ký Tứ Linh", style="Section.TLabelframe", padding=4)
+        log_f.grid(row=4, column=0, sticky="nsew")
+        log_f.rowconfigure(0, weight=1)
+        log_f.columnconfigure(0, weight=1)
+        self.txt_log = scrolledtext.ScrolledText(log_f, height=7, font=("Consolas", 9), state=tk.DISABLED)
+        self.txt_log.grid(row=0, column=0, sticky="nsew")
+
+    def _apply_responsive_layout(self, mode: str) -> None:
+        self._left_panel.grid_forget()
+        self._right_panel.grid_forget()
+        if mode == "wide":
+            self._inner.columnconfigure(0, weight=55, minsize=520)
+            self._inner.columnconfigure(1, weight=45, minsize=380)
+            self._inner.rowconfigure(0, weight=1)
+            self._inner.rowconfigure(1, weight=0)
+            self._left_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=0)
+            self._right_panel.grid(row=0, column=1, sticky="nsew", padx=0, pady=0)
+        else:
+            self._inner.columnconfigure(0, weight=1, minsize=0)
+            self._inner.columnconfigure(1, weight=0, minsize=0)
+            self._inner.rowconfigure(0, weight=0)
+            self._inner.rowconfigure(1, weight=1)
+            self._right_panel.grid(row=0, column=0, sticky="nsew", padx=0, pady=(0, 8))
+            self._left_panel.grid(row=1, column=0, sticky="nsew", padx=0, pady=0)
+
+    # ---------------- Profile Switching & Config ----------------
+
+    def _active_item_name(self) -> str:
+        return TU_LINH_KEY_TO_NAME.get(self.config.active_item, "Tứ Linh")
+
+    def _on_switch_item(self) -> None:
+        # Lưu lại min_matched_rules của món cũ trước khi đổi sang món mới
+        old_prof = self.config.current_profile()
+        try:
+            old_prof.min_matched_rules = max(1, int(self.var_min_matched.get()))
+        except Exception:
+            pass
+
+        self.config.active_item = self.var_active_item.get()
+        new_prof = self.config.current_profile()
+        self.var_min_matched.set(new_prof.min_matched_rules)
+        self._refresh_profile_header()
+        self._refresh_rules_tree()
+        self.config.save()
+        self._log(f"Đã chuyển sang cấu hình: {self._active_item_name()} ({len(new_prof.rules)} dòng, cần >= {new_prof.min_matched_rules}).")
+
+    def _copy_profile(self, src_key: str, dst_key: str) -> None:
+        self.sync_ui_to_config()
+        src = self.config.profiles[src_key]
+        self.config.profiles[dst_key] = copy.deepcopy(src)
+        self.config.save()
+        if self.config.active_item == dst_key:
+            self.var_min_matched.set(src.min_matched_rules)
+            self._refresh_rules_tree()
+        self._log(f"Đã chép toàn bộ bộ OPT từ '{TU_LINH_KEY_TO_NAME[src_key]}' sang '{TU_LINH_KEY_TO_NAME[dst_key]}'.")
+
+    def _refresh_profile_header(self) -> None:
+        name = self._active_item_name()
+        self.f2.configure(text=f"3. Bộ OPT riêng cho: {name} (hỗ trợ dấu '|' cho HOẶC)")
+        self.lbl_stats.configure(text=f"Đang chọn: {name}  |  Lần tẩy: {self._click_count}")
+
+    def _load_config_to_ui(self) -> None:
+        c = self.config
+        self.var_active_item.set(c.active_item)
+        self.var_auto_next.set(c.auto_next_item)
+        self.var_auto_open_forge.set(c.auto_open_forge)
+        self.var_hover_after.set(c.hover_after_click)
+        self.var_green_only.set(c.green_only_ocr)
+        self.var_select_rclick.set(c.select_item_right_click)
+        self.var_hover_wait.set(c.hover_wait)
+        for key, _ in TU_LINH_ITEMS:
+            prof_k = c.profiles.get(key)
+            if prof_k:
+                self.var_item_enabled[key].set(prof_k.enabled)
+        prof = c.current_profile()
+        self.var_min_matched.set(prof.min_matched_rules)
+        self.var_ignore_diac.set(c.ignore_diacritics)
+        self.var_delay_click.set(c.delay_after_click)
+        self.var_max_clicks.set(c.max_clicks)
+        self.var_upscale.set(c.upscale_factor)
+        self.var_invert.set(c.invert_image)
+        self.var_yield_mouse.set(c.yield_to_user_mouse)
+        self.var_yield_sec.set(c.yield_idle_sec)
+        self.var_beep.set(c.beep_on_match)
+        self.var_save_ss.set(c.save_match_screenshot)
+        self._refresh_profile_header()
+        self._refresh_labels()
+        self._refresh_rules_tree()
+
+    def sync_ui_to_config(self) -> None:
+        c = self.config
+        c.active_item = self.var_active_item.get()
+        c.auto_next_item = bool(self.var_auto_next.get())
+        c.auto_open_forge = bool(self.var_auto_open_forge.get())
+        c.hover_after_click = bool(self.var_hover_after.get())
+        c.green_only_ocr = bool(self.var_green_only.get())
+        c.select_item_right_click = bool(self.var_select_rclick.get())
+        c.hover_wait = max(0.08, float(self.var_hover_wait.get()))
+        for key, _ in TU_LINH_ITEMS:
+            if key in c.profiles and key in self.var_item_enabled:
+                c.profiles[key].enabled = bool(self.var_item_enabled[key].get())
+        prof = c.current_profile()
+        prof.min_matched_rules = max(1, int(self.var_min_matched.get()))
+        c.ignore_diacritics = bool(self.var_ignore_diac.get())
+        c.delay_after_click = max(0.05, float(self.var_delay_click.get()))
+        c.max_clicks = max(0, int(self.var_max_clicks.get()))
+        c.upscale_factor = min(5.0, max(1.0, float(self.var_upscale.get())))
+        c.invert_image = bool(self.var_invert.get())
+        c.yield_to_user_mouse = bool(self.var_yield_mouse.get())
+        c.yield_idle_sec = max(0.5, float(self.var_yield_sec.get()))
+        c.beep_on_match = bool(self.var_beep.get())
+        c.save_match_screenshot = bool(self.var_save_ss.get())
+        c.save()
+
+    def _refresh_labels(self) -> None:
+        c = self.config
+        for key, _ in TU_LINH_ITEMS:
+            pt = c.profiles[key].slot_point if key in c.profiles else None
+            self.lbl_item_slot[key].configure(
+                text=f"X={pt[0]}, Y={pt[1]}" if pt else "(Chưa chọn ô)",
+                foreground="#15803d" if pt else "#475569",
+            )
+        self.btn_cap_tb.configure(text="✔ Cấp T.Bị" if c.cap_tb_point else "Cấp T.Bị")
+        self.btn_truyen_ky.configure(text="✔ Truyền Kỳ" if c.truyen_ky_point else "Truyền Kỳ")
+        self.btn_duc_lai.configure(text="✔ Đúc lại TK" if c.duc_lai_point else "Đúc lại TK")
+        bag_tpl_ok = (TEMPLATES_DIR / "bag_title.png").exists()
+        forge_tpl_ok = (TEMPLATES_DIR / "forge_title.png").exists()
+        self.btn_bag_tpl.configure(text="✔ Tiêu đề B" if bag_tpl_ok else "Tiêu đề B")
+        self.btn_forge_tpl.configure(text="✔ Tiêu đề N.Cấp" if forge_tpl_ok else "Tiêu đề N.Cấp")
+
+        self.lbl_click_pt.configure(
+            text=f"X={c.click_point[0]}, Y={c.click_point[1]}" if c.click_point else "Chưa chọn",
+            foreground="#15803d" if c.click_point else "#b91c1c",
+        )
+        self.lbl_confirm_pt.configure(
+            text=f"X={c.confirm_point[0]}, Y={c.confirm_point[1]}" if c.confirm_point else "(Tùy chọn)",
+            foreground="#15803d" if c.confirm_point else "#475569",
+        )
+        self.lbl_scan_reg.configure(
+            text=f"X={c.scan_region[0]}, Y={c.scan_region[1]}, {c.scan_region[2]}×{c.scan_region[3]}"
+            if c.scan_region
+            else "(Tự động cạnh ô món)",
+            foreground="#15803d" if c.scan_region else "#0369a1",
+        )
+
+    def _refresh_rules_tree(self) -> None:
+        for item in self.tree_rules.get_children():
+            self.tree_rules.delete(item)
+        prof = self.config.current_profile()
+        for idx, r in enumerate(prof.rules):
+            min_str = "" if r.min_value is None else f"{r.min_value:g}"
+            self.tree_rules.insert(
+                "",
+                tk.END,
+                iid=str(idx),
+                values=("✔" if r.enabled else "✘", r.name, min_str or "(bất kỳ)", "Bắt buộc" if r.required else "Không"),
+            )
+
+    def _add_rule(self) -> None:
+        name = self.var_new_name.get().strip()
+        if not name:
+            return
+        min_raw = self.var_new_min.get().strip()
+        min_val: Optional[float] = None
+        if min_raw:
+            try:
+                min_val = float(min_raw.replace(",", "."))
+            except ValueError:
+                messagebox.showerror("Sai định dạng", "Giá trị tối thiểu phải là số.")
+                return
+        prof = self.config.current_profile()
+        prof.rules.append(StatRule(name=name, min_value=min_val, required=bool(self.var_new_req.get()), enabled=True))
+        self.var_new_min.set("")
+        self.var_new_req.set(False)
+        self._refresh_rules_tree()
+        self.sync_ui_to_config()
+
+    def _sel_idx(self) -> Optional[int]:
+        sel = self.tree_rules.selection()
+        return int(sel[0]) if sel else None
+
+    def _toggle_rule_enabled(self) -> None:
+        idx = self._sel_idx()
+        if idx is None:
+            return
+        prof = self.config.current_profile()
+        prof.rules[idx].enabled = not prof.rules[idx].enabled
+        self._refresh_rules_tree()
+        self.tree_rules.selection_set(str(idx))
+        self.sync_ui_to_config()
+
+    def _toggle_rule_required(self) -> None:
+        idx = self._sel_idx()
+        if idx is None:
+            return
+        prof = self.config.current_profile()
+        prof.rules[idx].required = not prof.rules[idx].required
+        self._refresh_rules_tree()
+        self.tree_rules.selection_set(str(idx))
+        self.sync_ui_to_config()
+
+    def _delete_selected_rule(self) -> None:
+        idx = self._sel_idx()
+        if idx is None:
+            return
+        prof = self.config.current_profile()
+        del prof.rules[idx]
+        self._refresh_rules_tree()
+        self.sync_ui_to_config()
+
+    def _load_default_preset(self) -> None:
+        key = self.config.active_item
+        self.config.profiles[key] = TuLinhItemProfile(min_matched_rules=3, rules=default_rules_for_item(key))
+        self.var_min_matched.set(3)
+        self._refresh_rules_tree()
+        self.sync_ui_to_config()
+        self._log(f"Đã khôi phục bộ OPT mặc định cho {self._active_item_name()}.")
+
+    # ---------------- Pickers & Test ----------------
+
+    def _pt(self, pt: Tuple[int, int]) -> Tuple[int, int]:
+        return resolve_game_point(pt, self._find_game_hwnd())
+
+    def _reg(self, reg: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
+        return resolve_game_region(reg, self._find_game_hwnd())
+
+    def _pick(self, mode: str, cb, convert_to_ref: bool = True) -> None:
+        self.root.iconify()
+        self.root.after(200, lambda: self._run_picker(mode, cb, convert_to_ref=convert_to_ref))
+
+    def _run_picker(self, mode: str, cb, convert_to_ref: bool = True) -> None:
+        res = ScreenOverlaySelector(self.root, mode=mode).run()
+        self.root.deiconify()
+        if res is not None:
+            if convert_to_ref:
+                hwnd = self._find_game_hwnd()
+                res = to_ref_point(res, hwnd) if mode == "point" else to_ref_region(res, hwnd)
+            cb(res)
+            self._refresh_labels()
+            self.sync_ui_to_config()
+
+    def _pick_item_slot(self, item_key: str) -> None:
+        def cb(pt: Tuple[int, int]) -> None:
+            self.config.profiles[item_key].slot_point = pt
+            self._log(f"Đã chọn tọa độ ô '{TU_LINH_KEY_TO_NAME[item_key]}': X={pt[0]}, Y={pt[1]}")
+
+        self._pick("point", cb)
+
+    def _pick_cap_tb_pt(self) -> None:
+        self._pick("point", lambda p: (setattr(self.config, "cap_tb_point", p), self._log(f"Đã lưu nút Cấp T.Bị: X={p[0]}, Y={p[1]}")))
+
+    def _pick_truyen_ky_pt(self) -> None:
+        self._pick("point", lambda p: (setattr(self.config, "truyen_ky_point", p), self._log(f"Đã lưu tab Truyền Kỳ: X={p[0]}, Y={p[1]}")))
+
+    def _pick_duc_lai_pt(self) -> None:
+        self._pick("point", lambda p: (setattr(self.config, "duc_lai_point", p), self._log(f"Đã lưu nút Đúc lại Truyền Kỳ: X={p[0]}, Y={p[1]}")))
+
+    def _save_title_tpl(self, filename: str, label: str, target_attr: Optional[str] = None) -> None:
+        def cb(r: Tuple[int, int, int, int]) -> None:
+            left, top, w, h = r
+            TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+            with mss.mss() as sct:
+                shot = sct.grab({"left": int(left), "top": int(top), "width": int(w), "height": int(h)})
+                img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            sx, sy = get_game_scale_factors(self._find_game_hwnd())
+            if abs(sx - 1.0) > 0.02 or abs(sy - 1.0) > 0.02:
+                img = img.resize((max(12, int(round(img.width / sx))), max(10, int(round(img.height / sy)))), Image.Resampling.LANCZOS)
+            out_path = TEMPLATES_DIR / filename
+            img.save(out_path)
+            cx, cy = int(left + w // 2), int(top + h // 2)
+            ref_pt = to_ref_point((cx, cy), self._find_game_hwnd())
+            if target_attr:
+                setattr(self.config, target_attr, ref_pt)
+            self._log(f"Đã lưu ảnh mẫu '{label}' ({w}×{h}) tương đối khung game {ref_pt} vào {out_path.name}.")
+
+        self._pick("region", cb, convert_to_ref=False)
+
+    def _save_bag_title_tpl(self) -> None:
+        self._save_title_tpl("bag_title.png", "Tiêu đề Túi B")
+
+    def _save_forge_title_tpl(self) -> None:
+        self._save_title_tpl("forge_title.png", "Tiêu đề Nâng cấp trang bị", target_attr="forge_title_target")
+
+    def _pick_click_pt(self) -> None:
+        self._pick("point", lambda p: setattr(self.config, "click_point", p))
+
+    def _pick_confirm_pt(self) -> None:
+        self._pick("point", lambda p: setattr(self.config, "confirm_point", p))
+
+    def _clear_confirm_pt(self) -> None:
+        self.config.confirm_point = None
+        self._refresh_labels()
+        self.sync_ui_to_config()
+
+    def _pick_scan_reg(self) -> None:
+        def cb(r) -> None:
+            self.config.scan_region = r
+            self._test_ocr()
+
+        self._pick("region", cb)
+
+    @staticmethod
+    def _find_game_hwnd() -> Optional[int]:
+        return find_tngh_game_hwnd()
+
+    def _find_template_on_screen(
+        self, template_path: Path, threshold: float = 0.76
+    ) -> Optional[Tuple[int, int, float]]:
+        """Tìm ảnh mẫu trên màn hình bằng OpenCV. Trả về (center_x, center_y, score) hoặc None."""
+        if not template_path.exists():
+            return None
+        try:
+            tpl_bgr = cv2.imread(str(template_path), cv2.IMREAD_COLOR)
+            if tpl_bgr is None or tpl_bgr.size == 0:
+                return None
+            sx, sy = get_game_scale_factors(self._find_game_hwnd())
+            if abs(sx - 1.0) > 0.02 or abs(sy - 1.0) > 0.02:
+                nw = max(12, int(round(tpl_bgr.shape[1] * sx)))
+                nh = max(10, int(round(tpl_bgr.shape[0] * sy)))
+                tpl_bgr = cv2.resize(tpl_bgr, (nw, nh), interpolation=cv2.INTER_AREA if sx < 1.0 else cv2.INTER_CUBIC)
+            th, tw = tpl_bgr.shape[:2]
+            v_left, v_top, v_width, v_height = get_virtual_screen_rect()
+            with mss.mss() as sct:
+                shot = sct.grab({"left": v_left, "top": v_top, "width": v_width, "height": v_height})
+                scr_bgr = np.asarray(shot)[:, :, :3]
+            if scr_bgr.shape[0] < th or scr_bgr.shape[1] < tw:
+                return None
+            res = cv2.matchTemplate(scr_bgr, tpl_bgr, cv2.TM_CCOEFF_NORMED)
+            _min_v, max_val, _min_l, max_loc = cv2.minMaxLoc(res)
+            if float(max_val) < threshold:
+                return None
+            cx = int(v_left + max_loc[0] + tw // 2)
+            cy = int(v_top + max_loc[1] + th // 2)
+            return cx, cy, float(max_val)
+        except Exception:
+            return None
+
+    def _ensure_forge_open(self) -> bool:
+        """
+        1. Cố định cửa sổ game về đúng vị trí & kích thước chuẩn (nếu đã lưu ở thanh trên cùng).
+        2. Kiểm tra Túi B -> bấm Cấp T.Bị -> căn bảng Nâng cấp trang bị về vị trí chuẩn -> Truyền Kỳ -> Đúc lại Truyền Kỳ.
+        """
+        c = self.config
+        if not c.auto_open_forge:
+            return True
+
+        # 0. Cố định cửa sổ game về đúng vị trí chuẩn (dùng chung với Tab 1)
+        ok_win, msg_win = snap_game_window(self._find_game_hwnd())
+        if ok_win:
+            self.root.after(0, lambda m=msg_win: self._log(f"🧲 {m}"))
+            if self._stop_event.wait(0.20):
+                return False
+
+        forge_tpl = TEMPLATES_DIR / "forge_title.png"
+        bag_tpl = TEMPLATES_DIR / "bag_title.png"
+
+        def align_forge_window() -> bool:
+            if not (forge_tpl.exists() and c.forge_title_target):
+                return True
+            found = self._find_template_on_screen(forge_tpl, threshold=0.76)
+            if found is None:
+                return True
+            fx, fy, _sc = found
+            tx, ty = self._pt(c.forge_title_target)
+            if abs(fx - tx) > 5 or abs(fy - ty) > 5:
+                self.root.after(0, lambda: self._log(f"↔ Kéo bảng Nâng cấp TB ({fx},{fy}) về vị trí chuẩn ({tx},{ty})..."))
+                drag_and_drop(fx, fy, tx, ty, steps=12, hold_sec=0.06)
+                if self._stop_event.wait(0.30):
+                    return False
+            return True
+
+        # 1. Nếu bảng Nâng cấp trang bị đã mở sẵn -> căn đúng vị trí rồi bỏ qua bước mở Cấp T.Bị
+        if forge_tpl.exists():
+            found_forge = self._find_template_on_screen(forge_tpl, threshold=0.76)
+            if found_forge is not None:
+                self.root.after(0, lambda s=found_forge[2]: self._log(f"✔ Đã thấy bảng Nâng cấp trang bị (khớp {s:.2f})."))
+                return align_forge_window()
+
+        # 2. Kiểm tra Túi B có đang bật không; nếu tắt thì tự bấm phím B
+        if bag_tpl.exists():
+            found_bag = self._find_template_on_screen(bag_tpl, threshold=0.76)
+            if found_bag is None:
+                self.root.after(0, lambda: self._log("Chưa thấy Túi B → tự bấm phím B mở Túi..."))
+                press_vk(ord("B"))
+                if self._stop_event.wait(0.60):
+                    return False
+                found_bag = self._find_template_on_screen(bag_tpl, threshold=0.74)
+            # Nếu Tab 1 có lưu vị trí chuẩn của Túi B mà Túi đang bị lệch -> kéo về đúng vị trí để bấm Cấp T.Bị chuẩn
+            if found_bag is not None and BAG_CONFIG_PATH.exists():
+                try:
+                    raw_bc = json.loads(BAG_CONFIG_PATH.read_text(encoding="utf-8"))
+                    tgt = raw_bc.get("bag_title_target")
+                    if isinstance(tgt, list) and len(tgt) == 2:
+                        tx, ty = self._pt((int(tgt[0]), int(tgt[1])))
+                        fx, fy = found_bag[0], found_bag[1]
+                        if abs(fx - tx) > 4 or abs(fy - ty) > 4:
+                            self.root.after(0, lambda: self._log(f"Kéo Túi B ({fx},{fy}) về vị trí chuẩn ({tx},{ty})..."))
+                            drag_and_drop(fx, fy, tx, ty, steps=12, hold_sec=0.06)
+                            if self._stop_event.wait(0.30):
+                                return False
+                except Exception:
+                    pass
+
+        # 3. Bấm Cấp T.Bị -> căn bảng Nâng cấp TB -> Truyền Kỳ -> Đúc lại Truyền Kỳ
+        if c.cap_tb_point:
+            self.root.after(0, lambda: self._log("➡ Bấm nút 'Cấp T.Bị' trên Túi B..."))
+            cpx, cpy = self._pt(c.cap_tb_point)
+            click_at(cpx, cpy, mode="sendinput")
+            self._expected_mouse_pos = (cpx, cpy)
+            self._last_bot_move_ts = time.perf_counter()
+            if self._stop_event.wait(0.55):
+                return False
+            if not align_forge_window():
+                return False
+
+        if c.truyen_ky_point:
+            self.root.after(0, lambda: self._log("➡ Bấm tab 'Truyền Kỳ'..."))
+            tkx, tky = self._pt(c.truyen_ky_point)
+            click_at(tkx, tky, mode="sendinput")
+            self._expected_mouse_pos = (tkx, tky)
+            self._last_bot_move_ts = time.perf_counter()
+            if self._stop_event.wait(0.35):
+                return False
+
+        if c.duc_lai_point:
+            self.root.after(0, lambda: self._log("➡ Bấm 'Đúc lại Truyền Kỳ'..."))
+            dlx, dly = self._pt(c.duc_lai_point)
+            click_at(dlx, dly, mode="sendinput")
+            self._expected_mouse_pos = (dlx, dly)
+            self._last_bot_move_ts = time.perf_counter()
+            if self._stop_event.wait(0.35):
+                return False
+
+        return True
+
+    def _test_open_forge(self) -> None:
+        self.sync_ui_to_config()
+        if not self.config.cap_tb_point and not self.config.truyen_ky_point and not self.config.duc_lai_point:
+            messagebox.showwarning(
+                "Chưa lưu tọa độ",
+                "Hãy chọn ít nhất 3 điểm: 'Cấp T.Bị', 'Truyền Kỳ', 'Đúc lại TK' trước khi bấm Test.",
+            )
+            return
+        self.root.iconify()
+
+        def worker() -> None:
+            self._stop_event.clear()
+            time.sleep(0.25)
+            bring_window_to_front(self._find_game_hwnd())
+            time.sleep(0.25)
+            self._ensure_forge_open()
+            self.root.after(0, lambda: (self.root.deiconify(), self._log("Đã test xong chuỗi mở Đúc lại Truyền Kỳ.")))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    @staticmethod
+    def _count_text_bands(row_counts: np.ndarray) -> int:
+        """Đếm số dòng chữ rời nhau theo chiều dọc (để phân biệt chữ OPT với icon tròn)."""
+        in_band = False
+        bands = 0
+        for v in row_counts:
+            if v >= 3:
+                if not in_band:
+                    bands += 1
+                    in_band = True
+            else:
+                in_band = False
+        return bands
+
+    @classmethod
+    def _crop_green_opt_panel1(cls, raw_img: Image.Image) -> Tuple[Image.Image, bool]:
+        """
+        Lọc RIÊNG vùng dòng OPT xanh lá ở bảng trái (Panel 1) của tooltip Tứ Linh:
+        - Xóa pixel xanh dương (Thể Phách + 142, Căn Cốt + 142, Toàn bộ điểm tư chất + 71)
+        - Tách các cụm xanh lá theo khoảng trống ngang >= 26px, chọn cụm bên trái nhất có dạng nhiều dòng chữ
+          (loại bỏ icon nhẫn xanh và loại bỏ bảng 'Thuộc tính bộ' bên phải).
+        Trả về (cropped_img, found_tooltip_green).
+        """
+        arr = np.array(raw_img.convert("RGB"))
+        if arr.ndim != 3 or arr.shape[0] < 16 or arr.shape[1] < 24:
+            return raw_img, False
+        r = arr[:, :, 0].astype(np.int16)
+        g = arr[:, :, 1].astype(np.int16)
+        b = arr[:, :, 2].astype(np.int16)
+
+        # Xóa sạch chữ xanh dương / tím cố định để OCR không đọc nhầm
+        blue_mask = (b - g) >= 10
+        clean = arr.copy()
+        clean[blue_mask] = 0
+
+        # Tìm chữ xanh lá sáng (OPT tẩy luyện)
+        green_mask = (g >= 88) & ((g - r) >= 28) & ((g - b) >= 28)
+        col_counts = green_mask.sum(axis=0)
+        xs = np.where(col_counts >= 2)[0]
+        if xs.size == 0:
+            return Image.fromarray(clean), False
+
+        # Tách thành các cụm ngang cách nhau bởi khoảng trống >= 26px
+        clusters: List[Tuple[int, int]] = []
+        c_start = int(xs[0])
+        zero_run = 0
+        last_non_zero = c_start
+        for x in range(c_start, int(xs[-1]) + 1):
+            if col_counts[x] >= 2:
+                if zero_run >= 26:
+                    clusters.append((c_start, last_non_zero + 1))
+                    c_start = x
+                zero_run = 0
+                last_non_zero = x
+            else:
+                zero_run += 1
+        clusters.append((c_start, last_non_zero + 1))
+
+        chosen: Optional[Tuple[int, int, int, int]] = None
+        h, w = clean.shape[:2]
+        for cx1, cx2 in clusters:
+            if (cx2 - cx1) < 42:
+                continue
+            sub_g = green_mask[:, cx1:cx2]
+            rc = sub_g.sum(axis=1)
+            ys = np.where(rc >= 3)[0]
+            if ys.size == 0:
+                continue
+            # Tách theo chiều dọc (khoảng trống >= 28px) để lấy riêng khối 5 dòng OPT xanh, bỏ icon nhẫn & ngọc khảm
+            v_clusters: List[Tuple[int, int, int]] = []
+            vs = int(ys[0])
+            last_y = vs
+            z_run = 0
+            for y in range(vs, int(ys[-1]) + 1):
+                if rc[y] >= 3:
+                    if z_run >= 28:
+                        v_clusters.append((vs, last_y + 1, cls._count_text_bands(rc[vs : last_y + 1])))
+                        vs = y
+                    z_run = 0
+                    last_y = y
+                else:
+                    z_run += 1
+            v_clusters.append((vs, last_y + 1, cls._count_text_bands(rc[vs : last_y + 1])))
+            # Chọn khối dọc có nhiều dòng chữ nhất (>= 2 dòng)
+            best_v = max(v_clusters, key=lambda t: (t[2], t[1] - t[0]))
+            if best_v[2] >= 2:
+                chosen = (cx1, best_v[0], cx2, best_v[1])
+                break
+
+        if chosen is None:
+            return Image.fromarray(clean), False
+
+        cx1, cy1, cx2, cy2 = chosen
+        y1 = max(0, cy1 - 8)
+        y2 = min(h, cy2 + 8)
+        x1 = max(0, cx1 - 8)
+        x2 = min(w, cx2 + 8)
+        return Image.fromarray(clean[y1:y2, x1:x2]), True
+
+    @staticmethod
+    def _filter_set_bonus_lines(lines: List[str]) -> List[str]:
+        """Lọc dự phòng các dòng tiêu đề/set bonus nếu lọt vào vùng quét."""
+        out: List[str] = []
+        for ln in lines:
+            norm = normalize_text(ln, ignore_diacritics=True)
+            if any(
+                k in norm
+                for k in (
+                    "thuoc tinh bo",
+                    "thuoc tinh trang phuc",
+                    "bo truyen ky",
+                    "2 gioi chi",
+                    "2 ho phu",
+                    "trang bi 4",
+                )
+            ):
+                continue
+            out.append(ln)
+        return out
+
+    def _resolve_scan_region(self, slot_point: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int, int, int]]:
+        if self.config.scan_region is not None:
+            return self._reg(self.config.scan_region)
+        if slot_point is None:
+            return None
+        v_left, v_top, v_width, v_height = get_virtual_screen_rect()
+        hx, hy = self._pt(slot_point)
+        sx, sy = get_game_scale_factors(self._find_game_hwnd())
+        rx = max(v_left, int(round(hx + 24 * sx)))
+        ry = max(v_top, int(round(hy - 220 * sy)))
+        rw = min(int(round(400 * sx)), v_left + v_width - rx)
+        rh = min(int(round(460 * sy)), v_top + v_height - ry)
+        return (int(rx), int(ry), max(60, int(rw)), max(60, int(rh)))
+
+    def _scan_item_tooltip(
+        self,
+        prof: TuLinhItemProfile,
+        do_hover: bool = True,
+    ) -> Tuple[List[str], Image.Image, float]:
+        """
+        Trỏ chuột vào ô trang bị Tứ Linh (nếu bật), đợi tooltip hiện thật sự (có thử nhích lại nếu game hiện chậm),
+        chụp vùng quét, lọc riêng OPT xanh ở Panel 1 rồi chạy OCR.
+        """
+        c = self.config
+        reg = self._resolve_scan_region(prof.slot_point)
+        if reg is None:
+            return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
+
+        t0 = time.perf_counter()
+        raw_img = Image.new("RGB", (60, 40), (15, 23, 42))
+        ocr_img = raw_img
+
+        attempts = 3 if (do_hover and c.hover_after_click and prof.slot_point is not None) else 1
+        for attempt in range(attempts):
+            if do_hover and c.hover_after_click and prof.slot_point is not None:
+                hx, hy = self._pt(prof.slot_point)
+                if attempt == 0:
+                    move_to(hx + 3, hy)
+                    time.sleep(0.04)
+                    move_to(hx, hy)
+                    wait_s = c.hover_wait
+                else:
+                    # Game chưa kịp vẽ tooltip -> nhích nhẹ 4px rồi trả về tâm ô và đợi thêm
+                    move_to(hx - 4, hy + 2)
+                    time.sleep(0.05)
+                    move_to(hx, hy)
+                    wait_s = 0.40
+                self._expected_mouse_pos = (hx, hy)
+                self._last_bot_move_ts = time.perf_counter()
+                if self._stop_event.wait(wait_s):
+                    return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
+
+            raw_img = self.ocr.capture_region(reg)
+            if c.green_only_ocr:
+                ocr_img, found_green = self._crop_green_opt_panel1(raw_img)
+                if found_green:
+                    break
+            else:
+                ocr_img = raw_img
+                break
+
+        lines, _proc, _t_ocr = self.ocr.recognize_image(
+            ocr_img, upscale=c.upscale_factor, invert=c.invert_image
+        )
+        lines = self._filter_set_bonus_lines(lines)
+        elapsed = time.perf_counter() - t0
+        return lines, ocr_img, elapsed
+
+    def _test_click(self) -> None:
+        self.sync_ui_to_config()
+        if not self.config.click_point:
+            messagebox.showwarning("Chưa chọn điểm", "Hãy chọn Nút Rèn lại trước.")
+            return
+        x, y = self.config.click_point
+        self.root.iconify()
+
+        def worker() -> None:
+            time.sleep(0.25)
+            bring_window_to_front(self._find_game_hwnd())
+            time.sleep(0.2)
+            rx, ry = self._pt((x, y))
+            click_at(rx, ry, mode="sendinput")
+            self.root.after(0, lambda: (self.root.deiconify(), self._log(f"Đã test click nút Rèn lại tại ({rx}, {ry}).")))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _test_ocr(self) -> None:
+        self.sync_ui_to_config()
+        prof = self.config.current_profile()
+        if not self.config.scan_region and prof.slot_point is None:
+            messagebox.showwarning(
+                "Chưa chọn vùng hoặc ô món",
+                "Hãy chọn 'Chọn ô món' cho món đang chọn hoặc chọn 'Vùng quét Tooltip' trước.",
+            )
+            return
+        self.root.iconify()
+
+        def worker() -> None:
+            self._stop_event.clear()
+            time.sleep(0.25)
+            bring_window_to_front(self._find_game_hwnd())
+            time.sleep(0.25)
+            lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
+            ev = evaluate_ocr_lines(
+                lines, prof.rules, prof.min_matched_rules, ignore_diacritics=self.config.ignore_diacritics
+            )
+
+            def done() -> None:
+                self.root.deiconify()
+                self._update_preview(shown_img, ev, elapsed)
+                self._log(f"[Test OCR {self._active_item_name()} {elapsed:.2f}s] {ev.summary}")
+
+            self.root.after(0, done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ---------------- Auto-Yield & Auto Loop ----------------
+
+    def _yield_if_user_active(self) -> bool:
+        if not self.config.yield_to_user_mouse or self._expected_mouse_pos is None:
+            return False
+        if time.perf_counter() - self._last_bot_move_ts < 0.04:
+            return False
+        try:
+            cx, cy = win32api.GetCursorPos()
+            ex, ey = self._expected_mouse_pos
+            if abs(cx - ex) <= 18 and abs(cy - ey) <= 18:
+                return False
+        except Exception:
+            return False
+
+        idle_sec = self.config.yield_idle_sec
+        self.root.after(0, lambda s=idle_sec: self.lbl_status.configure(text=f"⏸ ĐANG NHƯỜNG CHUỘT... ({s:g}s rảnh chạy tiếp)", foreground="#d97706"))
+        last_x, last_y = cx, cy
+        last_act = time.perf_counter()
+        while not self._stop_event.is_set():
+            if self._stop_event.wait(0.12):
+                return True
+            try:
+                nx, ny = win32api.GetCursorPos()
+                down = (win32api.GetAsyncKeyState(0x01) < 0) or (win32api.GetAsyncKeyState(0x02) < 0)
+            except Exception:
+                nx, ny, down = last_x, last_y, False
+            if abs(nx - last_x) > 3 or abs(ny - last_y) > 3 or down:
+                last_x, last_y = nx, ny
+                last_act = time.perf_counter()
+            elif time.perf_counter() - last_act >= idle_sec:
+                break
+        if not self._stop_event.is_set():
+            self._expected_mouse_pos = None
+            bring_window_to_front(self._find_game_hwnd())
+            if self._stop_event.wait(0.25):
+                return True
+            self.root.after(0, lambda nm=self._active_item_name(): self.lbl_status.configure(text=f"ĐANG TẨY {nm.upper()}... (F6/ESC dừng)", foreground="#15803d"))
+        return True
+
+    def start_auto(self) -> None:
+        if self._running:
+            return
+        self.sync_ui_to_config()
+        c = self.config
+        prof = c.current_profile()
+        if not c.click_point:
+            messagebox.showwarning("Thiếu cấu hình", "Vui lòng chọn Nút Rèn lại trước.")
+            return
+        if not c.scan_region and prof.slot_point is None:
+            messagebox.showwarning(
+                "Thiếu cấu hình",
+                "Vui lòng chọn 'Chọn ô món' cho món Tứ Linh (hoặc chọn Vùng quét Tooltip) trước.",
+            )
+            return
+        if not any(r.enabled for r in prof.rules):
+            messagebox.showwarning("Thiếu điều kiện", f"Vui lòng bật ít nhất 1 dòng OPT cho {self._active_item_name()}.")
+            return
+
+        if self._on_before_start:
+            self._on_before_start()
+
+        self._running = True
+        self._stop_event.clear()
+        self._click_count = 0
+        self._expected_mouse_pos = None
+        self.btn_start.configure(state=tk.DISABLED)
+        self.btn_stop.configure(state=tk.NORMAL)
+        item_name = self._active_item_name()
+        self.lbl_status.configure(text=f"ĐANG TẨY {item_name.upper()}... (F6/ESC dừng)", foreground="#15803d")
+        self._log(f"=== BẮT ĐẦU TẨY LUYỆN: {item_name} ===")
+        self.root.iconify()
+        bring_window_to_front(self._find_game_hwnd())
+
+        self._worker_thread = threading.Thread(target=self._auto_loop, daemon=True)
+        self._worker_thread.start()
+
+    def stop_auto(self, reason: str = "Đã dừng bởi người dùng.", deiconify: bool = True) -> None:
+        if not self._running:
+            return
+        self._stop_event.set()
+        self._running = False
+        if self._worker_thread is not None and self._worker_thread.is_alive() and threading.current_thread() is not self._worker_thread:
+            self._worker_thread.join(timeout=0.45)
+        self.btn_start.configure(state=tk.NORMAL)
+        self.btn_stop.configure(state=tk.DISABLED)
+        self.lbl_status.configure(text=f"Đã dừng: {reason}", foreground="#b91c1c")
+        self._log(f"=== DỪNG: {reason} ===")
+        if deiconify:
+            try:
+                self.root.deiconify()
+            except Exception:
+                pass
+
+    def _select_item_slot(self, pt: Tuple[int, int]) -> None:
+        """Click trái (hoặc phải nếu bật) vào ô trang bị Tứ Linh để đưa vào ô Đúc lại."""
+        rx, ry = self._pt(pt)
+        if self.config.select_item_right_click:
+            move_to(rx, ry)
+            time.sleep(0.04)
+            right_click()
+        else:
+            click_at(rx, ry, mode="sendinput")
+        self._expected_mouse_pos = (rx, ry)
+        self._last_bot_move_ts = time.perf_counter()
+
+    def _auto_loop(self) -> None:
+        try:
+            self.ocr.ensure_loaded()
+            c = self.config
+            assert c.click_point is not None
+
+            if self._stop_event.wait(0.22):
+                return
+            bring_window_to_front(self._find_game_hwnd())
+            if self._stop_event.wait(0.18):
+                return
+
+            # Bước 0: Kiểm tra Túi B -> Cấp T.Bị -> Truyền Kỳ -> Đúc lại Truyền Kỳ
+            if not self._ensure_forge_open():
+                return
+
+            # Xây dựng danh sách các món cần tẩy (bắt đầu từ món đang chọn)
+            all_keys = [k for k, _ in TU_LINH_ITEMS]
+            start_idx = all_keys.index(c.active_item) if c.active_item in all_keys else 0
+            if c.auto_next_item:
+                queue_keys = [k for k in all_keys[start_idx:] if c.profiles[k].enabled]
+                if not queue_keys:
+                    queue_keys = [c.active_item]
+            else:
+                queue_keys = [c.active_item]
+
+            for q_pos, item_key in enumerate(queue_keys):
+                if self._stop_event.is_set():
+                    return
+
+                c.active_item = item_key
+                prof = c.current_profile()
+                item_name = self._active_item_name()
+
+                def ui_switch(k=item_key, nm=item_name, p=prof) -> None:
+                    self.var_active_item.set(k)
+                    self.var_min_matched.set(p.min_matched_rules)
+                    self._refresh_profile_header()
+                    self._refresh_rules_tree()
+                    self.lbl_status.configure(text=f"ĐANG TẨY {nm.upper()}... (F6/ESC dừng)", foreground="#15803d")
+
+                self.root.after(0, ui_switch)
+
+                # Chọn món Tứ Linh đưa vào ô Đúc lại Truyền Kỳ
+                if prof.slot_point is not None:
+                    self.root.after(0, lambda nm=item_name: self._log(f"➡ Chọn món đưa vào Đúc lại: {nm}..."))
+                    self._select_item_slot(prof.slot_point)
+                    if self._stop_event.wait(0.35):
+                        return
+                elif q_pos > 0:
+                    self.root.after(
+                        0,
+                        lambda nm=item_name: self.stop_auto(
+                            f"Đã xong món trước nhưng '{nm}' chưa chọn tọa độ ô món nên không thể tự chuyển!"
+                        ),
+                    )
+                    return
+
+                # Kiểm tra OPT xanh hiện tại của món này trước khi bấm Rèn lại lần đầu
+                lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
+                ev = evaluate_ocr_lines(lines, prof.rules, prof.min_matched_rules, ignore_diacritics=c.ignore_diacritics)
+                self.root.after(0, lambda img=shown_img, r=ev, t=elapsed: self._update_preview(img, r, t))
+                matched_this_item = ev.is_match
+
+                while not matched_this_item and not self._stop_event.is_set():
+                    if self._yield_if_user_active():
+                        continue
+                    if c.max_clicks > 0 and self._click_count >= c.max_clicks:
+                        self.root.after(0, lambda: self.stop_auto(f"Đã đạt giới hạn {c.max_clicks} lần bấm."))
+                        return
+
+                    # 1. Bấm nút Rèn lại
+                    rlx, rly = self._pt(c.click_point)
+                    click_at(rlx, rly, mode="sendinput")
+                    self._expected_mouse_pos = (rlx, rly)
+                    self._last_bot_move_ts = time.perf_counter()
+
+                    if c.confirm_point:
+                        if self._stop_event.wait(0.18):
+                            return
+                        cfx, cfy = self._pt(c.confirm_point)
+                        click_at(cfx, cfy, mode="sendinput")
+                        self._expected_mouse_pos = (cfx, cfy)
+                        self._last_bot_move_ts = time.perf_counter()
+
+                    self._click_count += 1
+                    cnt = self._click_count
+                    if self._stop_event.wait(c.delay_after_click):
+                        return
+
+                    # 2. Trỏ chuột lại vào ô trang bị Tứ Linh để hiện tooltip & check OPT xanh
+                    lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
+                    if self._stop_event.is_set():
+                        return
+                    ev = evaluate_ocr_lines(lines, prof.rules, prof.min_matched_rules, ignore_diacritics=c.ignore_diacritics)
+                    self.root.after(
+                        0,
+                        lambda img=shown_img, r=ev, t=elapsed, n=cnt, nm=item_name: (
+                            self._update_preview(img, r, t),
+                            self._log(f"[{nm}] Lần #{n}: {r.summary}"),
+                        ),
+                    )
+
+                    if ev.is_match:
+                        matched_this_item = True
+                        break
+
+                    if self._stop_event.wait(c.delay_between_loops):
+                        return
+
+                if matched_this_item:
+                    has_more = (q_pos + 1) < len(queue_keys)
+                    self._record_item_match(item_key, item_name, shown_img, ev, stop_after=not has_more)
+                    if not has_more:
+                        return
+                    if self._stop_event.wait(0.5):
+                        return
+        except Exception as exc:
+            err = str(exc)
+            self.root.after(0, lambda: self.stop_auto(f"Lỗi: {err}"))
+
+    def _record_item_match(
+        self,
+        item_key: str,
+        item_name: str,
+        raw_img: Image.Image,
+        ev: EvaluationResult,
+        stop_after: bool = True,
+    ) -> None:
+        if self.config.save_match_screenshot:
+            try:
+                MATCHES_DIR.mkdir(parents=True, exist_ok=True)
+                ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                raw_img.save(MATCHES_DIR / f"tulinh_{item_key}_{ts}_lan{self._click_count}.png")
+            except Exception:
+                pass
+        if self.config.beep_on_match:
+            try:
+                for freq in (880, 1175, 1568):
+                    winsound.Beep(freq, 150)
+            except Exception:
+                pass
+
+        if stop_after:
+            def done() -> None:
+                self._stop_event.set()
+                self._running = False
+                self.btn_start.configure(state=tk.NORMAL)
+                self.btn_stop.configure(state=tk.DISABLED)
+                self.lbl_status.configure(text=f"🎉 HOÀN THÀNH TỨ LINH! ({item_name}: {ev.summary})", foreground="#15803d")
+                self._log(f"🎉 TRÚNG {item_name} Ở LẦN #{self._click_count}: {ev.summary} → ĐÃ XONG TẤT CẢ CÁC MÓN!")
+                self.root.deiconify()
+
+            self.root.after(0, done)
+        else:
+            self.root.after(
+                0,
+                lambda nm=item_name, n=self._click_count, s=ev.summary: self._log(
+                    f"🎉 XONG {nm} ở lần #{n} ({s}) → Tự chuyển sang món Tứ Linh tiếp theo!"
+                ),
+            )
+
+    # ---------------- UI Helpers ----------------
+
+    def _update_preview(self, raw_img: Image.Image, ev: EvaluationResult, elapsed: float) -> None:
+        max_w, max_h = 390, 130
+        scale = min(max_w / max(1, raw_img.width), max_h / max(1, raw_img.height), 2.0)
+        disp = raw_img.resize(
+            (max(1, int(raw_img.width * scale)), max(1, int(raw_img.height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+        self._preview_photo = ImageTk.PhotoImage(disp)
+        self.lbl_preview.configure(image=self._preview_photo, text="", height=0)
+
+        self.txt_ocr.configure(state=tk.NORMAL)
+        self.txt_ocr.delete("1.0", tk.END)
+        for d in ev.line_details:
+            if d.matched_rule is not None:
+                val = f" [={d.detected_value:g}]" if d.detected_value is not None else ""
+                self.txt_ocr.insert(tk.END, f"✔ {d.raw_line} -> '{d.matched_rule.name}'{val}\n", "match")
+            else:
+                self.txt_ocr.insert(tk.END, f"• {d.raw_line}\n", "normal")
+        self.txt_ocr.configure(state=tk.DISABLED)
+        self.lbl_stats.configure(text=f"Đang chọn: {self._active_item_name()}  |  Lần tẩy: {self._click_count}  |  OCR: {elapsed:.2f}s")
+
+    def _log(self, msg: str) -> None:
+        now = datetime.datetime.now().strftime("%H:%M:%S")
+        self.txt_log.configure(state=tk.NORMAL)
+        self.txt_log.insert(tk.END, f"[{now}] {msg}\n")
+        self.txt_log.see(tk.END)
+        self.txt_log.configure(state=tk.DISABLED)

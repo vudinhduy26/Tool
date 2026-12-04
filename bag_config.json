@@ -1,0 +1,178 @@
+{
+  "auto_arrange_windows": true,
+  "bag_title_target": [
+    1488,
+    533
+  ],
+  "shop_title_target": [
+    723,
+    152
+  ],
+  "shop_tab_point": [
+    320,
+    214
+  ],
+  "bag_grid_region": [
+    1404,
+    564,
+    239,
+    334
+  ],
+  "bag_rows": 7,
+  "bag_cols": 5,
+  "page_mode": "sort",
+  "sort_btn_point": [
+    1637,
+    911
+  ],
+  "scroll_notches": 7,
+  "scroll_pages": 4,
+  "tooltip_mode": "left",
+  "tooltip_width": 360,
+  "tooltip_height": 460,
+  "tooltip_fixed_region": null,
+  "destroy_btn_point": [
+    1639,
+    943
+  ],
+  "destroy_order": "btn_then_item",
+  "destroy_confirm_point": null,
+  "destroy_press_enter": true,
+  "keep_grid_region": [
+    1086,
+    821,
+    240,
+    195
+  ],
+  "keep_rows": 4,
+  "keep_cols": 3,
+  "keep_move_mode": "drag",
+  "keep_next_index": 10,
+  "auto_buy_enabled": true,
+  "buy_toggle_j": false,
+  "buy_qty_point": [
+    902,
+    591
+  ],
+  "buy_qty_value": 101,
+  "buy_btn_point": [
+    897,
+    231
+  ],
+  "buy_confirm_point": [
+    943,
+    663
+  ],
+  "shop_items": [
+    {
+      "name": "Món #1",
+      "point": [
+        897,
+        231
+      ]
+    },
+    {
+      "name": "Món #2",
+      "point": [
+        1192,
+        235
+      ]
+    },
+    {
+      "name": "Món #3",
+      "point": [
+        898,
+        313
+      ]
+    },
+    {
+      "name": "Món #4",
+      "point": [
+        1190,
+        314
+      ]
+    },
+    {
+      "name": "Món #5",
+      "point": [
+        898,
+        398
+      ]
+    }
+  ],
+  "target_good_per_item": 2,
+  "current_shop_index": 0,
+  "buy_wait_sec": 1.5,
+  "max_batches": 0,
+  "yield_to_user_mouse": true,
+  "yield_idle_sec": 5.5,
+  "background_mode": false,
+  "target_window_title": "LouLx Game - VN - Kiếm Ảnh Tình Xưa - Nhót",
+  "hover_delay": 0.6,
+  "action_delay": 0.08,
+  "upscale_factor": 2.2,
+  "invert_image": true,
+  "only_green_opts": true,
+  "ignore_diacritics": true,
+  "min_matched_rules": 3,
+  "beep_on_match": true,
+  "save_match_screenshot": true,
+  "sect_filter_enabled": true,
+  "selected_sects": [
+    "Hoa Sơn",
+    "Thiếu Lâm"
+  ],
+  "sect_skills": {
+    "Hoa Sơn": "Hữu Phong",
+    "Thiếu Lâm": "Cuồng Phong",
+    "Hành Sơn": "Bát Phương",
+    "Võ Đang": "",
+    "Nga My": "",
+    "Hằng Sơn": "",
+    "Nhật Nguyệt": "",
+    "Ngũ Độc": "",
+    "Tiêu Dao": "",
+    "Đường Môn": "",
+    "Độc Cô": "",
+    "Cái Bang": ""
+  },
+  "sect_min_level": 3,
+  "rules": [
+    {
+      "name": "Lực Đạo",
+      "min_value": null,
+      "required": true,
+      "enabled": true
+    },
+    {
+      "name": "Ngoại Công",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    },
+    {
+      "name": "Thể Phách",
+      "min_value": null,
+      "required": true,
+      "enabled": true
+    },
+    {
+      "name": "Sinh lực",
+      "min_value": 5050.0,
+      "required": false,
+      "enabled": true
+    },
+    {
+      "name": "Căn cốt",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    },
+    {
+      "name": "Giảm Kháng Thổ",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    }
+  ]
+}

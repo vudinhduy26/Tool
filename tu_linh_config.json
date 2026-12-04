@@ -1,0 +1,209 @@
+{
+  "click_point": [
+    892,
+    864
+  ],
+  "confirm_point": null,
+  "scan_region": null,
+  "active_item": "thanh_long",
+  "auto_next_item": true,
+  "auto_open_forge": true,
+  "cap_tb_point": [
+    1430,
+    929
+  ],
+  "truyen_ky_point": [
+    564,
+    708
+  ],
+  "duc_lai_point": [
+    564,
+    779
+  ],
+  "forge_title_target": [
+    592,
+    503
+  ],
+  "hover_after_click": true,
+  "hover_wait": 0.6,
+  "select_item_right_click": true,
+  "green_only_ocr": true,
+  "delay_after_click": 0.6,
+  "delay_between_loops": 0.15,
+  "max_clicks": 0,
+  "ignore_diacritics": true,
+  "upscale_factor": 2.5,
+  "invert_image": true,
+  "yield_to_user_mouse": true,
+  "yield_idle_sec": 3.0,
+  "beep_on_match": true,
+  "save_match_screenshot": true,
+  "profiles": {
+    "thanh_long": {
+      "min_matched_rules": 4,
+      "rules": [
+        {
+          "name": "Sát Thương Thổ",
+          "min_value": null,
+          "required": true,
+          "enabled": true
+        },
+        {
+          "name": "Giảm Kháng Thổ",
+          "min_value": null,
+          "required": true,
+          "enabled": true
+        },
+        {
+          "name": "Sinh Lực",
+          "min_value": null,
+          "required": true,
+          "enabled": true
+        },
+        {
+          "name": "Thể Phách",
+          "min_value": null,
+          "required": true,
+          "enabled": true
+        },
+        {
+          "name": "Bạo Kích",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        }
+      ],
+      "enabled": true,
+      "slot_point": [
+        738,
+        584
+      ]
+    },
+    "bach_ho": {
+      "min_matched_rules": 5,
+      "rules": [
+        {
+          "name": "Thể Phách",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Sát Thương Thổ",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Giảm Kháng Thổ",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Sinh Lực",
+          "min_value": 1000.0,
+          "required": true,
+          "enabled": true
+        },
+        {
+          "name": "Lực Đạo",
+          "min_value": null,
+          "required": true,
+          "enabled": true
+        },
+        {
+          "name": "Ngoại Công",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        }
+      ],
+      "enabled": true,
+      "slot_point": [
+        781,
+        584
+      ]
+    },
+    "huyen_vu": {
+      "min_matched_rules": 3,
+      "rules": [
+        {
+          "name": "Sinh Lực",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Thể Phách",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Kháng Hỏa",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Kháng Độc",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Kháng Thổ",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        }
+      ],
+      "enabled": true,
+      "slot_point": [
+        824,
+        584
+      ]
+    },
+    "chu_tuoc": {
+      "min_matched_rules": 3,
+      "rules": [
+        {
+          "name": "Sinh Lực",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Thể Phách",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Kháng Hỏa",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Kháng Độc",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        },
+        {
+          "name": "Kháng Thổ",
+          "min_value": null,
+          "required": false,
+          "enabled": true
+        }
+      ],
+      "enabled": true,
+      "slot_point": [
+        869,
+        584
+      ]
+    }
+  }
+}

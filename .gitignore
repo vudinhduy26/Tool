@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+matches/
+*.lnk
+*.wsb
+toi_uu_ram.bat
+bat_lai_database.bat
+setup_in_sandbox.bat

@@ -1,0 +1,42 @@
+{
+  "click_point": null,
+  "scan_region": null,
+  "target_window_title": "",
+  "use_background_capture": true,
+  "delay_after_click": 0.45,
+  "delay_between_loops": 0.15,
+  "max_clicks": 0,
+  "min_matched_rules": 3,
+  "ignore_diacritics": true,
+  "upscale_factor": 2.5,
+  "invert_image": false,
+  "click_mode": "background",
+  "beep_on_match": true,
+  "save_match_screenshot": true,
+  "rules": [
+    {
+      "name": "Lực Đạo",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    },
+    {
+      "name": "Ngoại Công",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    },
+    {
+      "name": "Sát Thương Thổ",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    },
+    {
+      "name": "Giảm Kháng Thổ",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    }
+  ]
+}

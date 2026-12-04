@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hướng Dẫn Sử Dụng — Tool Auto Tiếu Ngạo Giang Hồ (TNGH)</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #0b1220;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --green-bg: rgba(34, 197, 94, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --red: #ef4444;
+      --red-bg: rgba(239, 68, 68, 0.14);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #1e293b 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.65;
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 28px 18px 60px;
+    }
+
+    /* Header */
+    .hero {
+      background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 26px;
+      margin-bottom: 22px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent);
+    }
+
+    .badge.green {
+      background: var(--green-bg);
+      color: #4ade80;
+      border-color: rgba(34, 197, 94, 0.35);
+    }
+
+    .hero h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      color: #f8fafc;
+      letter-spacing: -0.2px;
+    }
+
+    .hero p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+    }
+
+    /* Quick Shortcuts */
+    .shortcuts {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+
+    .sc-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+
+    .sc-title {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+
+    .sc-keys {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 14px;
+    }
+
+    kbd {
+      display: inline-block;
+      padding: 3px 9px;
+      font-family: Consolas, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      border-radius: 6px;
+      background: #0f172a;
+      border: 1px solid #475569;
+      color: #f8fafc;
+      box-shadow: 0 2px 0 #334155;
+    }
+
+    kbd.start {
+      border-color: rgba(34, 197, 94, 0.6);
+      color: #4ade80;
+    }
+
+    kbd.stop {
+      border-color: rgba(239, 68, 68, 0.6);
+      color: #f87171;
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+
+    .tab-btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      color: #f8fafc;
+      border-color: #64748b;
+    }
+
+    .tab-btn.active {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #ffffff;
+    }
+
+    /* Panels */
+    .panel {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+      animation: fadeIn 0.18s ease;
+    }
+
+    .panel.active {
+      display: block;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 20px;
+      color: #f8fafc;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+
+    h3 {
+      margin: 20px 0 8px;
+      font-size: 16px;
+      color: var(--accent);
+    }
+
+    ul, ol {
+      margin: 8px 0 14px;
+      padding-left: 22px;
+    }
+
+    li {
+      margin-bottom: 7px;
+    }
+
+    strong {
+      color: #f8fafc;
+    }
+
+    code {
+      font-family: Consolas, monospace;
+      font-size: 13px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #7dd3fc;
+    }
+
+    /* Code box with copy */
+    .code-box {
+      position: relative;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 96px 14px 16px;
+      margin: 10px 0 16px;
+      font-family: Consolas, monospace;
+      font-size: 13px;
+      color: #a5f3fc;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: #0284c7;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover { background: #0369a1; }
+    .copy-btn.copied { background: #16a34a; }
+
+    /* Callouts */
+    .callout {
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin: 14px 0;
+      font-size: 14px;
+      border-left: 4px solid var(--accent);
+      background: rgba(56, 189, 248, 0.1);
+    }
+
+    .callout.green {
+      border-left-color: var(--green);
+      background: var(--green-bg);
+    }
+
+    .callout.amber {
+      border-left-color: var(--amber);
+      background: var(--amber-bg);
+    }
+
+    .callout.red {
+      border-left-color: var(--red);
+      background: var(--red-bg);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 12px;
+      margin: 12px 0;
+    }
+
+    .mini-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+
+    .mini-card .title {
+      font-weight: 700;
+      color: #f8fafc;
+      margin-bottom: 6px;
+      font-size: 14px;
+    }
+
+    .mini-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    .footer {
+      text-align: center;
+      margin-top: 28px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Hero -->
+    <div class="hero">
+      <div class="badge-row">
+        <span class="badge green">✔ Chạy mọi màn hình &amp; độ phân giải</span>
+        <span class="badge">OCR tiếng Việt Offline (RapidOCR)</span>
+        <span class="badge">An toàn — Không can thiệp bộ nhớ game</span>
+      </div>
+      <h1>Hướng Dẫn Sử Dụng Tool Auto Tiếu Ngạo Giang Hồ</h1>
+      <p>
+        Tự động <strong>Mua Thương Thành (J) &amp; Lọc Túi B</strong>, <strong>Tẩy Luyện Tứ Linh 4 món</strong> và
+        <strong>Tẩy Luyện Vũ Khí</strong>. Tự căn giữa cửa sổ game <code>xajh.exe</code> và tự quy đổi tọa độ trên mọi màn hình.
+      </p>
+    </div>
+
+    <!-- Shortcuts -->
+    <div class="shortcuts">
+      <div class="sc-card">
+        <div class="sc-title">Tab 1 — Mua Shop J &amp; Lọc Túi B</div>
+        <div class="sc-keys">
+          <kbd class="start">F7</kbd> Bắt đầu &nbsp;|&nbsp; <kbd class="stop">F8</kbd> Dừng
+        </div>
+      </div>
+      <div class="sc-card">
+        <div class="sc-title">Tab 2 — Tẩy Luyện Tứ Linh (4 món)</div>
+        <div class="sc-keys">
+          <kbd class="start">F5</kbd> Bắt đầu &nbsp;|&nbsp; <kbd class="stop">F6</kbd> Dừng
+        </div>
+      </div>
+      <div class="sc-card">
+        <div class="sc-title">Tab 3 — Tẩy Luyện Vũ Khí</div>
+        <div class="sc-keys">
+          <kbd class="start">F9</kbd> Bắt đầu &nbsp;|&nbsp; <kbd class="stop">F10</kbd> Dừng
+        </div>
+      </div>
+      <div class="sc-card">
+        <div class="sc-title">Dừng khẩn cấp mọi Tab</div>
+        <div class="sc-keys">
+          <kbd class="stop">ESC</kbd> Dừng ngay lập tức
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab Navigation -->
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="setup">1. Cài Đặt Lần Đầu</button>
+      <button class="tab-btn" data-tab="bag">2. Mua Shop J &amp; Lọc Túi B</button>
+      <button class="tab-btn" data-tab="tulinh">3. Tẩy Luyện Tứ Linh</button>
+      <button class="tab-btn" data-tab="weapon">4. Tẩy Vũ Khí</button>
+      <button class="tab-btn" data-tab="faq">5. Mẹo &amp; Xử Lý Lỗi</button>
+    </div>
+
+    <!-- PANEL 1: SETUP -->
+    <section id="tab-setup" class="panel active">
+      <h2>1. Cài đặt lần đầu (cho máy mới)</h2>
+      <ol>
+        <li>
+          Cài <strong>Python 3.10 – 3.12</strong> (từ Microsoft Store hoặc <code>python.org</code>; nếu cài từ file tải về nhớ tick <strong>Add Python to PATH</strong>).
+        </li>
+        <li>
+          Mở <strong>PowerShell</strong> hoặc <strong>CMD</strong>, bấm nút <strong>Copy</strong> bên dưới rồi dán vào nhấn <strong>Enter</strong> để cài thư viện:
+          <div class="code-box" id="pip-cmd">pip install rapidocr onnxruntime mss pynput opencv-python pywin32 pillow numpy<button class="copy-btn" onclick="copyPip()">Copy</button></div>
+        </li>
+        <li>
+          Mở game <strong>Tiếu Ngạo Giang Hồ</strong> (<code>xajh.exe</code>) ở <strong>chế độ cửa sổ</strong> (khuyên dùng <code>1440×900</code> hoặc tỷ lệ <code>16:10</code>).
+        </li>
+        <li>
+          Vào thư mục <code>auto_tay_luyen</code> → nháy đúp chạy file <code>run_tool_admin.bat</code> → bấm <strong>Yes</strong> cấp quyền Administrator.
+        </li>
+      </ol>
+
+      <div class="callout green">
+        <strong>Mẹo kiểm tra nhanh:</strong> Lần mở đầu tiên tool sẽ tự tải bộ nhận diện chữ tiếng Việt mất khoảng 5–10 giây.
+        Khi góc trên bên phải hiện xanh <strong>✔ Đang chạy quyền Admin</strong> và trạng thái <strong>Sẵn sàng</strong> là dùng được ngay!
+      </div>
+
+      <h3>Các nút trên thanh tiêu đề màu đen</h3>
+      <div class="grid-2">
+        <div class="mini-card">
+          <div class="title">🧲 Căn giữa game</div>
+          <p>Tự động đưa cửa sổ game <code>xajh.exe</code> vào chính giữa màn hình hiện tại (hoạt động trên cả màn hình chính lẫn màn hình phụ).</p>
+        </div>
+        <div class="mini-card">
+          <div class="title">📌 Lưu vị trí game</div>
+          <p>Lưu kích thước/vị trí cửa sổ game hiện tại. Mọi tọa độ trong tool đều tự quy đổi theo khung bên trong game nên không sợ lệch khi đổi màn hình.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- PANEL 2: BAG FILTER -->
+    <section id="tab-bag" class="panel">
+      <h2>2. Tab Mua Thương Thành (J) &amp; Lọc Túi B</h2>
+      <p>Tự mua đồ theo đợt (VD: 100 món/đợt), soi 35 ô hiển thị, lọc OPT xanh + kỹ năng 12 môn phái, cất đồ ngon sang Túi Đế Vương (tự lăn chuột đủ 100 ô), tự hủy đồ rác &amp; sắp xếp dồn lên.</p>
+
+      <h3>Bước 1: Căn tự động Túi B &amp; Thương Thành J</h3>
+      <ul>
+        <li>Tick bật <strong>Tự bấm B/J &amp; kéo Túi + Shop về đúng vị trí chuẩn khi bắt đầu</strong>.</li>
+        <li>Bấm <strong>Test căn B &amp; J</strong> để kiểm tra tool tự căn giữa game, tự mở/kéo Túi B &amp; Shop J về đúng chỗ và bấm tab <code>SET PHƯỢC HỒN</code>.</li>
+        <li><em>Nếu máy mới dùng tỷ lệ cửa sổ khác:</em> Xếp sẵn Túi B &amp; Shop J gọn gàng rồi bấm <strong>Lưu tiêu đề Túi B</strong> và <strong>Lưu tiêu đề Shop J</strong> 1 lần duy nhất.</li>
+      </ul>
+
+      <h3>Bước 2: Chọn điều kiện lọc OPT &amp; 12 Môn Phái</h3>
+      <ul>
+        <li><strong>Mục 5 (Điều kiện dòng OPT):</strong> Chỉnh <strong>Số dòng tối thiểu cần đạt</strong> (VD: <code>3</code> hoặc <code>4</code>), thêm/bật dòng mong muốn, có thể nhập <code>Giá trị &gt;=</code> hoặc tick <strong>Bắt buộc</strong>. Hỗ trợ dấu <code>|</code> để lọc <strong>HOẶC</strong> (VD: <code>Sát Thương Thổ|Giảm Kháng Thổ</code>).</li>
+        <li><strong>Mục 4 (Lọc 12 Môn Phái):</strong> Tick <strong>Bật lọc theo Môn Phái đã tích</strong>, chỉnh <code>Kỹ năng &gt;= +3</code>, tick các phái muốn lấy và nhập tên kỹ năng dame chính (VD: Hoa Sơn → <code>Hữu Phong</code>, Thiếu Lâm → <code>Cuồng Phong</code>, Hành Sơn → <code>Bát Phương</code>; để trống = lấy mọi kỹ năng của phái đó).</li>
+      </ul>
+
+      <h3>Bước 3: Hàng đợi Thương Thành &amp; Túi Đế Vương</h3>
+      <ul>
+        <li><strong>Mục 2 (Túi Đế Vương):</strong> Chọn <strong>Kéo thả sang Túi Đế Vương</strong>. Khi đầy 20 ô đầu, tool tự lăn chuột xuống tìm ô trống đến hết 100 ô. Sau khi kéo đồ ngon, tool tự kiểm tra ô cũ đã trống mới cho hủy rác (chống hủy nhầm đồ ngon 2 lớp).</li>
+        <li><strong>Mục 3 (Hàng đợi Thương Thành):</strong> Bấm <strong>+ Thêm món (túi xanh)</strong> để săn nhiều món liên tiếp qua đêm. Đặt <code>Lấy(0=∞) = 0</code> để lấy hết mọi món ngon không dừng; đặt <code>1, 2...</code> để đủ số món đó thì tự chuyển món tiếp theo.</li>
+      </ul>
+
+      <div class="callout">
+        <strong>Chế độ Tự nhường chuột:</strong> Khi đang treo lọc đồ, bạn chỉ cần nhích chuột làm việc khác → tool tự tạm dừng ngay. Thả chuột rảnh đủ số giây đã cài (VD: <code>3–5s</code>), tool tự bật lại cửa sổ game và lọc tiếp!
+      </div>
+    </section>
+
+    <!-- PANEL 3: TU LINH -->
+    <section id="tab-tulinh" class="panel">
+      <h2>3. Tab Tẩy Luyện Tứ Linh (Đúc lại Truyền Kỳ)</h2>
+      <p>Tự động chạy trọn quy trình cho cả <strong>4 món Tứ Linh</strong>: kiểm tra Túi <code>B</code> → bấm <code>Cấp T.Bị</code> → <code>Truyền Kỳ</code> → <code>Đúc lại Truyền Kỳ</code> → tẩy xong món này tự <strong>click phải</strong> đổi sang món kế tiếp.</p>
+
+      <h3>Bước 1: Chỉnh bộ OPT riêng cho từng món (Mục 1 &amp; Mục 3)</h3>
+      <div class="grid-2">
+        <div class="mini-card">
+          <div class="title">2 Giới Chỉ (Nhẫn) — Lưu riêng từng cái</div>
+          <p><strong>Thanh Long Giới Chỉ</strong> &amp; <strong>Bạch Hổ Giới Chỉ</strong>: click vào tên từng món để chỉnh riêng bộ OPT dame (Lực Đạo, Ngoại Công, Sát Thương Thổ, Giảm Kháng Thổ, Bạo Kích...).</p>
+        </div>
+        <div class="mini-card">
+          <div class="title">2 Hộ Phù — Mặc định thủ, có nút chép nhanh</div>
+          <p><strong>Huyền Vũ Hộ Phù</strong> &amp; <strong>Chu Tước Hộ Phù</strong>: mặc định <code>Sinh Lực, Thể Phách, Kháng Hỏa, Kháng Độc, Kháng Thổ</code>. Có nút <strong>Chép Huyền Vũ → Chu Tước</strong> để đồng bộ nhanh.</p>
+        </div>
+      </div>
+      <ul>
+        <li>Tick chọn các món muốn tẩy ở cột bên trái Mục 1 và giữ tick <strong>Xong món này tự chuyển món tiếp theo</strong> để roll hết cả 4 linh.</li>
+      </ul>
+
+      <h3>Bước 2: Test &amp; Chạy tự động</h3>
+      <ol>
+        <li>Bấm <strong>Test mở Đúc lại</strong> để kiểm tra chuỗi mở <code>Túi B → Cấp T.Bị → Truyền Kỳ → Đúc lại Truyền Kỳ</code>.</li>
+        <li>Bấm <strong>Test OCR</strong> để xem khung preview bên phải cắt gọn đúng <strong>5 dòng OPT xanh lá</strong> (tự loại bỏ dòng xanh dương cố định <code>Thể Phách + 142 / Căn Cốt + 142</code>, ngọc khảm và bảng <code>Thuộc tính bộ</code> bên phải).</li>
+        <li>Nhấn <kbd class="start">F5</kbd> để bắt đầu! Mỗi món đạt điều kiện sẽ kêu bíp, tự lưu ảnh vào <code>matches/</code> rồi tự click phải đổi sang món tiếp theo.</li>
+      </ol>
+    </section>
+
+    <!-- PANEL 4: WEAPON -->
+    <section id="tab-weapon" class="panel">
+      <h2>4. Tab Tẩy Luyện Vũ Khí</h2>
+      <ol>
+        <li>Ở Mục 1, bấm <strong>Làm mới</strong> ở dòng <strong>Cửa sổ game:</strong> rồi chọn đúng cửa sổ <code>LouLx Game - VN - ...</code>.</li>
+        <li>Bấm <strong>Chọn điểm</strong> cho <strong>Nút Tẩy Luyện</strong> và bấm <strong>Chọn vùng</strong> kéo bọc khung dòng thuộc tính vũ khí.</li>
+        <li>Bấm <strong>Test OCR</strong> để kiểm tra độ chính xác đọc chữ tiếng Việt.</li>
+        <li>Chỉnh các dòng thuộc tính cần lấy ở Mục 2 → nhấn <kbd class="start">F9</kbd> để chạy (<kbd class="stop">F10</kbd> hoặc <kbd class="stop">ESC</kbd> để dừng).</li>
+      </ol>
+    </section>
+
+    <!-- PANEL 5: FAQ -->
+    <section id="tab-faq" class="panel">
+      <h2>5. Mẹo sử dụng &amp; Xử lý lỗi thường gặp</h2>
+
+      <div class="callout red">
+        <strong>Game không nhận click hoặc không nhận phím tắt:</strong><br />
+        Phải mở tool bằng <code>run_tool_admin.bat</code> và bấm <strong>Yes</strong> ở hộp thoại UAC để góc trên bên phải hiện xanh <strong>✔ Đang chạy quyền Admin</strong>.
+      </div>
+
+      <div class="callout amber">
+        <strong>Tooltip hiện chậm khiến OCR đọc thiếu dòng hoặc đọc nhầm nền:</strong><br />
+        Tăng <strong>Đợi tooltip(s)</strong> lên khoảng <code>0.6s – 1.1s</code> (tùy độ mượt máy và mạng). Không thu nhỏ cửa sổ game xuống thanh Taskbar.
+      </div>
+
+      <ul>
+        <li><strong>Hủy đồ rác bằng <code>Nhấn Enter</code> không ăn:</strong> Ở Tab 1 → Mục 2 → bấm <strong>Chọn điểm</strong> tại dòng <strong>Nút Xác nhận hủy</strong> rồi chấm thẳng vào nút <code>✔ Xác nhận</code> trên bảng hỏi hủy trong game.</li>
+        <li><strong>Xem lại ảnh đồ ngon / Tứ Linh đã trúng:</strong> Toàn bộ ảnh trúng được tự động lưu trong thư mục <code>auto_tay_luyen/matches/</code>.</li>
+        <li><strong>Cách chia sẻ cho bạn bè:</strong> Nén toàn bộ thư mục <code>auto_tay_luyen</code> (gồm cả <code>templates/</code> và file HTML này) gửi cho mọi người — giải nén, chạy lệnh <code>pip install</code> 1 lần rồi mở <code>run_tool_admin.bat</code> là dùng ngay!</li>
+      </ul>
+    </section>
+
+    <div class="footer">
+      Tool Auto Tiếu Ngạo Giang Hồ • Chạy hoàn toàn offline trên máy cá nhân • Nhấn <strong>ESC</strong> bất kỳ lúc nào để dừng khẩn cấp.
+    </div>
+  </div>
+
+  <script>
+    const buttons = document.querySelectorAll('.tab-btn');
+    const panels = document.querySelectorAll('.panel');
+
+    buttons.forEach(btn => {
+      btn.addEventListener('click', () => {
+        buttons.forEach(b => b.classList.remove('active'));
+        panels.forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    function copyPip() {
+      const text = 'pip install rapidocr onnxruntime mss pynput opencv-python pywin32 pillow numpy';
+      navigator.clipboard.writeText(text).then(() => {
+        const btn = document.querySelector('.copy-btn');
+        btn.textContent = 'Đã copy ✔';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = 'Copy';
+          btn.classList.remove('copied');
+        }, 1800);
+      });
+    }
+  </script>
+</body>
+</html>

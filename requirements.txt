@@ -1,0 +1,8 @@
+rapidocr
+onnxruntime
+mss
+pynput
+opencv-python
+pywin32
+pillow
+numpy
