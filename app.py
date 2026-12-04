@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import datetime
+import faulthandler
+import sys
 import threading
 import time
 import tkinter as tk
+import traceback
 from tkinter import messagebox, scrolledtext, ttk
 from typing import Optional
 import winsound
@@ -12,7 +15,7 @@ from PIL import Image, ImageTk
 from pynput import keyboard
 
 from bag_filter_tab import BagFilterTab
-from config import AppConfig, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS, default_hoa_son_rules
+from config import APP_DIR, AppConfig, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS, default_hoa_son_rules
 from matcher import EvaluationResult, evaluate_ocr_lines
 from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
@@ -984,7 +987,37 @@ class AutoTayLuyenApp:
         self.root.destroy()
 
 
+def _setup_crash_logging() -> None:
+    """Ghi toàn bộ lỗi (kể cả lỗi native DLL/ONNX) ra file crash.log để dễ bắt bệnh trên mọi máy."""
+    log_path = APP_DIR / "crash.log"
+    try:
+        fh = open(log_path, "a", encoding="utf-8")
+        fh.write(f"\n=== START {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+        fh.flush()
+        faulthandler.enable(file=fh, all_threads=True)
+    except Exception:
+        fh = None
+
+    def _log_exc(prefix: str, exc_type, exc_value, exc_tb) -> None:
+        txt = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        try:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {prefix}\n{txt}\n")
+        except Exception:
+            pass
+        sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = lambda t, v, tb: _log_exc("UNHANDLED EXCEPTION:", t, v, tb)
+    threading.excepthook = lambda args: _log_exc(
+        f"THREAD EXCEPTION ({args.thread.name if args.thread else 'unknown'}):",
+        args.exc_type,
+        args.exc_value,
+        args.exc_traceback,
+    )
+
+
 def main() -> None:
+    _setup_crash_logging()
     enable_dpi_awareness()
     root = tk.Tk()
     AutoTayLuyenApp(root)

@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 matches/
+crash.log
 *.lnk
 *.wsb
 toi_uu_ram.bat

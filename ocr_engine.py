@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import List, Optional, Tuple
@@ -34,7 +35,7 @@ class VietnameseOCREngine:
                         "Rec.model_type": ModelType.MOBILE,
                         "Rec.rec_batch_num": 16,
                         "Global.use_cls": False,
-                        "EngineConfig.onnxruntime.intra_op_num_threads": 4,
+                        "EngineConfig.onnxruntime.intra_op_num_threads": min(4, max(1, (os.cpu_count() or 2))),
                         "EngineConfig.onnxruntime.inter_op_num_threads": 1,
                     }
                 )
