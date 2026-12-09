@@ -100,6 +100,10 @@ def _word_matches(rule_word: str, line_word: str) -> bool:
         and _is_subsequence(line_word, rule_word)
     ):
         return True
+    # OCR hay cắt cụt chữ cuối có dấu (VD: 'thu' -> 'th', 'noi' -> 'no'): chấp nhận khi từ đọc được là TIỀN TỐ dài >= 2
+    # của từ rule và chỉ thiếu đúng 1 ký tự (không áp dụng cho từ 1 ký tự để tránh nhầm)
+    if len(line_word) >= 2 and len(rule_word) - len(line_word) == 1 and rule_word.startswith(line_word):
+        return True
     # Với từ 3 ký tự (VD: 'luc' vs 'lue'/'lyc'/'lrc', 'dao' vs 'dac'/'dae', 'bat' vs 'bit', 'huu' vs 'hru'):
     # Cho phép sai đúng 1 ký tự nếu CÙNG độ dài 3 và CÙNG chữ cái đầu (tránh tuyệt đối nhầm 'noi'<->'ngoai' hay 'hoa'<->'tho')
     if len(rule_word) == 3 and len(line_word) == 3 and rule_word[0] == line_word[0]:

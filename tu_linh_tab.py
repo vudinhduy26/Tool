@@ -19,6 +19,7 @@ import win32api
 from PIL import Image, ImageTk
 
 from bag_config import BAG_CONFIG_PATH, TEMPLATES_DIR
+from app_logger import write_log
 from config import APP_DIR, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import EvaluationResult, evaluate_ocr_lines, normalize_text
 from ocr_engine import VietnameseOCREngine
@@ -1530,6 +1531,7 @@ class TuLinhTab(ttk.Frame):
         self.lbl_stats.configure(text=f"Đang chọn: {self._active_item_name()}  |  Lần tẩy: {self._click_count}  |  OCR: {elapsed:.2f}s")
 
     def _log(self, msg: str) -> None:
+        write_log("tu-linh", msg)
         now = datetime.datetime.now().strftime("%H:%M:%S")
         self.txt_log.configure(state=tk.NORMAL)
         self.txt_log.insert(tk.END, f"[{now}] {msg}\n")

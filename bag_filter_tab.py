@@ -17,6 +17,7 @@ import win32con
 import win32gui
 from PIL import Image, ImageTk
 
+from app_logger import write_log
 from bag_config import ALL_12_SECTS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR, compute_grid_centers, default_hoa_son_bag_rules
 from config import MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import EvaluationResult, _name_matches_line, evaluate_ocr_lines, extract_numbers, normalize_text
@@ -1672,6 +1673,7 @@ class BagFilterTab(ttk.Frame):
                 nonlocal good_for_current, switch_to_next_item
                 items_found = 0
                 idx = 0
+                ocr_retry: dict = {}
                 while idx < len(bag_slots):
                     if self._stop_event.is_set() or switch_to_next_item:
                         return items_found
@@ -1742,6 +1744,12 @@ class BagFilterTab(ttk.Frame):
 
                     total_chars = sum(len(l.strip()) for l in lines)
                     if len(lines) < 2 or total_chars < 12:
+                        # Ô có đồ nhưng tooltip chưa hiện/OCR hụt → thử lại tối đa 2 lần (rê chuột lại + chờ lâu hơn) thay vì bỏ sót
+                        if ocr_retry.get(idx, 0) < 2:
+                            ocr_retry[idx] = ocr_retry.get(idx, 0) + 1
+                            self._do_move(sx + 25, sy + 25)
+                            self._sleep_with_yield(0.15)
+                            continue
                         self._empty_count += 1
                         self.root.after(0, self._update_stats_lbl)
                         idx += 1
@@ -1826,7 +1834,8 @@ class BagFilterTab(ttk.Frame):
                             if self._stop_event.wait(0.65):
                                 return
                             filled_now = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-                    elif can_buy_now and filled_now < total_visible:
+                    elif can_buy_now and filled_now == 0:
+                        # Chỉ mua khi lưới Túi B đã lọc HẾT (rỗng) → không bỏ sót đồ chưa lọc
                         if not c.auto_buy_enabled:
                             self.root.after(
                                 0,
@@ -1858,8 +1867,7 @@ class BagFilterTab(ttk.Frame):
                         continue
                 else:
                     # Fallback nếu không đọc được dòng X/130: chỉ mua khi 35 ô đầu có <= 30 ô (đảm bảo còn >= 100 ô trống trên 130)
-                    max_allowed_for_buy = max(0, 130 - c.buy_qty_value)
-                    if filled_now <= max_allowed_for_buy:
+                    if filled_now == 0:
                         if not c.auto_buy_enabled:
                             self.root.after(0, lambda: self.stop_auto("Túi đã lọc hết và đang tắt Tự mua."))
                             return
@@ -1885,33 +1893,43 @@ class BagFilterTab(ttk.Frame):
 
                 if c.page_mode == "sort" and c.sort_btn_point:
                     # Quét 35 ô -> bấm Sắp xếp dồn đồ lên -> nếu còn đủ 35 ô thì lọc tiếp, dưới 35 ô thì chuyển sang mua mới
-                    for sort_round in range(1, 7):
+                    prev_filled_chk = None
+                    stuck_rounds = 0
+                    for sort_round in range(1, 13):
                         if self._stop_event.is_set():
                             return
-                        usage_chk = self._read_bag_usage(bag_reg)
-                        if usage_chk is not None and (usage_chk[1] - usage_chk[0]) >= c.buy_qty_value:
-                            self.root.after(
-                                0,
-                                lambda u=usage_chk[0], tc=usage_chk[1], q=c.buy_qty_value: self._log(
-                                    f"Túi còn {u}/{tc} (đã đủ trống >= {q} ô) → Chuyển sang mua đợt mới!"
-                                ),
-                            )
-                            break
                         filled_check = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
                         if filled_check == 0:
                             break
-                        found = scan_visible_page(f"Đợt {self._batch_count}-Lượt {sort_round}")
+                        # Không giảm sau 2 lượt liên tiếp → dừng quét (tránh lặp vô hạn), để bước dọn bên dưới xử lý
+                        if prev_filled_chk is not None and filled_check >= prev_filled_chk:
+                            stuck_rounds += 1
+                            if stuck_rounds >= 2:
+                                break
+                        else:
+                            stuck_rounds = 0
+                        prev_filled_chk = filled_check
+                        scan_visible_page(f"Đợt {self._batch_count}-Lượt {sort_round}")
                         if self._stop_event.is_set():
                             return
                         if switch_to_next_item:
-                            break
-                        if found == 0:
                             break
                         self._exit_destroy_mode()
                         self.root.after(0, lambda sr=sort_round: self._log(f"Đã lọc xong lượt {sr}, bấm Sắp xếp để dồn đồ lên đầu..."))
                         self._do_click(*self._pt(c.sort_btn_point))
                         if self._stop_event.wait(0.65):
                             return
+                    # CHỐNG DỒN: nếu còn sót đồ làm túi không đủ chỗ cho đợt mua sau → hủy nốt phần sót (trừ chế độ giữ lại trong Túi B)
+                    if not switch_to_next_item and c.keep_move_mode != "leave":
+                        usage_end = self._read_bag_usage(bag_reg)
+                        if usage_end is not None and (usage_end[1] - usage_end[0]) < c.buy_qty_value:
+                            self.root.after(
+                                0,
+                                lambda u=usage_end[0], tc=usage_end[1]: self._log(
+                                    f"⚠ Còn sót đồ ({u}/{tc}) sau khi lọc → Dọn nốt để không dồn sang đợt mua sau..."
+                                ),
+                            )
+                            fast_clear_remaining_bag()
                 elif c.page_mode == "scroll":
                     for p in range(1, c.scroll_pages + 1):
                         if self._stop_event.is_set():
@@ -2110,6 +2128,7 @@ class BagFilterTab(ttk.Frame):
         self.txt_ocr.configure(state=tk.DISABLED)
 
     def _log(self, msg: str) -> None:
+        write_log("tui-b", msg)
         now = datetime.datetime.now().strftime("%H:%M:%S")
         self.txt_log.configure(state=tk.NORMAL)
         self.txt_log.insert(tk.END, f"[{now}] {msg}\n")

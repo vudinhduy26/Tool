@@ -15,6 +15,7 @@ from PIL import Image, ImageTk
 from pynput import keyboard
 
 from bag_filter_tab import BagFilterTab
+from app_logger import write_log
 from config import APP_DIR, AppConfig, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS, default_hoa_son_rules
 from matcher import EvaluationResult, evaluate_ocr_lines
 from ocr_engine import VietnameseOCREngine
@@ -879,6 +880,7 @@ class AutoTayLuyenApp:
         self.lbl_status.configure(text=text, foreground=color)
 
     def _log(self, msg: str) -> None:
+        write_log("tay-vu-khi", msg)
         now = datetime.datetime.now().strftime("%H:%M:%S")
         self.txt_log.configure(state=tk.NORMAL)
         self.txt_log.insert(tk.END, f"[{now}] {msg}\n")
