@@ -56,6 +56,19 @@ def _normalize_game_font_typos(norm_text: str) -> str:
     return " ".join(fixed)
 
 
+_DIGIT_TO_LETTER = {"8": "b", "3": "a", "0": "o"}
+
+
+def _fix_digit_in_word(norm_text: str) -> str:
+    """OCR hay đọc chữ thành số khi nằm LẪN trong từ (VD: 'Bát' -> '8it/8át', 'Nhật' -> 'Nh3t'). Chỉ sửa từ có cả chữ lẫn số; số thuần giữ nguyên."""
+    out = []
+    for w in norm_text.split():
+        if any(ch.isalpha() for ch in w) and any(ch.isdigit() for ch in w):
+            w = "".join(_DIGIT_TO_LETTER.get(ch, ch) for ch in w)
+        out.append(w)
+    return " ".join(out)
+
+
 def normalize_text(text: str, ignore_diacritics: bool = True) -> str:
     s = text.strip().lower()
     if ignore_diacritics:
@@ -64,6 +77,7 @@ def normalize_text(text: str, ignore_diacritics: bool = True) -> str:
     s = re.sub(r"[^\w\s]", " ", s, flags=re.UNICODE)
     s = re.sub(r"\s+", " ", s).strip()
     if ignore_diacritics:
+        s = _fix_digit_in_word(s)
         s = _normalize_game_font_typos(s)
     return s
 
