@@ -674,8 +674,14 @@ class BagFilterTab(ttk.Frame):
 
         for line_idx, raw_line in enumerate(lines):
             line_norm = normalize_text(raw_line, c.ignore_diacritics)
-            nums = extract_numbers(raw_line)
-            lv = max(nums) if nums else None
+            # Cấp kỹ năng là số đứng SAU dấu '+' ở cuối dòng ("[Hành Sơn]Bát Phương +2"). KHÔNG dùng max(): OCR hay đọc
+            # chữ 'B' thành '8' ("8it Phuong+2") làm max() ra +8.
+            m_lv = re.search(r"\+\s*(\d+)\s*$", raw_line.strip())
+            if m_lv:
+                lv = float(m_lv.group(1))
+            else:
+                nums = extract_numbers(raw_line)
+                lv = nums[-1] if nums else None
             if lv is None or lv < c.sect_min_level:
                 continue
 
