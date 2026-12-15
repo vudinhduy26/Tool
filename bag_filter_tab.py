@@ -18,6 +18,8 @@ import win32gui
 from PIL import Image, ImageTk
 
 from app_logger import write_log
+
+MAX_SKILL_LEVEL = 3  # Cấp kỹ năng phái trên trang bị cao nhất là +3
 from bag_config import ALL_12_SECTS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR, compute_grid_centers, default_hoa_son_bag_rules
 from config import MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import EvaluationResult, _name_matches_line, evaluate_ocr_lines, extract_numbers, normalize_text
@@ -682,6 +684,10 @@ class BagFilterTab(ttk.Frame):
             else:
                 nums = extract_numbers(raw_line)
                 lv = nums[-1] if nums else None
+            # Kỹ năng trang bị cao nhất chỉ +3 → số > 3 chắc chắn là OCR đọc sai.
+            # '8' gần như luôn là '3' bị đọc nhầm (cùng nét cong); số khác > 3 thì không tin được → bỏ qua dòng.
+            if lv is not None and lv > MAX_SKILL_LEVEL:
+                lv = float(MAX_SKILL_LEVEL) if int(lv) == 8 else None
             if lv is None or lv < c.sect_min_level:
                 continue
 
