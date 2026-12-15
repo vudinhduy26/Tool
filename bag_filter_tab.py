@@ -705,7 +705,7 @@ class BagFilterTab(ttk.Frame):
                 skill_parts = [p.strip() for p in re.split(r"[|,]", raw_sk) if p.strip()]
                 for sp in skill_parts:
                     sp_norm = normalize_text(sp, c.ignore_diacritics)
-                    if _name_matches_line(sp_norm, line_norm):
+                    if _name_matches_line(sp_norm, line_norm, lenient_first_word=True):
                         return (line_idx, f"[{sect}] {sp} +{lv:g}", lv)
         return None
 
@@ -1404,7 +1404,21 @@ class BagFilterTab(ttk.Frame):
                 # Cắt gọn chiều NGANG đúng cụm chữ xanh của Panel 1 (bỏ sạch Panel 2 & viền thừa)
                 g_cols = np.where(green_mask[y0 : min(h, int(green_rows[-1]) + 2), :].sum(axis=0) >= 2)[0]
                 if len(g_cols) >= 10:
-                    cx0 = max(0, x_start + int(g_cols[0]) - 14)
+                    left_edge = x_start + int(g_cols[0])
+                    # Chữ xanh có thể BẮT ĐẦU TRƯỚC mốc x_start (tooltip lệch trái trên máy/độ phân giải khác) → lần tiếp sang trái
+                    # theo cột chữ xanh liền mạch (khe hở <= 18px) để không cắt mất chữ đầu dòng ("Ngoại Thủ" -> "Igoai Thù")
+                    if left_edge - x_start <= 6 and x_start > 0:
+                        y_last = min(h, int(green_rows[-1]) + 2)
+                        full_mask = (g[y0:y_last] >= 95) & ((g[y0:y_last] - r[y0:y_last]) >= 32) & ((g[y0:y_last] - b[y0:y_last]) >= 32)
+                        full_cols = np.where(full_mask.sum(axis=0) >= 2)[0]
+                        for col in full_cols[::-1]:
+                            col = int(col)
+                            if col >= left_edge:
+                                continue
+                            if left_edge - col > 18:
+                                break
+                            left_edge = col
+                    cx0 = max(0, left_edge - 14)
                     # Mở rộng thêm chút về bên phải cho dòng kỹ năng dài hơn dòng opt
                     cx1 = min(w, x_start + int(g_cols[-1]) + 36)
                     if (cx1 - cx0) >= 90:
@@ -1662,10 +1676,13 @@ class BagFilterTab(ttk.Frame):
 
             good_for_current = 0
             switch_to_next_item = False
+            empty_batches = 0
+            warned_small_bag = False
 
-            def fast_clear_remaining_bag() -> None:
+            def fast_clear_remaining_bag(announce: bool = True) -> None:
                 """Hủy nhanh đồ thừa của món cũ (không cần OCR) cho tới khi đủ chỗ trống mua món tiếp theo."""
-                self.root.after(0, lambda: self._log("⚡ Đã đủ đồ ngon món này → Hủy nhanh đồ thừa trong Túi B để chuyển món tiếp theo..."))
+                if announce:
+                    self.root.after(0, lambda: self._log("⚡ Đã đủ đồ ngon món này → Hủy nhanh đồ thừa trong Túi B để chuyển món tiếp theo..."))
                 for clear_round in range(1, 6):
                     if self._stop_event.is_set():
                         return
@@ -1845,7 +1862,16 @@ class BagFilterTab(ttk.Frame):
                 if usage is not None:
                     used_cnt, total_cap = usage
                     free_slots = total_cap - used_cnt
-                    can_buy_now = free_slots >= c.buy_qty_value
+                    # Túi trống hoàn toàn thì luôn được mua (không thể trống hơn được nữa), kể cả khi SL mua > sức chứa túi
+                    can_buy_now = free_slots >= c.buy_qty_value or used_cnt == 0
+                    if used_cnt == 0 and total_cap < c.buy_qty_value and not warned_small_bag:
+                        warned_small_bag = True
+                        self.root.after(
+                            0,
+                            lambda tc=total_cap, q=c.buy_qty_value: self._log(
+                                f"⚠ Túi B chỉ có {tc} ô nhưng SL mua là {q} → Nên giảm SL xuống <= {tc}!"
+                            ),
+                        )
                     # Nếu túi còn đồ (used > 0) nhưng 35 ô đầu chưa đầy và KHÔNG đủ chỗ trống mua 100 cái -> sắp xếp dồn lên để lọc tiếp
                     if used_cnt > 0 and not can_buy_now:
                         if filled_now == 0 and c.page_mode == "sort" and c.sort_btn_point:
@@ -1913,6 +1939,23 @@ class BagFilterTab(ttk.Frame):
                             return
                         continue
 
+                # Chống lặp vô hạn: túi trống mà không mua được (VD: SL mua > số ô trống) → dừng và báo rõ lý do
+                if filled_now == 0 and (usage is None or usage[0] == 0):
+                    empty_batches += 1
+                    if empty_batches >= 3:
+                        u_txt = f"{usage[0]}/{usage[1]}" if usage is not None else "không đọc được"
+                        self.root.after(
+                            0,
+                            lambda ut=u_txt, q=c.buy_qty_value: self.stop_auto(
+                                f"Túi B trống nhưng không mua được (Dùng: {ut}, SL mua: {q}). "
+                                f"Kiểm tra: SL mua <= sức chứa túi, bật 'Tự mua', vị trí nút Mua."
+                            ),
+                        )
+                        return
+                    if self._stop_event.wait(0.5):
+                        return
+                    continue
+                empty_batches = 0
                 self._batch_count += 1
                 self.root.after(0, lambda b=self._batch_count, f=filled_now: self._log(f"--- Bắt đầu đợt #{b} (đã đủ {f}/{total_visible} ô) ---"))
 
@@ -1947,14 +1990,14 @@ class BagFilterTab(ttk.Frame):
                     # CHỐNG DỒN: nếu còn sót đồ làm túi không đủ chỗ cho đợt mua sau → hủy nốt phần sót (trừ chế độ giữ lại trong Túi B)
                     if not switch_to_next_item and c.keep_move_mode != "leave":
                         usage_end = self._read_bag_usage(bag_reg)
-                        if usage_end is not None and (usage_end[1] - usage_end[0]) < c.buy_qty_value:
+                        if usage_end is not None and usage_end[0] > 0 and (usage_end[1] - usage_end[0]) < c.buy_qty_value:
                             self.root.after(
                                 0,
                                 lambda u=usage_end[0], tc=usage_end[1]: self._log(
                                     f"⚠ Còn sót đồ ({u}/{tc}) sau khi lọc → Dọn nốt để không dồn sang đợt mua sau..."
                                 ),
                             )
-                            fast_clear_remaining_bag()
+                            fast_clear_remaining_bag(announce=False)
                 elif c.page_mode == "scroll":
                     for p in range(1, c.scroll_pages + 1):
                         if self._stop_event.is_set():

@@ -56,7 +56,7 @@ def _normalize_game_font_typos(norm_text: str) -> str:
     return " ".join(fixed)
 
 
-_DIGIT_TO_LETTER = {"8": "b", "3": "a", "0": "o"}
+_DIGIT_TO_LETTER = {"8": "b", "3": "a", "0": "o", "6": "o"}
 
 
 def _fix_digit_in_word(norm_text: str) -> str:
@@ -65,6 +65,10 @@ def _fix_digit_in_word(norm_text: str) -> str:
     for w in norm_text.split():
         if any(ch.isalpha() for ch in w) and any(ch.isdigit() for ch in w):
             w = "".join(_DIGIT_TO_LETTER.get(ch, ch) for ch in w)
+        # OCR hay đọc chữ 'N' đầu từ thành 'fl' / 'rl' / 'cl' / 'nl' ("Niết" -> "fliet", "Nga" -> "rlga", "Nguyên" -> "clguyen").
+        # Tiếng Việt KHÔNG có từ nào bắt đầu bằng các cặp này -> đổi lại thành 'n' là an toàn.
+        if len(w) >= 3 and w[:2] in ("fl", "rl", "cl", "nl"):
+            w = "n" + w[2:]
         out.append(w)
     return " ".join(out)
 
@@ -134,7 +138,7 @@ def _word_matches(rule_word: str, line_word: str) -> bool:
     return ratio >= 0.80
 
 
-def _name_matches_line(rule_norm: str, line_norm: str) -> bool:
+def _name_matches_line(rule_norm: str, line_norm: str, lenient_first_word: bool = False) -> bool:
     if not rule_norm or not line_norm:
         return False
     # 1. Khớp trực tiếp chuỗi con (có dấu cách hoặc dính liền nhau như 'BátPhương' / 'HữuPhong')
@@ -156,6 +160,10 @@ def _name_matches_line(rule_norm: str, line_norm: str) -> bool:
             return True
         # Với tên kỹ năng dài (>= 4 từ như 'Hữu Phượng Lai Nghi'), cho phép sai OCR tối đa 1 từ đầu (VD 'Hữu') nếu 3 từ cuối khớp
         if len(r_words) >= 4 and sum(matches) >= len(r_words) - 1 and matches[-1] and matches[-2]:
+            return True
+        # Tên 3 từ (VD 'Phượng Niết Bàn'): OCR hay dính dấu ']' vào từ đầu ("CöjPhurong") -> cho phép sai ĐÚNG từ đầu nếu 2 từ cuối khớp
+        # CHỈ dùng cho tên kỹ năng phái (lenient_first_word=True); dòng opt thì không, vì 'hge Kháng Độc' sẽ bị nhận nhầm là 'Giảm Kháng Độc'
+        if lenient_first_word and len(r_words) == 3 and matches[1] and matches[2]:
             return True
     return False
 
