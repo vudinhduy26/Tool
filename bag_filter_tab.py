@@ -17,7 +17,7 @@ import win32con
 import win32gui
 from PIL import Image, ImageTk
 
-from app_logger import write_log
+from app_logger import LOGS_DIR, write_log
 
 MAX_SKILL_LEVEL = 3  # Cấp kỹ năng phái trên trang bị cao nhất là +3
 from bag_config import ALL_12_SECTS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR, compute_grid_centers, default_hoa_son_bag_rules
@@ -1518,11 +1518,23 @@ class BagFilterTab(ttk.Frame):
             self._do_press_vk(ord("J"))
             time.sleep(0.50)
 
-    def _exit_destroy_mode(self) -> None:
-        if self._destroy_mode_active:
-            self._do_right_click()
-            self._destroy_mode_active = False
-            time.sleep(0.15)
+    def _exit_destroy_mode(self, force: bool = False) -> None:
+        """
+        Bấm chuột phải để tắt chế độ Hủy (con trỏ búa).
+        force=True: bấm kể cả khi tool không nhớ là đang ở chế độ Hủy (VD: còn sót từ lần chạy trước).
+        Khi force, chuột phải được bấm ở dòng 'Dùng: X/130' trên lưới Túi B, KHÔNG bấm đè lên trang bị
+        (chuột phải lên trang bị khi không ở chế độ Hủy có thể làm nhân vật mặc đồ).
+        """
+        if not (self._destroy_mode_active or force):
+            return
+        if force and self.config.bag_grid_region:
+            rx, ry, _rw, _rh = self._reg(self.config.bag_grid_region)
+            safe_x, safe_y = rx + 40, ry - 17
+            self._do_move(safe_x, safe_y)
+            time.sleep(0.08)
+        self._do_right_click()
+        self._destroy_mode_active = False
+        time.sleep(0.25 if force else 0.15)
 
     def _perform_destroy_slot(self, sx: int, sy: int) -> None:
         c = self.config
@@ -1773,7 +1785,8 @@ class BagFilterTab(ttk.Frame):
                     self.root.after(0, lambda img=ocr_crop, r=ev: self._update_preview(img, r))
 
                     if ev.is_match:
-                        self._exit_destroy_mode()
+                        # Chỉ ép chuột phải khi sẽ chuyển đồ sang Đế Vương (chế độ 'Giữ nguyên trong Túi B' không cần)
+                        self._exit_destroy_mode(force=c.keep_move_mode != "leave")
                         self._kept_count += 1
                         good_for_current += 1
                         self._handle_good_item(idx, sx, sy, raw_img, ev, keep_slots)
@@ -2016,6 +2029,26 @@ class BagFilterTab(ttk.Frame):
             err = str(exc)
             self.root.after(0, lambda: self.stop_auto(f"Lỗi: {err}"))
 
+    def _save_move_fail_snapshot(self, src_num: int, dst_num: int, src_empty: bool, dst_empty: bool) -> None:
+        """Chụp cả khung game khi chuyển đồ sang Đế Vương thất bại → lưu vào logs/ để xem lại nguyên nhân."""
+        state = (
+            f"ô nguồn Túi B #{src_num} {'TRỐNG' if src_empty else 'CÒN ĐỒ'}, "
+            f"ô đích Đế Vương #{dst_num} {'TRỐNG' if dst_empty else 'CÓ ĐỒ'}"
+        )
+        try:
+            hwnd = self._resolve_game_hwnd()
+            l, t, r, b = win32gui.GetWindowRect(hwnd) if hwnd else (0, 0, 0, 0)
+            if r - l < 50 or b - t < 50:
+                v_left, v_top, v_w, v_h = get_virtual_screen_rect()
+                l, t, r, b = v_left, v_top, v_left + v_w, v_top + v_h
+            img = self._grab_region((l, t, r - l, b - t))
+            LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            path = LOGS_DIR / f"move_fail_{datetime.datetime.now():%Y%m%d_%H%M%S}.png"
+            img.save(path)
+            self.root.after(0, lambda: self._log(f"📷 Chuyển đồ lỗi ({state}). Đã lưu ảnh: {path.name}"))
+        except Exception as ex:
+            self.root.after(0, lambda: self._log(f"Chuyển đồ lỗi ({state}). Không chụp được ảnh: {ex}"))
+
     def _handle_good_item(
         self,
         slot_idx: int,
@@ -2052,8 +2085,8 @@ class BagFilterTab(ttk.Frame):
             kmid_x, kmid_y = krx + krw // 2, kry + krh // 2
 
             for scroll_try in range(6):
-                start_i = c.keep_next_index if scroll_try == 0 else 0
-                for k_idx in range(start_i, len(keep_slots)):
+                # Luôn tìm từ ô ĐẦU TIÊN để cất gọn gàng theo thứ tự (kiểm tra ô trống chỉ ~2ms/ô)
+                for k_idx in range(len(keep_slots)):
                     tkx, tky = keep_slots[k_idx]
                     if self._is_slot_empty_fast(tkx, tky):
                         chosen_keep_idx = k_idx
@@ -2073,26 +2106,51 @@ class BagFilterTab(ttk.Frame):
         c.keep_next_index = chosen_keep_idx
         kx, ky = keep_slots[chosen_keep_idx]
         target_slot_num = chosen_keep_idx + 1
+
+        # Điểm "đỗ chuột" ngoài lưới Đế Vương: đưa chuột ra đây trước khi kiểm tra để tooltip/viền hover không làm sai kết quả
+        krx, kry, krw, krh = self._reg(c.keep_grid_region)
+        park_x, park_y = krx - 25, kry + krh // 2
+
+        def slow_click(x: int, y: int) -> None:
+            # Game DirectX cần nhận sự kiện DI CHUỘT trước rồi mới click, nếu không hay bỏ qua cú click
+            self._do_move(x + 3, y + 3)
+            time.sleep(0.06)
+            self._do_move(x, y)
+            time.sleep(0.10)
+            self._do_click(x, y)
+
+        def check_state() -> Tuple[bool, bool]:
+            self._do_move(park_x, park_y)
+            time.sleep(0.30)
+            return self._is_slot_empty_fast(sx, sy), self._is_slot_empty_fast(kx, ky)
+
         if c.keep_move_mode == "drag":
             self._do_drag(sx, sy, kx, ky)
         else:
-            self._do_click(sx, sy)
-            time.sleep(max(0.15, c.action_delay))
-            self._do_click(kx, ky)
-            time.sleep(0.10)
+            slow_click(sx, sy)
+            time.sleep(max(0.25, c.action_delay))
+            slow_click(kx, ky)
+        src_empty, dst_empty = check_state()
 
-        # KIỂM TRA AN TOÀN: Xác minh ô nguồn (sx, sy) đã TRỐNG (tức món ngon đã thực sự bay sang Túi Đế Vương!)
-        time.sleep(0.25)
-        if not self._is_slot_empty_fast(sx, sy):
-            # Thử lại 1 lần bằng cách Click nhấc -> Click thả
-            self.root.after(0, lambda: self._log("⚠ Kéo lần 1 chưa ăn, đang thử lại bằng Click nhấc → Click thả..."))
-            self._do_click(sx, sy)
-            time.sleep(0.18)
-            self._do_click(kx, ky)
-            time.sleep(0.25)
+        # Đồ đã nhấc khỏi Túi B nhưng Đế Vương chưa có → đồ đang DÍNH TRÊN CHUỘT → chỉ cần click thả lại vào ô đích
+        if src_empty and dst_empty:
+            self.root.after(0, lambda: self._log("⚠ Đồ đang dính trên chuột, chưa thả vào Đế Vương → Click thả lại..."))
+            slow_click(kx, ky)
+            src_empty, dst_empty = check_state()
+        # Đồ vẫn nằm ở Túi B → nhấc + thả lại 1 lần, chậm hơn
+        elif not src_empty:
+            self.root.after(0, lambda: self._log("⚠ Lần 1 chưa nhấc được đồ → Chuột phải tắt chế độ Hủy rồi thử lại (chậm hơn)..."))
+            self._exit_destroy_mode(force=True)
+            slow_click(sx, sy)
+            time.sleep(0.45)
+            slow_click(kx, ky)
+            src_empty, dst_empty = check_state()
 
-        if not self._is_slot_empty_fast(sx, sy):
-            # Nếu vẫn còn nằm ở Túi B -> DỪNG KHẨN CẤP để KHÔNG BAO GIỜ hủy nhầm đồ ngon!
+        if not (src_empty and not dst_empty):
+            self._save_move_fail_snapshot(slot_idx + 1, target_slot_num, src_empty, dst_empty)
+
+        if not src_empty or dst_empty:
+            # Chưa chắc đồ đã vào Đế Vương -> DỪNG KHẨN CẤP để KHÔNG BAO GIỜ hủy nhầm đồ ngon!
             self.root.after(
                 0,
                 lambda i=slot_idx + 1: self.stop_auto(
