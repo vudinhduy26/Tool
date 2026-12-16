@@ -676,14 +676,19 @@ class BagFilterTab(ttk.Frame):
 
         for line_idx, raw_line in enumerate(lines):
             line_norm = normalize_text(raw_line, c.ignore_diacritics)
+            # OCR hay đọc 'Hành Sơn' thành 'Hinh Son' (không có phái nào tên 'Hinh Sơn' nên đổi lại an toàn)
+            line_norm = re.sub(r"\bhinh ?son\b", "hanh son", line_norm)
             # Cấp kỹ năng là số đứng SAU dấu '+' ở cuối dòng ("[Hành Sơn]Bát Phương +2"). KHÔNG dùng max(): OCR hay đọc
             # chữ 'B' thành '8' ("8it Phuong+2") làm max() ra +8.
-            m_lv = re.search(r"\+\s*(\d+)\s*$", raw_line.strip())
+            # OCR cũng hay đọc số '1' thành chữ 'l' / 'I' / '|' / ']' / 'i' ("Bát Phương+l") -> coi là +1.
+            m_lv = re.search(r"\+\s*(\d+|[lI|\]i!])\s*$", raw_line.strip())
             if m_lv:
-                lv = float(m_lv.group(1))
+                tok = m_lv.group(1)
+                lv = float(tok) if tok.isdigit() else 1.0
             else:
-                nums = extract_numbers(raw_line)
-                lv = nums[-1] if nums else None
+                # Mất dấu '+': chỉ tin 1 chữ số ĐỨNG RIÊNG ở cuối dòng ("Bát Phương 2"), KHÔNG lấy số dính trong chữ ("8it")
+                m_lv2 = re.search(r"(?:^|\s)(\d)\s*$", raw_line.strip())
+                lv = float(m_lv2.group(1)) if m_lv2 else None
             # Kỹ năng trang bị cao nhất chỉ +3 → số > 3 chắc chắn là OCR đọc sai.
             # '8' gần như luôn là '3' bị đọc nhầm (cùng nét cong); số khác > 3 thì không tin được → bỏ qua dòng.
             if lv is not None and lv > MAX_SKILL_LEVEL:
