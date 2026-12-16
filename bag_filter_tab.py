@@ -20,6 +20,7 @@ from PIL import Image, ImageTk
 from app_logger import LOGS_DIR, write_log
 
 MAX_SKILL_LEVEL = 3  # Cấp kỹ năng phái trên trang bị cao nhất là +3
+RANDOM_OPT_COUNT = 4  # Số dòng opt ngẫu nhiên trên trang bị (chỉ các dòng này được xét điều kiện thuộc tính)
 from bag_config import ALL_12_SECTS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR, compute_grid_centers, default_hoa_son_bag_rules
 from config import MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import EvaluationResult, _name_matches_line, evaluate_ocr_lines, extract_numbers, normalize_text
@@ -714,15 +715,38 @@ class BagFilterTab(ttk.Frame):
                         return (line_idx, f"[{sect}] {sp} +{lv:g}", lv)
         return None
 
+    @staticmethod
+    def _random_opt_indices(lines: list[str]) -> set:
+        """
+        Vị trí 4 dòng OPT NGẪU NHIÊN trong tooltip: là 4 dòng có '+ số' (>= 2 chữ số hoặc %) nằm NGAY TRÊN dòng kỹ năng phái
+        ("[Hành Sơn]Bát Phương+3"). Các dòng cố định phía trên (Lực Đạo +201, Thể Phách +205...) không bao giờ được tính.
+        """
+        skill_re = re.compile(r"\+\s*(\d|[lI|\]i!])\s*$")
+        stat_re = re.compile(r"\+\s*\d{2,}|\d\s*%")
+        skill_idx = None
+        for i in range(len(lines) - 1, -1, -1):
+            if skill_re.search(lines[i].strip()):
+                skill_idx = i
+                break
+        end = skill_idx if skill_idx is not None else len(lines)
+        cands = [i for i in range(end) if stat_re.search(lines[i])]
+        return set(cands[-RANDOM_OPT_COUNT:])
+
     def _evaluate_tooltip_lines(self, lines: list[str]) -> EvaluationResult:
         """Đánh giá các dòng OCR kết hợp với bộ lọc 12 Môn Phái + kỹ năng riêng từng phái (nếu đang bật)."""
         c = self.config
+        # Chỉ cho các rule dòng thuộc tính xét 4 dòng opt ngẫu nhiên (các dòng khác để trống khi đánh giá)
+        opt_idx = self._random_opt_indices(lines)
+        masked = [ln if i in opt_idx else "" for i, ln in enumerate(lines)]
         ev = evaluate_ocr_lines(
-            lines,
+            masked,
             c.rules,
             c.min_matched_rules,
             ignore_diacritics=c.ignore_diacritics,
         )
+        for d in ev.line_details:
+            if 0 <= d.line_index < len(lines):
+                d.raw_line = lines[d.line_index]
         if not (c.sect_filter_enabled and c.selected_sects):
             return ev
 
