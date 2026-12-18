@@ -10,6 +10,70 @@ from config import APP_DIR, StatRule
 
 BAG_CONFIG_PATH = APP_DIR / "bag_config.json"
 TEMPLATES_DIR = APP_DIR / "templates"
+CLIENT_COORDINATES = "client_fraction_v1"
+
+POINT_LABELS = {
+    "bag_title_target": "Tiêu đề Túi B",
+    "shop_title_target": "Tiêu đề Shop J",
+    "shop_tab_point": "Tab SET PHƯỢC HỒN",
+    "sort_btn_point": "Nút Sắp xếp",
+    "destroy_btn_point": "Nút Hủy",
+    "destroy_confirm_point": "Nút Xác nhận hủy",
+    "buy_qty_point": "Ô Số lượng",
+    "buy_btn_point": "Nút Mua",
+    "buy_confirm_point": "Nút Xác nhận mua",
+}
+REGION_LABELS = {
+    "bag_grid_region": "Lưới Túi B",
+    "keep_grid_region": "Lưới Túi Đế Vương",
+    "tooltip_fixed_region": "Vùng Tooltip cố định",
+}
+
+
+def to_client_coordinates(target, client):
+    """Store physical selections as fractions of the measured client rectangle."""
+    x, y, width, height = client
+    dx, dy, *size = target
+    offset = ((dx - x) / width, (dy - y) / height)
+    return (*offset, size[0] / width, size[1] / height) if size else offset
+
+
+def to_screen_pixels(target, client):
+    """Convert both edges so adjacent regions round to the same physical pixel."""
+    x, y, width, height = client
+    dx, dy, *size = target
+    left, top = round(x + dx * width), round(y + dy * height)
+    if not size:
+        return left, top
+    return left, top, round(x + (dx + size[0]) * width) - left, round(y + (dy + size[1]) * height) - top
+
+
+def pixel_region(target):
+    return (*target, 1, 1) if len(target) == 2 else target
+
+
+def contains_region(bounds, region):
+    x, y, width, height = bounds
+    left, top, w, h = region
+    return x <= left < left + w <= x + width and y <= top < top + h <= y + height
+
+
+def visible_on_monitors(region, monitors):
+    """Allow adjacent monitors and reject gaps inside the virtual desktop bounds."""
+    left, top, width, height = region
+    right, bottom = left + width, top + height
+    if width <= 0 or height <= 0:
+        return False
+    bands = sorted({top, bottom, *(edge for _, y, _, h in monitors
+                                   for edge in (y, y + h) if top < edge < bottom)})
+    for upper, lower in zip(bands, bands[1:]):
+        end = left
+        for x, y, w, h in sorted(monitors):
+            if y <= upper and lower <= y + h and x <= end:
+                end = max(end, x + w)
+        if end < right:
+            return False
+    return True
 
 ALL_12_SECTS = [
     "Hoa Sơn",
@@ -50,32 +114,33 @@ def default_hoa_son_bag_rules() -> List[StatRule]:
 @dataclass
 class ShopItemTarget:
     name: str
-    point: Tuple[int, int]
+    point: Tuple[float, float]
 
     @classmethod
     def from_dict(cls, data: dict) -> Optional["ShopItemTarget"]:
         pt = data.get("point")
         if isinstance(pt, list) and len(pt) == 2:
-            return cls(name=str(data.get("name", "Món đồ")).strip() or "Món đồ", point=(int(pt[0]), int(pt[1])))
+            return cls(name=str(data.get("name", "Món đồ")).strip() or "Món đồ", point=(float(pt[0]), float(pt[1])))
         return None
 
 
 @dataclass
 class BagFilterConfig:
+    coordinate_space: str = CLIENT_COORDINATES
     # Tự động kiểm tra mở (phím B / J) & kéo Túi B + Thương Thành J về vị trí cố định khi bắt đầu
     auto_arrange_windows: bool = True
-    bag_title_target: Optional[Tuple[int, int]] = None   # Tâm thanh tiêu đề 'Túi' tại vị trí chuẩn
-    shop_title_target: Optional[Tuple[int, int]] = None  # Tâm thanh tiêu đề '商城' tại vị trí chuẩn
-    shop_tab_point: Optional[Tuple[int, int]] = None     # (Tùy chọn) Tọa độ tab SET PHƯỢC HỒN sau khi mở J
+    bag_title_target: Optional[Tuple[float, float]] = None   # Tâm thanh tiêu đề 'Túi' tại vị trí chuẩn
+    shop_title_target: Optional[Tuple[float, float]] = None  # Tâm thanh tiêu đề '商城' tại vị trí chuẩn
+    shop_tab_point: Optional[Tuple[float, float]] = None     # (Tùy chọn) Tọa độ tab SET PHƯỢC HỒN sau khi mở J
 
     # Lưới Túi B (vùng chứa các ô vật phẩm cần quét - mặc định 7 hàng x 5 cột = 35 ô)
-    bag_grid_region: Optional[Tuple[int, int, int, int]] = None  # (x, y, w, h)
+    bag_grid_region: Optional[Tuple[float, float, float, float]] = None  # (x, y, w, h)
     bag_rows: int = 7
     bag_cols: int = 5
 
     # Xử lý túi nhiều hơn 35 ô (130 ô): Sắp xếp dồn đồ lên đầu hoặc Lăn chuột
     page_mode: str = "sort"  # "sort" | "scroll" | "none"
-    sort_btn_point: Optional[Tuple[int, int]] = None
+    sort_btn_point: Optional[Tuple[float, float]] = None
     scroll_notches: int = 7
     scroll_pages: int = 4
 
@@ -83,16 +148,16 @@ class BagFilterConfig:
     tooltip_mode: str = "right"  # "left" | "right" | "fixed"
     tooltip_width: int = 240
     tooltip_height: int = 460
-    tooltip_fixed_region: Optional[Tuple[int, int, int, int]] = None
+    tooltip_fixed_region: Optional[Tuple[float, float, float, float]] = None
 
     # Hủy đồ rác
-    destroy_btn_point: Optional[Tuple[int, int]] = None
+    destroy_btn_point: Optional[Tuple[float, float]] = None
     destroy_order: str = "btn_then_item"  # "btn_then_item" | "item_then_btn"
-    destroy_confirm_point: Optional[Tuple[int, int]] = None
+    destroy_confirm_point: Optional[Tuple[float, float]] = None
     destroy_press_enter: bool = True
 
     # Cất đồ ngon sang Túi Đế Vương (mặc định 4 hàng x 5 cột = 20 ô hiển thị)
-    keep_grid_region: Optional[Tuple[int, int, int, int]] = None  # (x, y, w, h)
+    keep_grid_region: Optional[Tuple[float, float, float, float]] = None  # (x, y, w, h)
     keep_rows: int = 4
     keep_cols: int = 5
     keep_move_mode: str = "drag"  # "drag" | "click" | "leave"
@@ -101,10 +166,10 @@ class BagFilterConfig:
     # Tự động mua đợt mới trên Thương Thành (hỗ trợ hàng đợi nhiều món để treo qua đêm)
     auto_buy_enabled: bool = True
     buy_toggle_j: bool = False
-    buy_qty_point: Optional[Tuple[int, int]] = None
+    buy_qty_point: Optional[Tuple[float, float]] = None
     buy_qty_value: int = 100
-    buy_btn_point: Optional[Tuple[int, int]] = None
-    buy_confirm_point: Optional[Tuple[int, int]] = None
+    buy_btn_point: Optional[Tuple[float, float]] = None
+    buy_confirm_point: Optional[Tuple[float, float]] = None
     shop_items: List[ShopItemTarget] = field(default_factory=list)
     target_good_per_item: int = 0  # 0 = lấy tất cả đồ ngon không dừng/chuyển sớm; >=1 = đủ N món ngon thì chuyển món tiếp theo
     current_shop_index: int = 0
@@ -138,6 +203,18 @@ class BagFilterConfig:
 
     rules: List[StatRule] = field(default_factory=default_hoa_son_bag_rules)
 
+    def migrate_coordinates(self, reference_client: Tuple[int, int, int, int]) -> None:
+        if self.coordinate_space == CLIENT_COORDINATES:
+            return
+        # The previous format stored coordinates in window_layout.json's reference client.
+        for field_name in (*POINT_LABELS, *REGION_LABELS):
+            target = getattr(self, field_name)
+            if target is not None:
+                setattr(self, field_name, to_client_coordinates(target, reference_client))
+        for item in self.shop_items:
+            item.point = to_client_coordinates(item.point, reference_client)
+        self.coordinate_space = CLIENT_COORDINATES
+
     def save(self, path: Path = BAG_CONFIG_PATH) -> None:
         path.write_text(
             json.dumps(asdict(self), ensure_ascii=False, indent=2),
@@ -153,16 +230,16 @@ class BagFilterConfig:
         except Exception:
             return cls()
 
-        def _pt(key: str) -> Optional[Tuple[int, int]]:
+        def _pt(key: str) -> Optional[Tuple[float, float]]:
             v = raw.get(key)
             if isinstance(v, list) and len(v) == 2:
-                return (int(v[0]), int(v[1]))
+                return (float(v[0]), float(v[1]))
             return None
 
-        def _reg(key: str) -> Optional[Tuple[int, int, int, int]]:
+        def _reg(key: str) -> Optional[Tuple[float, float, float, float]]:
             v = raw.get(key)
             if isinstance(v, list) and len(v) == 4:
-                return tuple(int(x) for x in v)
+                return tuple(float(x) for x in v)
             return None
 
         raw_rules = raw.get("rules", [])
@@ -190,6 +267,7 @@ class BagFilterConfig:
                     merged_sect_skills[s] = str(raw_ss[s]).strip()
 
         return cls(
+            coordinate_space=str(raw.get("coordinate_space", "")),
             auto_arrange_windows=bool(raw.get("auto_arrange_windows", True)),
             bag_title_target=_pt("bag_title_target"),
             shop_title_target=_pt("shop_title_target"),

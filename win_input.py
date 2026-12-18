@@ -18,15 +18,64 @@ from PIL import Image
 
 
 def enable_dpi_awareness() -> None:
-    """Đảm bảo tọa độ chuột và vùng chụp màn hình chính xác trên Windows DPI scaling (125%, 150%, ...)."""
+    """Set the process default before Tk, even when Windows returns FALSE."""
+    user32 = ctypes.windll.user32
     try:
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except AttributeError:
+        pass
+    try:
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+            return
+    except (AttributeError, OSError):
+        pass
+    # An executable manifest or another library can already own the process default.
+    enable_thread_dpi_awareness()
+
+
+def enable_thread_dpi_awareness() -> None:
+    """Keep screen APIs in physical pixels on a UI or capture/input thread."""
+    user32 = ctypes.windll.user32
+    try:
+        set_context = user32.SetThreadDpiAwarenessContext
+        set_context.argtypes = (ctypes.c_void_p,)
+        set_context.restype = ctypes.c_void_p
+        if set_context(ctypes.c_void_p(-4)) or set_context(ctypes.c_void_p(-3)):
+            return
+    except AttributeError:
+        pass
+    awareness = ctypes.c_int()
+    if ctypes.windll.shcore.GetProcessDpiAwareness(None, ctypes.byref(awareness)) == 0 and awareness.value == 2:
+        return
+    raise RuntimeError("Không bật được chế độ DPI theo từng màn hình của Windows.")
+
+
+def get_physical_cursor_pos() -> Tuple[int, int]:
+    point = wintypes.POINT()
+    if not ctypes.windll.user32.GetPhysicalCursorPos(ctypes.byref(point)):
+        raise ctypes.WinError()
+    return point.x, point.y
+
+
+def set_physical_cursor_pos(x: int, y: int) -> bool:
+    return bool(ctypes.windll.user32.SetPhysicalCursorPos(int(x), int(y)))
+
+
+def get_monitor_rects() -> list[Tuple[int, int, int, int]]:
+    """Physical monitor rectangles in desktop coordinates (left, top, width, height)."""
+    return [(l, t, r - l, b - t) for _, _, (l, t, r, b) in win32api.EnumDisplayMonitors()]
+
+
+def get_monitor_scale(hwnd: int) -> int | None:
+    monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
+    percent = ctypes.c_int()
+    try:
+        get_scale = ctypes.windll.shcore.GetScaleFactorForMonitor
+        get_scale.argtypes = (wintypes.HMONITOR, ctypes.POINTER(ctypes.c_int))
+        return percent.value if get_scale(int(monitor), ctypes.byref(percent)) == 0 and percent.value else None
+    except (AttributeError, OSError):
+        return None
 
 
 def is_admin() -> bool:
@@ -62,6 +111,35 @@ def get_virtual_screen_rect() -> Tuple[int, int, int, int]:
 
 GA_ROOT = 2
 PW_RENDERFULLCONTENT = 0x00000002
+
+
+class WINDOWINFO(ctypes.Structure):
+    _fields_ = (
+        ("cbSize", wintypes.DWORD), ("rcWindow", wintypes.RECT), ("rcClient", wintypes.RECT),
+        ("dwStyle", wintypes.DWORD), ("dwExStyle", wintypes.DWORD), ("dwWindowStatus", wintypes.DWORD),
+        ("cxWindowBorders", wintypes.UINT), ("cyWindowBorders", wintypes.UINT),
+        ("atomWindowType", wintypes.ATOM), ("wCreatorVersion", wintypes.WORD),
+    )
+
+
+def get_window_info(hwnd: int) -> WINDOWINFO:
+    info = WINDOWINFO(cbSize=ctypes.sizeof(WINDOWINFO))
+    get_info = ctypes.windll.user32.GetWindowInfo
+    get_info.argtypes = (wintypes.HWND, ctypes.POINTER(WINDOWINFO))
+    if not get_info(hwnd, ctypes.byref(info)):
+        raise ctypes.WinError()
+    return info
+
+
+def get_physical_client_rect(hwnd: int) -> Tuple[int, int, int, int] | None:
+    if not is_valid_window(hwnd) or win32gui.IsIconic(hwnd):
+        return None
+    try:
+        client = get_window_info(hwnd).rcClient
+    except OSError:
+        return None
+    width, height = client.right - client.left, client.bottom - client.top
+    return (client.left, client.top, width, height) if width > 0 and height > 0 else None
 
 
 def get_window_at_point(x: int, y: int) -> Tuple[Optional[int], str]:
@@ -313,8 +391,13 @@ def _load_layout_json() -> dict:
 def load_ref_client_rect() -> Tuple[int, int, int, int]:
     raw = _load_layout_json()
     r = raw.get("ref_client_rect")
-    if isinstance(r, list) and len(r) == 4 and int(r[2]) > 100 and int(r[3]) > 100:
-        return int(r[0]), int(r[1]), int(r[2]), int(r[3])
+    if isinstance(r, list) and len(r) == 4:
+        try:
+            x, y, w, h = map(int, r)
+            if w > 100 and h > 100:
+                return x, y, w, h
+        except (TypeError, ValueError, OverflowError):
+            pass
     return DEFAULT_REF_CLIENT_RECT
 
 
@@ -451,6 +534,14 @@ def screen_to_client(hwnd: int, x: int, y: int) -> Tuple[int, int]:
     return int(cx), int(cy)
 
 
+def _message_client_point(hwnd: int, x: int, y: int) -> Tuple[int, int]:
+    """Translate desktop pixels at the boundary where Windows expects an HWND's units."""
+    client = get_physical_client_rect(hwnd)
+    if client is None:
+        raise ValueError(f"Không đọc được client của HWND={hwnd}.")
+    return _physical_to_logical_offset(ctypes.windll.user32, hwnd, client[:2], (x, y))
+
+
 def capture_window_screen_region(
     hwnd: int,
     screen_region: Tuple[int, int, int, int],
@@ -511,8 +602,8 @@ def capture_window_screen_region(
         sx, sy, sw, sh = screen_region
         rel_x1 = max(0, sx - win_left)
         rel_y1 = max(0, sy - win_top)
-        rel_x2 = min(win_w, rel_x1 + sw)
-        rel_y2 = min(win_h, rel_y1 + sh)
+        rel_x2 = min(win_w, sx - win_left + sw)
+        rel_y2 = min(win_h, sy - win_top + sh)
         if rel_x2 <= rel_x1 or rel_y2 <= rel_y1:
             return failed(f"Vùng {screen_region} không cắt được từ khung {(win_left, win_top, win_w, win_h)}")
 
@@ -574,12 +665,12 @@ class INPUT(ctypes.Structure):
     ]
 
 
-def _send_mouse_input(dx: int, dy: int, flags: int) -> None:
+def _send_mouse_input(dx: int, dy: int, flags: int) -> int:
     inp = INPUT(
         type=INPUT_MOUSE,
         mi=MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=None),
     )
-    ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+    return ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
 def background_click_screen_point(hwnd: int, screen_x: int, screen_y: int, hold_sec: float = 0.035) -> bool:
@@ -590,7 +681,7 @@ def background_click_screen_point(hwnd: int, screen_x: int, screen_y: int, hold_
     if not is_valid_window(hwnd):
         return False
 
-    cx, cy = screen_to_client(hwnd, screen_x, screen_y)
+    cx, cy = _message_client_point(hwnd, screen_x, screen_y)
     lparam = win32api.MAKELONG(cx & 0xFFFF, cy & 0xFFFF)
 
     win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
@@ -605,7 +696,7 @@ def background_move_screen_point(hwnd: int, screen_x: int, screen_y: int) -> boo
     """Gửi sự kiện rê chuột ngầm (WM_MOUSEMOVE) tới cửa sổ game mà không di chuyển chuột thật."""
     if not is_valid_window(hwnd):
         return False
-    cx, cy = screen_to_client(hwnd, screen_x, screen_y)
+    cx, cy = _message_client_point(hwnd, screen_x, screen_y)
     lparam = win32api.MAKELONG(cx & 0xFFFF, cy & 0xFFFF)
     win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
     return True
@@ -748,19 +839,23 @@ def _hover_client_point(user32, hwnd: int, point: tuple[int, int]) -> tuple[int,
     if not (left <= x < right and top <= y < bottom):
         raise BackgroundHoverError(f"Điểm rê {point} nằm ngoài client HWND={hwnd}. Hãy chọn lại điểm rê.")
 
-    # The caller is per-monitor DPI aware. Translate both physical screen
-    # points to the receiving window's DPI space before taking the offset.
-    convert = user32.PhysicalToLogicalPointForPerMonitorDPI
-    convert.argtypes = [wintypes.HWND, wintypes.LPPOINT]
-    convert.restype = wintypes.BOOL
-    origin = wintypes.POINT(*win32gui.ClientToScreen(hwnd, (0, 0)))
-    destination = wintypes.POINT(*point)
-    if not convert(hwnd, ctypes.byref(origin)) or not convert(hwnd, ctypes.byref(destination)):
-        raise BackgroundHoverError(f"Không đổi được DPI cho điểm rê {point} tại HWND={hwnd}.")
-    x, y = destination.x - origin.x, destination.y - origin.y
+    origin = win32gui.ClientToScreen(hwnd, (0, 0))
+    x, y = _physical_to_logical_offset(user32, hwnd, origin, point)
     if not (0 <= x <= 32767 and 0 <= y <= 32767):
         raise BackgroundHoverError(f"Tọa độ client {(x, y)} ngoài phạm vi WM_MOUSEMOVE tại HWND={hwnd}.")
     return x, y
+
+
+def _physical_to_logical_offset(user32, hwnd, client_origin, point) -> Tuple[int, int]:
+    # Both points must be converted before subtracting the receiving window's origin.
+    convert = user32.PhysicalToLogicalPointForPerMonitorDPI
+    convert.argtypes = [wintypes.HWND, wintypes.LPPOINT]
+    convert.restype = wintypes.BOOL
+    origin = wintypes.POINT(*client_origin)
+    destination = wintypes.POINT(*point)
+    if not convert(hwnd, ctypes.byref(origin)) or not convert(hwnd, ctypes.byref(destination)):
+        raise BackgroundHoverError(f"Không đổi được DPI cho điểm rê {point} tại HWND={hwnd}.")
+    return destination.x - origin.x, destination.y - origin.y
 
 
 def _hover_pixel_point(hwnd: int, point: tuple[int, int]) -> tuple[int, int]:
@@ -838,7 +933,7 @@ def background_right_click_screen_point(hwnd: int, screen_x: int, screen_y: int,
     """Gửi click chuột phải ngầm tới cửa sổ game."""
     if not is_valid_window(hwnd):
         return False
-    cx, cy = screen_to_client(hwnd, screen_x, screen_y)
+    cx, cy = _message_client_point(hwnd, screen_x, screen_y)
     lparam = win32api.MAKELONG(cx & 0xFFFF, cy & 0xFFFF)
     win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
     time.sleep(0.015)
@@ -854,8 +949,8 @@ def background_drag_screen_points(
     """Kéo thả vật phẩm ngầm bằng PostMessage mà không di chuyển chuột thật."""
     if not is_valid_window(hwnd):
         return False
-    cx1, cy1 = screen_to_client(hwnd, x1, y1)
-    cx2, cy2 = screen_to_client(hwnd, x2, y2)
+    cx1, cy1 = _message_client_point(hwnd, x1, y1)
+    cx2, cy2 = _message_client_point(hwnd, x2, y2)
     lp1 = win32api.MAKELONG(cx1 & 0xFFFF, cy1 & 0xFFFF)
     lp2 = win32api.MAKELONG(cx2 & 0xFFFF, cy2 & 0xFFFF)
 
@@ -922,22 +1017,17 @@ def click_at(
         # Nếu không tìm thấy cửa sổ mục tiêu, fallback sang sendinput_restore
         mode = "sendinput_restore"
 
-    orig_pos = win32api.GetCursorPos() if mode == "sendinput_restore" else None
+    orig_pos = get_physical_cursor_pos() if mode == "sendinput_restore" else None
 
     if mode == "win32":
-        win32api.SetCursorPos((int(x), int(y)))
+        set_physical_cursor_pos(x, y)
         time.sleep(0.025)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
         time.sleep(hold_sec)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         return
 
-    v_left, v_top, v_width, v_height = get_virtual_screen_rect()
-    abs_x = int(((x - v_left) * 65535) / max(1, v_width - 1))
-    abs_y = int(((y - v_top) * 65535) / max(1, v_height - 1))
-
-    _send_mouse_input(abs_x, abs_y, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
-    win32api.SetCursorPos((int(x), int(y)))
+    move_to(x, y)
     time.sleep(0.02)
     _send_mouse_input(0, 0, MOUSEEVENTF_LEFTDOWN)
     time.sleep(hold_sec)
@@ -945,16 +1035,16 @@ def click_at(
 
     if orig_pos is not None:
         time.sleep(0.01)
-        win32api.SetCursorPos(orig_pos)
+        set_physical_cursor_pos(*orig_pos)
 
 
-def move_to(x: int, y: int) -> None:
-    """Di chuyển con trỏ chuột tới tọa độ màn hình (x, y) để hiện tooltip trong game."""
+def move_to(x: int, y: int) -> tuple[int, bool]:
+    """Move to a desktop pixel and return both Win32 API results."""
     v_left, v_top, v_width, v_height = get_virtual_screen_rect()
     abs_x = int(((x - v_left) * 65535) / max(1, v_width - 1))
     abs_y = int(((y - v_top) * 65535) / max(1, v_height - 1))
-    _send_mouse_input(abs_x, abs_y, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
-    win32api.SetCursorPos((int(x), int(y)))
+    sent = _send_mouse_input(abs_x, abs_y, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
+    return sent, set_physical_cursor_pos(x, y)
 
 
 @contextmanager

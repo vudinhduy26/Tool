@@ -3,17 +3,18 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Optional, Tuple
 
-from win_input import get_virtual_screen_rect
+import win32con
+import win32gui
+
+from win_input import get_physical_cursor_pos, get_virtual_screen_rect
 
 
 class ScreenOverlaySelector:
     """Lớp phủ toàn màn hình giúp kéo chọn vùng quét OCR hoặc click chọn điểm nút Tẩy Luyện."""
 
-    def __init__(self, parent: tk.Misc, mode: str = "region", *, use_root_coordinates: bool = False,
-                 prompt: str | None = None) -> None:
+    def __init__(self, parent: tk.Misc, mode: str = "region", *, prompt: str | None = None) -> None:
         self.parent = parent
         self.mode = mode  # "region" | "point"
-        self.use_root_coordinates = use_root_coordinates
         self.result_region: Optional[Tuple[int, int, int, int]] = None
         self.result_point: Optional[Tuple[int, int]] = None
 
@@ -27,16 +28,8 @@ class ScreenOverlaySelector:
         self.top.overrideredirect(True)
         self.top.attributes("-topmost", True)
         self.top.attributes("-alpha", 0.28)
-        if use_root_coordinates:
-            # A negative Tk geometry offset is relative to the far edge, not an absolute position.
-            import win32gui
-
-            self.top.geometry(f"{self.v_width}x{self.v_height}+0+0")
-            self.top.update_idletasks()
-            hwnd = win32gui.GetAncestor(self.top.winfo_id(), 2)
-            win32gui.SetWindowPos(hwnd, 0, self.v_left, self.v_top, self.v_width, self.v_height, 0x0014)
-        else:
-            self.top.geometry(f"{self.v_width}x{self.v_height}+{self.v_left}+{self.v_top}")
+        # Negative offsets in Tk geometry are relative to the far edge.
+        self.top.geometry(f"{self.v_width}x{self.v_height}+0+0")
         self.top.configure(bg="#000000", cursor="crosshair")
 
         self.canvas = tk.Canvas(
@@ -76,14 +69,18 @@ class ScreenOverlaySelector:
         self.canvas.bind("<Motion>", self._on_motion)
         self.canvas.bind("<Button-3>", self._cancel)
         self.top.bind("<Escape>", self._cancel)
+        self.top.update_idletasks()
+        hwnd = win32gui.GetAncestor(self.top.winfo_id(), 2)
+        win32gui.SetWindowPos(hwnd, 0, self.v_left, self.v_top, self.v_width, self.v_height,
+                              win32con.SWP_NOACTIVATE | win32con.SWP_NOZORDER)
         self.top.focus_force()
 
     def _on_motion(self, event: tk.Event) -> None:
-        sx, sy = self._screen_point(event)
+        sx, sy = get_physical_cursor_pos()
         self.canvas.itemconfigure(self.coord_text, text=f"Tọa độ: ({sx}, {sy})")
 
     def _on_press(self, event: tk.Event) -> None:
-        self._start_screen = self._screen_point(event)
+        self._start_screen = get_physical_cursor_pos()
         if self.mode == "point":
             self.result_point = self._start_screen
             self.top.destroy()
@@ -108,7 +105,7 @@ class ScreenOverlaySelector:
         if self.mode != "region" or self._rect_id is None:
             return
         self.canvas.coords(self._rect_id, self._start_x, self._start_y, event.x, event.y)
-        sx, sy, w, h = self._screen_region(event)
+        sx, sy, w, h = self._screen_region()
         self.canvas.itemconfigure(
             self.coord_text,
             text=f"Vùng chọn: X={sx}, Y={sy}, W={w}, H={h}",
@@ -117,19 +114,14 @@ class ScreenOverlaySelector:
     def _on_release(self, event: tk.Event) -> None:
         if self.mode != "region" or self._rect_id is None:
             return
-        x, y, w, h = self._screen_region(event)
+        x, y, w, h = self._screen_region()
         if w >= 10 and h >= 10:
             self.result_region = (x, y, w, h)
         self.top.destroy()
 
-    def _screen_point(self, event: tk.Event) -> tuple[int, int]:
-        if self.use_root_coordinates:
-            return event.x_root, event.y_root
-        return self.v_left + event.x, self.v_top + event.y
-
-    def _screen_region(self, event: tk.Event) -> tuple[int, int, int, int]:
+    def _screen_region(self) -> tuple[int, int, int, int]:
         x0, y0 = self._start_screen
-        x1, y1 = self._screen_point(event)
+        x1, y1 = get_physical_cursor_pos()
         return min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)
 
     def _cancel(self, _event: tk.Event) -> None:
