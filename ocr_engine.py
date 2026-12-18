@@ -67,6 +67,8 @@ class VietnameseOCREngine:
         img: Image.Image,
         upscale: float = 2.5,
         invert: bool = False,
+        *,
+        min_confidence: Optional[float] = None,
     ) -> Tuple[List[str], Image.Image, float]:
         """
         Trả về (danh_sach_dong, anh_da_xu_ly, thoi_gian_giay).
@@ -82,6 +84,12 @@ class VietnameseOCREngine:
 
         if res is None or not res.txts:
             return [], proc, elapsed
+        if min_confidence is not None:
+            scores = res.scores
+            if scores is None or len(scores) != len(res.txts) or any(
+                not score >= min_confidence for score in scores
+            ):
+                return [], proc, elapsed
 
         items = []
         boxes = res.boxes if res.boxes is not None else []

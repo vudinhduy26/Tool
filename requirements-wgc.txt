@@ -1,0 +1,5 @@
+winrt-Windows.Graphics.Capture.Interop>=4,<5
+winrt-Windows.Graphics.DirectX.Direct3D11.Interop>=4.1,<5
+winrt-Windows.Graphics>=4!10.0.28000.3231,<5!0
+winrt-Windows.Graphics.DirectX>=4!10.0.28000.3231,<5!0
+winrt-Windows.Graphics.Imaging>=4!10.0.28000.3231,<5!0

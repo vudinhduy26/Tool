@@ -4,9 +4,10 @@ import ctypes
 import json
 import sys
 import time
+from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import win32api
 import win32con
@@ -213,6 +214,58 @@ def find_tngh_game_hwnd() -> Optional[int]:
     return None
 
 
+def is_tngh_game_window(hwnd: Optional[int]) -> bool:
+    if not is_valid_window(hwnd):
+        return False
+    process = get_window_process_name(hwnd)
+    if process == "xajh.exe":
+        return True
+    if not process or process in NON_GAME_PROCESSES:
+        return False
+    try:
+        title = win32gui.GetWindowText(hwnd).lower()
+    except Exception:
+        return False
+    return any(name in title for name in ("loulx game", "kiếm ảnh tình xưa", "swordsman online"))
+
+
+def is_foreground_region_unobstructed(hwnd: int, region: Tuple[int, int, int, int]) -> bool:
+    """Conservatively reject any visible window above the game intersecting the capture."""
+    return not foreground_region_problem(hwnd, region)
+
+
+def foreground_region_problem(hwnd: int, region: Tuple[int, int, int, int]) -> str:
+    try:
+        if not is_tngh_game_window(hwnd):
+            return f"không còn xác minh được cửa sổ game HWND={hwnd}"
+        if win32gui.IsIconic(hwnd):
+            return f"cửa sổ game HWND={hwnd} đang thu nhỏ"
+        foreground = win32gui.GetForegroundWindow()
+        if foreground != hwnd:
+            return f"game HWND={hwnd} mất tiền cảnh (HWND={foreground})"
+        x, y, w, h = region
+        sx, sy, sw, sh = get_virtual_screen_rect()
+        if not (sx <= x < x + w <= sx + sw and sy <= y < y + h <= sy + sh):
+            return f"vùng {region} nằm ngoài màn hình"
+        above = win32gui.GetWindow(hwnd, win32con.GW_HWNDPREV)
+        while above:
+            if win32gui.IsWindowVisible(above) and not win32gui.IsIconic(above):
+                left, top, right, bottom = win32gui.GetWindowRect(above)
+                if max(x, left) < min(x + w, right) and max(y, top) < min(y + h, bottom):
+                    return f"vùng {region} bị cửa sổ HWND={above} che"
+            above = win32gui.GetWindow(above, win32con.GW_HWNDPREV)
+
+        points = ((x, y), (x + w - 1, y), (x, y + h - 1),
+                  (x + w - 1, y + h - 1), (x + w // 2, y + h // 2))
+        for point in points:
+            owner, _title = get_window_at_point(*point)
+            if owner != hwnd:
+                return f"điểm {point} trong vùng {region} thuộc HWND={owner}"
+        return ""
+    except Exception as exc:
+        return f"không xác minh được vùng {region} ({type(exc).__name__}: {exc})"
+
+
 def get_window_rect(hwnd: Optional[int]) -> Optional[Tuple[int, int, int, int]]:
     """Trả về (x, y, width, height) của cửa sổ."""
     if not is_valid_window(hwnd):
@@ -401,20 +454,27 @@ def screen_to_client(hwnd: int, x: int, y: int) -> Tuple[int, int]:
 def capture_window_screen_region(
     hwnd: int,
     screen_region: Tuple[int, int, int, int],
+    *,
+    on_failure: Optional[Callable[[str], None]] = None,
 ) -> Optional[Image.Image]:
     """
     Chụp ngầm một vùng theo tọa độ màn hình (x, y, w, h) trực tiếp từ cửa sổ game bằng PrintWindow.
     Hoạt động ngay cả khi cửa sổ khác đè lên game (miễn là game không bị thu nhỏ/minimize).
     """
-    if not is_valid_window(hwnd) or win32gui.IsIconic(hwnd):
+    def failed(reason: str) -> None:
+        if on_failure is not None:
+            on_failure(reason)
         return None
+
+    if not is_valid_window(hwnd) or win32gui.IsIconic(hwnd):
+        return failed("Cửa sổ không hợp lệ hoặc đang thu nhỏ")
 
     try:
         win_left, win_top, win_right, win_bottom = win32gui.GetWindowRect(hwnd)
         win_w = win_right - win_left
         win_h = win_bottom - win_top
         if win_w <= 0 or win_h <= 0:
-            return None
+            return failed(f"Khung cửa sổ không hợp lệ ({win_w}×{win_h})")
 
         hwnd_dc = win32gui.GetWindowDC(hwnd)
         mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
@@ -446,7 +506,7 @@ def capture_window_screen_region(
         win32gui.ReleaseDC(hwnd, hwnd_dc)
 
         if not ok:
-            return None
+            return failed("PrintWindow trả lỗi với cả hai cờ")
 
         sx, sy, sw, sh = screen_region
         rel_x1 = max(0, sx - win_left)
@@ -454,16 +514,16 @@ def capture_window_screen_region(
         rel_x2 = min(win_w, rel_x1 + sw)
         rel_y2 = min(win_h, rel_y1 + sh)
         if rel_x2 <= rel_x1 or rel_y2 <= rel_y1:
-            return None
+            return failed(f"Vùng {screen_region} không cắt được từ khung {(win_left, win_top, win_w, win_h)}")
 
         cropped = full_img.crop((rel_x1, rel_y1, rel_x2, rel_y2))
         # Nếu ảnh đen hoàn toàn (một số máy DX9 cũ không hỗ trợ PrintWindow), trả None để fallback
         extrema = cropped.getextrema()
         if all(lo == 0 and hi == 0 for lo, hi in extrema):
-            return None
+            return failed(f"PrintWindow trả ảnh đen ({cropped.width}×{cropped.height})")
         return cropped
-    except Exception:
-        return None
+    except Exception as exc:
+        return failed(f"Lỗi Win32/GDI khi chụp nền: {type(exc).__name__}: {exc}")
 
 
 # ---------------- SendInput & Background Click ----------------
@@ -549,6 +609,229 @@ def background_move_screen_point(hwnd: int, screen_x: int, screen_y: int) -> boo
     lparam = win32api.MAKELONG(cx & 0xFFFF, cy & 0xFFFF)
     win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
     return True
+
+
+class BackgroundHoverError(ValueError):
+    pass
+
+
+def set_window_visible_without_activation(hwnd: int, visible: bool) -> None:
+    visibility = win32con.SWP_SHOWWINDOW if visible else win32con.SWP_HIDEWINDOW
+    flags = (visibility | win32con.SWP_NOACTIVATE | win32con.SWP_NOZORDER
+             | win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOOWNERZORDER)
+    win32gui.SetWindowPos(hwnd, 0, 0, 0, 0, 0, flags)
+
+
+class ForegroundHoverWatch:
+    """Keep the one-shot hover test on the selected foreground window."""
+
+    def __init__(self, hwnd: int, hover: tuple[int, int], stop):
+        self.hwnd = hwnd
+        self.hover = hover
+        self.stop = stop
+        self.previous = 0
+        self.lost_focus = False
+        self.saw_null_foreground = False
+        self.tool_windows = ()
+
+    def _check_cursor(self) -> None:
+        x, y = win32gui.GetCursorPos()
+        hx, hy = self.hover
+        # Leave a margin around the selected icon center in screen pixels.
+        if abs(x - hx) <= 48 and abs(y - hy) <= 48:
+            raise BackgroundHoverError(f"Con trỏ thật {(x, y)} đang gần biểu tượng {self.hover}; dừng thử.")
+
+    def request(self, tool_windows: tuple[int, ...]) -> str:
+        """Request focus once, on the UI thread while our window still owns it."""
+        self._check_cursor()
+        self.tool_windows = tool_windows
+        self.previous = win32gui.GetForegroundWindow()
+        self.saw_null_foreground = not self.previous
+        if self.previous in tool_windows:
+            try:
+                win32gui.SetForegroundWindow(self.hwnd)
+            except win32gui.error as exc:
+                return f"Windows từ chối yêu cầu tiền cảnh từ HWND={self.previous}: {exc}. Tiếp tục chờ chuyển focus."
+            return f"Đã yêu cầu chuyển tiền cảnh một lần từ HWND={self.previous}."
+        if self.previous not in (0, self.hwnd):
+            self._focus_error(self.previous)
+        return f"Tiền cảnh lúc bắt đầu HWND={self.previous}. Chờ Windows ổn định focus."
+
+    def wait_until_ready(self, *, timeout=2.5, stable_for=0.25) -> bool:
+        deadline = time.monotonic() + timeout
+        since = None
+        while not self.stop.is_set():
+            current = win32gui.GetForegroundWindow()
+            now = time.monotonic()
+            if current == self.hwnd:
+                self._check_cursor()
+                if since is None:
+                    since = now
+                if now <= deadline and now - since >= stable_for:
+                    return True
+            elif current == 0 or current in self.tool_windows:
+                self.saw_null_foreground |= current == 0
+                since = None
+            else:
+                self._focus_error(current)
+            if now >= deadline:
+                raise BackgroundHoverError(f"Quá {timeout:g} giây chờ game HWND={self.hwnd} giữ tiền cảnh "
+                                           f"(HWND cuối={current}, qua HWND=0: {self.saw_null_foreground}).")
+            self.stop.wait(min(0.015, deadline - now))
+        return False
+
+    def _focus_error(self, current: int) -> None:
+        self.lost_focus = True
+        raise BackgroundHoverError(f"Game HWND={self.hwnd} đã mất tiền cảnh (HWND hiện tại={current}); dừng thử.")
+
+    def check(self) -> None:
+        current = win32gui.GetForegroundWindow()
+        if self.lost_focus or current != self.hwnd:
+            self._focus_error(current)
+        if self.stop.is_set():
+            raise BackgroundHoverError("Đã dừng quét thử OCR.")
+        self._check_cursor()
+
+    def is_set(self) -> bool:
+        if self.stop.is_set():
+            return True
+        self.check()
+        return False
+
+    def wait(self, seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        while not self.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if self.stop.wait(min(remaining, 0.015)):
+                return True
+        return True
+
+    def restore(self) -> str:
+        if (self.lost_focus or self.previous in (0, self.hwnd) or self.previous not in self.tool_windows
+                or not is_valid_window(self.previous) or not win32gui.IsWindowVisible(self.previous)
+                or win32gui.IsIconic(self.previous) or win32gui.GetForegroundWindow() != self.hwnd):
+            return ""
+        try:
+            win32gui.SetForegroundWindow(self.previous)
+        except win32gui.error:
+            pass
+        if win32gui.GetForegroundWindow() == self.previous:
+            return f"Đã trả tiền cảnh cho HWND={self.previous}."
+        return f"Windows không trả tiền cảnh cho HWND={self.previous}."
+
+
+def _hover_child_window(user32, hwnd: int, screen_x: int, screen_y: int) -> int:
+    child_at = user32.ChildWindowFromPointEx
+    child_at.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
+    child_at.restype = wintypes.HWND
+    child = hwnd
+    _, process = win32process.GetWindowThreadProcessId(hwnd)
+    for _ in range(8):
+        point = wintypes.POINT(*screen_to_client(child, screen_x, screen_y))
+        found = child_at(child, point, 0x0007)  # Skip invisible, disabled and transparent children.
+        if (not found or found == child or win32gui.GetAncestor(found, GA_ROOT) != hwnd
+                or win32process.GetWindowThreadProcessId(found)[1] != process):
+            break
+        left, top, right, bottom = win32gui.GetClientRect(found)
+        x, y = screen_to_client(found, screen_x, screen_y)
+        if not (left <= x < right and top <= y < bottom):
+            break
+        child = found
+    return child
+
+
+def _hover_client_point(user32, hwnd: int, point: tuple[int, int]) -> tuple[int, int]:
+    left, top, right, bottom = win32gui.GetClientRect(hwnd)
+    x, y = screen_to_client(hwnd, *point)
+    if not (left <= x < right and top <= y < bottom):
+        raise BackgroundHoverError(f"Điểm rê {point} nằm ngoài client HWND={hwnd}. Hãy chọn lại điểm rê.")
+
+    # The caller is per-monitor DPI aware. Translate both physical screen
+    # points to the receiving window's DPI space before taking the offset.
+    convert = user32.PhysicalToLogicalPointForPerMonitorDPI
+    convert.argtypes = [wintypes.HWND, wintypes.LPPOINT]
+    convert.restype = wintypes.BOOL
+    origin = wintypes.POINT(*win32gui.ClientToScreen(hwnd, (0, 0)))
+    destination = wintypes.POINT(*point)
+    if not convert(hwnd, ctypes.byref(origin)) or not convert(hwnd, ctypes.byref(destination)):
+        raise BackgroundHoverError(f"Không đổi được DPI cho điểm rê {point} tại HWND={hwnd}.")
+    x, y = destination.x - origin.x, destination.y - origin.y
+    if not (0 <= x <= 32767 and 0 <= y <= 32767):
+        raise BackgroundHoverError(f"Tọa độ client {(x, y)} ngoài phạm vi WM_MOUSEMOVE tại HWND={hwnd}.")
+    return x, y
+
+
+def _hover_pixel_point(hwnd: int, point: tuple[int, int]) -> tuple[int, int]:
+    ox, oy = win32gui.ClientToScreen(hwnd, (0, 0))
+    left, top, right, bottom = win32gui.GetClientRect(hwnd)
+    x, y = point[0] - ox, point[1] - oy
+    if not (left <= x < right and top <= y < bottom and 0 <= x <= 32767 and 0 <= y <= 32767):
+        raise BackgroundHoverError(f"Điểm rê {point} nằm ngoài client HWND={hwnd}.")
+    return x, y
+
+
+def weapon_hover_geometry(hwnd: int, point: tuple[int, int]):
+    """Measure both client coordinate systems on the per-monitor-aware WGC thread."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    user32.GetDpiForWindow.restype = wintypes.UINT
+    child = _hover_child_window(user32, hwnd, *point)
+    return (_hover_client_point(user32, hwnd, point), _hover_pixel_point(hwnd, point),
+            screen_to_client(hwnd, *point), user32.GetDpiForWindow(hwnd), child)
+
+
+def send_weapon_hover(hwnd: int, screen_x: int, screen_y: int, *,
+                      queued: bool = True, use_child: bool = False,
+                      notify_hover: bool = False, physical_pixels: bool = False,
+                      expected_receiver: int | None = None,
+                      before_send: Callable[[], None] | None = None) -> tuple[int, tuple[int, int]]:
+    """Send only movement/hover messages and return the receiver and its client point."""
+    if not is_valid_window(hwnd) or win32gui.IsIconic(hwnd):
+        raise BackgroundHoverError(f"Cửa sổ HWND={hwnd} đã đóng hoặc đang thu nhỏ.")
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    point = screen_x, screen_y
+    client_point = _hover_pixel_point(hwnd, point) if physical_pixels else _hover_client_point(user32, hwnd, point)
+    target = _hover_child_window(user32, hwnd, *point) if use_child else hwnd
+    if expected_receiver is not None and target != expected_receiver:
+        raise BackgroundHoverError(f"Đích rê đổi từ HWND={expected_receiver} sang HWND={target}; dừng thử.")
+    if target != hwnd:
+        client_point = (_hover_pixel_point(target, point) if physical_pixels
+                        else _hover_client_point(user32, target, point))
+    packed = win32api.MAKELONG(*client_point)
+    post = user32.PostMessageW
+    post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    post.restype = wintypes.BOOL
+    send = user32.SendMessageTimeoutW
+    send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                     wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    send.restype = wintypes.LPARAM
+
+    def send_hover_message(message: int, name: str) -> None:
+        if before_send is not None:
+            before_send()
+        result = ctypes.c_size_t()
+        ctypes.set_last_error(0)
+        if queued:
+            delivered = post(target, message, 0, packed)
+        else:
+            delivered = send(target, message, 0, packed, 0x0023, 120, ctypes.byref(result))
+        if delivered:
+            return
+        code = ctypes.get_last_error()
+        if code == 5:
+            detail = "Win32 5 (Access denied). Windows chặn gửi thông điệp. Kiểm tra mức quyền của tool và game."
+        elif code == 1460:
+            detail = "Win32 1460: quá thời gian chờ cửa sổ xử lý."
+        else:
+            detail = f"Win32 {code}: gửi thất bại hoặc cửa sổ không phản hồi."
+        raise BackgroundHoverError(f"{name} tới HWND={target}, client={client_point}: {detail}")
+
+    send_hover_message(win32con.WM_MOUSEMOVE, "WM_MOUSEMOVE")
+    if notify_hover:
+        send_hover_message(0x02A1, "WM_MOUSEHOVER")
+    return target, client_point
 
 
 def background_right_click_screen_point(hwnd: int, screen_x: int, screen_y: int, hold_sec: float = 0.03) -> bool:
@@ -672,6 +955,28 @@ def move_to(x: int, y: int) -> None:
     abs_y = int(((y - v_top) * 65535) / max(1, v_height - 1))
     _send_mouse_input(abs_x, abs_y, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
     win32api.SetCursorPos((int(x), int(y)))
+
+
+@contextmanager
+def temporary_cursor_position():
+    """Borrow the pointer for a capture and yield to any manual movement."""
+    original = expected = win32api.GetCursorPos()
+
+    def check() -> None:
+        if win32api.GetCursorPos() != expected:
+            raise ValueError("Chuột đã di chuyển trong lúc rê nhanh. Dừng để nhường chuột cho người dùng.")
+
+    def move(x: int, y: int) -> None:
+        nonlocal expected
+        check()
+        win32api.SetCursorPos((x, y))
+        expected = (x, y)
+
+    try:
+        yield move, check
+    finally:
+        if expected != original and win32api.GetCursorPos() == expected:
+            win32api.SetCursorPos(original)
 
 
 def drag_and_drop(

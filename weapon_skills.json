@@ -1,0 +1,685 @@
+{
+  "source": "package/data/skills.data",
+  "encoding": "UTF-16LE",
+  "version": 25,
+  "schools": {
+    "Thiếu Lâm": {
+      "mask": 2,
+      "skills": {
+        "Bình Địa": [
+          16289
+        ],
+        "Cuồng Phong": [
+          16278
+        ],
+        "Dã Mã": [
+          16275
+        ],
+        "Hiệp Sơn": [
+          16292
+        ],
+        "Hoàng Thạch": [
+          16288
+        ],
+        "KhuVânTảoNguyệt": [
+          18582
+        ],
+        "Kim Cang": [
+          18583
+        ],
+        "La Hán Nhập Thế": [
+          16293
+        ],
+        "Lưu Tinh": [
+          16280
+        ],
+        "LạcChungĐôngỨng": [
+          18585
+        ],
+        "Lặc Mã": [
+          16277
+        ],
+        "Mãnh Hổ": [
+          16276
+        ],
+        "Nhất Thượng": [
+          16279
+        ],
+        "Sư Tử Hống": [
+          16262
+        ],
+        "Thiên Diệp": [
+          16291
+        ],
+        "Thiết Sách": [
+          16290
+        ],
+        "Thương Long": [
+          16281
+        ],
+        "Tần Vương": [
+          16264
+        ],
+        "Đ.S Tây Băng": [
+          18584
+        ],
+        "Đại Mãng": [
+          16260
+        ]
+      }
+    },
+    "Võ Đang": {
+      "mask": 4,
+      "skills": {
+        "Dã Mã Phân Tung": [
+          16617
+        ],
+        "Hải Đểt": [
+          16638
+        ],
+        "Khôi Tinh": [
+          16627
+        ],
+        "Nghênh Phong": [
+          18625
+        ],
+        "Ngự Kiếm": [
+          16639
+        ],
+        "Nữu Chuyển": [
+          16618
+        ],
+        "Phiên Giang": [
+          16629
+        ],
+        "PhongTảo MaiHoa": [
+          16637
+        ],
+        "Tam Hoàn": [
+          16630
+        ],
+        "Thuận Thủy": [
+          16636
+        ],
+        "Trùng Kiếm": [
+          16641
+        ],
+        "TúcĐiểuĐầuLâm": [
+          18624
+        ],
+        "Vạn Nhạc": [
+          16642
+        ],
+        "Xa Luân Kiếm": [
+          16614
+        ]
+      }
+    },
+    "Hoa Sơn": {
+      "mask": 8,
+      "skills": {
+        "Bát Phương": [
+          16299
+        ],
+        "Bạch Vân": [
+          16321
+        ],
+        "Bạch Yên": [
+          16319
+        ],
+        "Cuồng Khí Kiếm": [
+          16298
+        ],
+        "Giang Thượng": [
+          16312
+        ],
+        "Già Nguyệt": [
+          16313
+        ],
+        "Hữu Phong": [
+          16323
+        ],
+        "Kim Nhạn": [
+          16309
+        ],
+        "Liên Hoàn Trảm": [
+          16295
+        ],
+        "Lãng Tử Hồi Đầu": [
+          16320
+        ],
+        "Phong Bạn": [
+          16305,
+          16306,
+          16307
+        ],
+        "Phong Lưu Vân": [
+          16304
+        ],
+        "Phong Tống": [
+          16322
+        ],
+        "Quyết Đấu Ấn Ký": [
+          16296
+        ],
+        "Thanh PhongTống": [
+          18586
+        ],
+        "Thi Kiếm": [
+          16311
+        ],
+        "Thiên Thân Đảo": [
+          16324
+        ],
+        "Thương Tùng": [
+          16308
+        ],
+        "Tiêu Sử": [
+          16310
+        ],
+        "Tật Phong": [
+          16297
+        ],
+        "Vô Biên Lạc Mộc": [
+          16314
+        ]
+      }
+    },
+    "Hằng Sơn": {
+      "mask": 16,
+      "skills": {
+        "Bát Vân": [
+          16518
+        ],
+        "Bích Hải": [
+          16502
+        ],
+        "Bạch Hồng": [
+          16519
+        ],
+        "HồngNhạnSongPhi": [
+          25841
+        ],
+        "KhíTrùngVânTiêu": [
+          25842
+        ],
+        "Kim Châm": [
+          16505
+        ],
+        "Kinh Đào": [
+          16491
+        ],
+        "Lạc AnhMạnThiên": [
+          18590
+        ],
+        "NghiQuangĐạoHà": [
+          18588
+        ],
+        "Phi Hoa": [
+          16503
+        ],
+        "PhạnQuangSơHiện": [
+          18587
+        ],
+        "Phủ Vân Tụ Vụ": [
+          16516
+        ],
+        "Quảng Lăng": [
+          16522
+        ],
+        "Sóc Phong": [
+          16521
+        ],
+        "Thanh Phong": [
+          16520
+        ],
+        "ThiênTếQuyChâu": [
+          18589
+        ],
+        "Thu Phong": [
+          16487
+        ],
+        "Thái Vân": [
+          16504
+        ],
+        "Thông Cân": [
+          16490
+        ],
+        "TihHàThiênPhàm2": [
+          16501
+        ],
+        "Tinh Hà": [
+          16500
+        ],
+        "Vạn Lưu": [
+          16506
+        ]
+      }
+    },
+    "Hành Sơn": {
+      "mask": 32,
+      "skills": {
+        "Bát Phương": [
+          6820
+        ],
+        "Hoan Ảnh Kích": [
+          16327
+        ],
+        "Huyền Minh": [
+          16328
+        ],
+        "Khinh Ngâm": [
+          16336
+        ],
+        "KhinhYênĐạmVụ": [
+          6871
+        ],
+        "Kinh Hồng": [
+          16330
+        ],
+        "Kiếm Lạc": [
+          16337
+        ],
+        "Lưu Tinh": [
+          16350
+        ],
+        "Ngự Phong": [
+          16346
+        ],
+        "NhạcDươngTamTúy": [
+          18591
+        ],
+        "Phong Quyển": [
+          16331
+        ],
+        "Phù Vân": [
+          16349
+        ],
+        "Sí Dực Thiên Vũ": [
+          16341
+        ],
+        "Thiên Nhạn": [
+          16340
+        ],
+        "Thiên Địa": [
+          16348
+        ],
+        "Tiến Thoái": [
+          16347
+        ],
+        "Trường Tiếu": [
+          16338
+        ],
+        "Tỉ Dực Song Phi": [
+          18592
+        ],
+        "Đồng Nhạn": [
+          16339
+        ]
+      }
+    },
+    "Nhật Nguyệt": {
+      "mask": 64,
+      "skills": {
+        "Bát Hoang": [
+          16382
+        ],
+        "Giảo Hải": [
+          16376
+        ],
+        "Huyết Ảnh": [
+          16355
+        ],
+        "KhaBíchVấnThiên": [
+          18593
+        ],
+        "Khai Thiên Trảm": [
+          16353
+        ],
+        "Khoái Đao": [
+          16367
+        ],
+        "La Sát": [
+          16368
+        ],
+        "Luân Hồi": [
+          16380
+        ],
+        "Lục Đạo": [
+          16371
+        ],
+        "Ma Ảnh": [
+          16370
+        ],
+        "Minh Vương": [
+          16357
+        ],
+        "Sách Mệnh": [
+          16354
+        ],
+        "Truy Hồn": [
+          16366
+        ],
+        "Tử Điện": [
+          16381
+        ],
+        "Vô Uyên": [
+          16378
+        ],
+        "Xà Hành Vô Tích": [
+          16379
+        ],
+        "Đoạn Vân Chỉ Vụ": [
+          16377
+        ],
+        "Đạp Khôi Chỉ Bộ": [
+          16369
+        ]
+      }
+    },
+    "Ngũ Độc": {
+      "mask": 128,
+      "skills": {
+        "Bách Trùng": [
+          16548
+        ],
+        "Bích Lân Độc Cổ": [
+          16526
+        ],
+        "Hoàng Sa Vạn Lí": [
+          16536
+        ],
+        "HuyếtTung VạnLí": [
+          18602
+        ],
+        "HuyếtTế ViêmBộc": [
+          18604
+        ],
+        "Kim Tuyến": [
+          16547
+        ],
+        "Kim Xà Cuồng Vũ": [
+          16539
+        ],
+        "Lam Điệp": [
+          16546
+        ],
+        "Linh Xà Sủy Vĩ": [
+          16535
+        ],
+        "Linh Xà Thổ Tín": [
+          18606
+        ],
+        "Liệt Không Tiên": [
+          16525
+        ],
+        "Long Hạc Vũ": [
+          18597
+        ],
+        "Ngân Ti Phi Dực": [
+          18595
+        ],
+        "Ngự Hoàng": [
+          16544
+        ],
+        "Nhuyễn Hồng": [
+          16534
+        ],
+        "Phi Phụng": [
+          16538
+        ],
+        "Quỷ Chỉ Tức": [
+          18596
+        ],
+        "Thiên Độc": [
+          16537
+        ],
+        "Tiên Hồ Bế Tức": [
+          18603
+        ],
+        "Tường Vi": [
+          16529
+        ],
+        "Vạn Cổ": [
+          16549
+        ],
+        "Vụ Phấn": [
+          16545
+        ],
+        "Đằng Xà Khởi Vụ": [
+          16528
+        ]
+      }
+    },
+    "Tiêu Dao": {
+      "mask": 256,
+      "skills": {
+        "Bàng Hoa": [
+          16610
+        ],
+        "Băng Tâm": [
+          16585
+        ],
+        "BăngPhongTamChỉ": [
+          18607
+        ],
+        "Bạch Câu": [
+          16609
+        ],
+        "Bất sinh": [
+          16594
+        ],
+        "Dung Băng Kích": [
+          16584
+        ],
+        "HuyềnBăngHộThể": [
+          18608
+        ],
+        "Hồng Chiếu Ảnh": [
+          18611
+        ],
+        "Hỗn Độn": [
+          16598
+        ],
+        "Hữu Vô": [
+          16596
+        ],
+        "Lang Thiệp Thủy": [
+          18605
+        ],
+        "Nguyệt Quy": [
+          16611
+        ],
+        "Phong Ngưng": [
+          16588
+        ],
+        "PhongTrảmLâuLan": [
+          18612
+        ],
+        "Thiên Khu": [
+          16606
+        ],
+        "Trường Phong": [
+          16593
+        ],
+        "U Lan Lộng Ảnh": [
+          16607
+        ],
+        "Vân Hà Xuất Duy": [
+          16608
+        ],
+        "Vô Tuyệt": [
+          16597
+        ],
+        "Đạp Tuyết": [
+          16595
+        ]
+      }
+    },
+    "Đường Môn": {
+      "mask": 512,
+      "skills": {
+        "Bách Bộ": [
+          16404
+        ],
+        "Bạo Vũ Lê Hoa": [
+          16408
+        ],
+        "Chấn Thiên": [
+          16403
+        ],
+        "Cửu Tử": [
+          16399
+        ],
+        "Hung Ưng": [
+          16394
+        ],
+        "Hàm Sa Xạ Ảnh": [
+          16401
+        ],
+        "Kim Xà Triền Ti": [
+          16397
+        ],
+        "Liên Châu Đạn": [
+          16385
+        ],
+        "Phi Hoàng": [
+          16386
+        ],
+        "Phi Long": [
+          16395
+        ],
+        "Phi Sa": [
+          16406
+        ],
+        "Thiên La": [
+          16396
+        ],
+        "Thất Sát": [
+          16398
+        ],
+        "Tán Hoa": [
+          16405
+        ],
+        "Tịch Lịch": [
+          16407
+        ],
+        "Động Phá": [
+          16402
+        ],
+        "Ưng Thích": [
+          16389
+        ]
+      }
+    },
+    "Nga My": {
+      "mask": 1024,
+      "skills": {
+        "Cử Án Tề Mi": [
+          16567
+        ],
+        "Hắc Hổ Đào Tâm": [
+          16566
+        ],
+        "Hồi Quang Điện": [
+          16579
+        ],
+        "Hỗn Nguyên": [
+          16580
+        ],
+        "Kỳ Lân Phản Qua": [
+          16577
+        ],
+        "Nguyệt Di": [
+          16568
+        ],
+        "T.LongĐoạtThực": [
+          18613
+        ],
+        "Tam Dương": [
+          18616
+        ],
+        "Tam Hoa Tụ Đỉnh": [
+          16578
+        ],
+        "Thiên Canh": [
+          16553
+        ],
+        "Thiên Ngoại": [
+          16569
+        ],
+        "Thiên Quân": [
+          16576
+        ],
+        "Thái Sơn": [
+          16570
+        ],
+        "Thôi Tâm Li Hợp": [
+          18614
+        ],
+        "Thôi Tâm LiênĐã": [
+          18615
+        ],
+        "Tiên Nữ Tán Hoa": [
+          16581
+        ],
+        "Viêm Ngục": [
+          16555
+        ],
+        "Xích Sa Chưởng": [
+          16552
+        ],
+        "Âm Phong": [
+          16575
+        ]
+      }
+    },
+    "Độc Cô": {
+      "mask": 2048,
+      "skills": {
+        "Hợp Thể Hóa Bản": [
+          16396
+        ],
+        "Lạc DiênBình Sa": [
+          24668
+        ],
+        "Minh Song Quyền": [
+          24640
+        ],
+        "MinhPhượngChiẤn": [
+          24648
+        ],
+        "Nhận Vũ LăngVân": [
+          24656
+        ],
+        "Phá Không Kích": [
+          24606
+        ],
+        "Phượng CửuThiên": [
+          24676
+        ],
+        "Phượng Niết Bàn": [
+          24660
+        ],
+        "Phượng Vu Phi": [
+          24680
+        ],
+        "PhượngTrìHỏaẢnh": [
+          24652
+        ],
+        "Triều Phiến": [
+          24644
+        ],
+        "VânPháThiênKhai": [
+          24628
+        ],
+        "VũChuyểnTinhHấp": [
+          24672
+        ],
+        "ĐiềuTriềuPhượng": [
+          24664
+        ]
+      }
+    }
+  }
+}

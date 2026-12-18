@@ -2,13 +2,19 @@ from __future__ import annotations
 
 import datetime
 import faulthandler
+import math
 import sys
 import threading
 import time
 import tkinter as tk
 import traceback
+from contextlib import contextmanager, nullcontext
+from copy import deepcopy
+from dataclasses import replace
 from tkinter import messagebox, scrolledtext, ttk
 from typing import Optional
+import win32con
+import win32gui
 import winsound
 
 from PIL import Image, ImageTk
@@ -16,27 +22,51 @@ from pynput import keyboard
 
 from bag_filter_tab import BagFilterTab
 from app_logger import write_log
-from config import APP_DIR, AppConfig, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS, default_hoa_son_rules
-from matcher import EvaluationResult, evaluate_ocr_lines
+from bag_config import ALL_12_SECTS
+from config import (
+    APP_DIR, DEFAULT_WEAPON_CHANGE_RETRIES, DEFAULT_WEAPON_CHANGE_TIMEOUT, MATCHES_DIR,
+    WEAPON_CHANGE_POLL_INTERVAL, AppConfig, StatRule, TNGH_STAT_PRESETS, WeaponSkillFilter,
+    default_hoa_son_rules, weapon_change_retries, weapon_change_timeout,
+)
+from matcher import EvaluationResult
 from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
 from tu_linh_tab import TuLinhTab
+from weapon_scan import (
+    OPT_COUNT, WeaponEvaluation, WeaponFrameUnavailable, WeaponReading, contains_region, crop_rect,
+    evaluate_weapon_reading, filter_green_text, inspect_weapon_hover_frames, nearby_tooltip_candidates,
+    read_weapon_tooltip, recognize_weapon_sect, resolve_weapon_region, same_green_ink,
+    skill_filter_error, weapon_search_region, weapon_skill_rule_warning,
+)
+from weapon_skill_catalog import weapon_skill_catalog
+from wgc_capture import open_wgc_window
 from win_input import (
+    ForegroundHoverWatch,
+    background_click_screen_point,
+    send_weapon_hover,
     bring_window_to_front,
     center_game_on_current_monitor,
     click_at,
     enable_dpi_awareness,
     find_tngh_game_hwnd,
     find_window_by_title,
+    foreground_region_problem,
     get_window_at_point,
+    get_client_screen_rect,
     get_window_rect,
     is_admin,
+    is_foreground_region_unobstructed,
+    is_tngh_game_window,
     is_valid_window,
     list_visible_windows,
     load_game_window_rect,
+    move_to,
     relaunch_as_admin,
     save_game_window_rect,
+    set_window_visible_without_activation,
     snap_game_window,
+    temporary_cursor_position,
+    weapon_hover_geometry,
 )
 
 
@@ -48,6 +78,11 @@ CLICK_MODE_LABELS = [
 ]
 LABEL_TO_CLICK_MODE = {label: key for key, label in CLICK_MODE_LABELS}
 CLICK_MODE_TO_LABEL = {key: label for key, label in CLICK_MODE_LABELS}
+WEAPON_HOVER_LABELS = {"background": "Rê ngầm", "foreground": "Rê chuột thật",
+                       "quick_restore": "Rê nhanh rồi trả chuột"}
+LABEL_TO_WEAPON_HOVER = {label: mode for mode, label in WEAPON_HOVER_LABELS.items()}
+WEAPON_CAPTURE_LABELS = {"screen": "Màn hình (tiền cảnh)", "wgc": "Windows Graphics Capture (HWND)"}
+LABEL_TO_WEAPON_CAPTURE = {label: mode for mode, label in WEAPON_CAPTURE_LABELS.items()}
 
 
 class AutoTayLuyenApp:
@@ -65,6 +100,12 @@ class AutoTayLuyenApp:
         self._worker_thread: Optional[threading.Thread] = None
         self._hotkey_listener: Optional[keyboard.Listener] = None
         self._preview_photo: Optional[ImageTk.PhotoImage] = None
+        self._weapon_reading: WeaponReading | None = None
+        self._weapon_previews: set[tk.Toplevel] = set()
+        self._hidden_weapon_previews: dict[tk.Toplevel, str] = {}
+        self._weapon_root_state: str | None = None
+        self._weapon_testing = False
+        self._weapon_test_stop = threading.Event()
         self._click_count = 0
         self._target_hwnd: Optional[int] = None
         self._window_map: dict[str, int] = {}
@@ -177,8 +218,8 @@ class AutoTayLuyenApp:
         notebook.add(main, text="  Tẩy Luyện Vũ Khí  ")
         notebook.select(0)
 
-        main.columnconfigure(0, weight=5)
-        main.columnconfigure(1, weight=4)
+        main.columnconfigure(0, weight=5, uniform="weapon")
+        main.columnconfigure(1, weight=4, uniform="weapon")
         main.rowconfigure(0, weight=1)
 
         left = ttk.Frame(main)
@@ -214,30 +255,40 @@ class AutoTayLuyenApp:
         self.lbl_scan_reg.grid(row=2, column=1, sticky="w", padx=6)
         ttk.Button(pos_frame, text="Chọn vùng", command=self._pick_scan_region).grid(row=2, column=2, padx=3)
         ttk.Button(pos_frame, text="Test OCR", command=self._test_ocr).grid(row=2, column=3, padx=3)
+        ttk.Label(pos_frame, text="Biểu tượng vũ khí:").grid(row=3, column=0, sticky="w", pady=3)
+        self.lbl_hover_pt = ttk.Label(pos_frame, text="Chưa chọn")
+        self.lbl_hover_pt.grid(row=3, column=1, sticky="w", padx=6)
+        ttk.Button(pos_frame, text="Chọn điểm rê", command=self._pick_weapon_hover).grid(row=3, column=2, columnspan=2)
+        self.btn_test_foreground_ocr = ttk.Button(pos_frame, text="Test OCR rê ngầm (tiền cảnh)",
+                                                  command=lambda: self._test_ocr(foreground_hover=True))
+        self.btn_test_foreground_ocr.grid(row=4, column=0, columnspan=4, sticky="e", padx=3, pady=(3, 0))
 
         # === LEFT 2: Điều kiện dừng ===
-        rules_frame = ttk.LabelFrame(left, text="2. Điều kiện dừng (Các dòng thuộc tính mong muốn)", style="Section.TLabelframe", padding=8)
+        rules_frame = ttk.LabelFrame(left, text="2. Điều kiện dừng", style="Section.TLabelframe", padding=8)
         rules_frame.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
         rules_frame.columnconfigure(0, weight=1)
-        rules_frame.rowconfigure(2, weight=1)
+        rules_frame.rowconfigure(3, weight=1)
+        self._build_weapon_skill_filter(rules_frame)
 
         cond_row = ttk.Frame(rules_frame)
-        cond_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ttk.Label(cond_row, text="Số dòng tối thiểu cần đạt:").pack(side=tk.LEFT)
+        cond_row.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        ttk.Checkbutton(cond_row, text="Lọc OPT (tối thiểu)", variable=self.var_weapon_use_opts).pack(side=tk.LEFT)
         self.var_min_matched = tk.IntVar(value=2)
         ttk.Spinbox(cond_row, from_=1, to=10, width=5, textvariable=self.var_min_matched).pack(side=tk.LEFT, padx=(6, 16))
         self.var_ignore_diacritics = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             cond_row,
-            text="Bỏ qua dấu tiếng Việt (chống lỗi OCR, khuyên dùng)",
+            text="Bỏ qua dấu tiếng Việt",
             variable=self.var_ignore_diacritics,
         ).pack(side=tk.LEFT)
 
         add_row = ttk.Frame(rules_frame)
-        add_row.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        add_row.grid(row=2, column=0, sticky="ew", pady=(0, 6))
         ttk.Label(add_row, text="Tên dòng:").pack(side=tk.LEFT)
         self.var_new_name = tk.StringVar()
-        self.combo_name = ttk.Combobox(add_row, textvariable=self.var_new_name, values=TNGH_STAT_PRESETS, width=18)
+        opt_presets = [name for name in TNGH_STAT_PRESETS
+                       if name not in {"Hữu Phong", "Cuồng Phong", "Hữu Phong | Cuồng Phong", "Hữu Phượng Lai Nghi"}]
+        self.combo_name = ttk.Combobox(add_row, textvariable=self.var_new_name, values=opt_presets, width=18)
         self.combo_name.pack(side=tk.LEFT, padx=(4, 8))
 
         ttk.Label(add_row, text="Giá trị >=:").pack(side=tk.LEFT)
@@ -250,12 +301,12 @@ class AutoTayLuyenApp:
 
         # Treeview of rules
         tree_wrap = ttk.Frame(rules_frame)
-        tree_wrap.grid(row=2, column=0, sticky="nsew")
+        tree_wrap.grid(row=3, column=0, sticky="nsew")
         tree_wrap.columnconfigure(0, weight=1)
         tree_wrap.rowconfigure(0, weight=1)
 
         cols = ("enabled", "name", "min_val", "required")
-        self.tree_rules = ttk.Treeview(tree_wrap, columns=cols, show="headings", height=7, selectmode="browse")
+        self.tree_rules = ttk.Treeview(tree_wrap, columns=cols, show="headings", height=4, selectmode="browse")
         self.tree_rules.heading("enabled", text="Bật")
         self.tree_rules.heading("name", text="Tên dòng thuộc tính")
         self.tree_rules.heading("min_val", text="Giá trị >=")
@@ -272,19 +323,12 @@ class AutoTayLuyenApp:
         self.tree_rules.configure(yscrollcommand=sb_rules.set)
 
         btn_rules = ttk.Frame(rules_frame)
-        btn_rules.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        btn_rules.grid(row=4, column=0, sticky="ew", pady=(6, 0))
         ttk.Button(btn_rules, text="Bật / Tắt dòng", command=self._toggle_rule_enabled).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(btn_rules, text="Đổi Bắt buộc", command=self._toggle_rule_required).pack(side=tk.LEFT, padx=4)
         ttk.Button(btn_rules, text="Xóa dòng chọn", command=self._delete_selected_rule).pack(side=tk.LEFT, padx=4)
         ttk.Button(btn_rules, text="Xóa tất cả", command=self._clear_rules).pack(side=tk.LEFT, padx=4)
-        ttk.Button(btn_rules, text="Nạp bộ Hoa Sơn", command=self._load_hoa_son_preset).pack(side=tk.RIGHT)
-
-        ttk.Label(
-            rules_frame,
-            text="Mẹo: Để trống 'Giá trị >=' nếu chỉ cần có tên dòng. Muốn 2 dòng trùng tên (VD: 2 dòng Ngoại Công) thì thêm 2 lần.",
-            foreground="#475569",
-            font=("Segoe UI", 8),
-        ).grid(row=4, column=0, sticky="w", pady=(4, 0))
+        ttk.Button(btn_rules, text="Nạp OPT Hoa Sơn", command=self._load_hoa_son_preset).pack(side=tk.RIGHT)
 
         # === LEFT 3: Cài đặt tốc độ & OCR ===
         cfg_frame = ttk.LabelFrame(left, text="3. Tốc độ & Cài đặt OCR", style="Section.TLabelframe", padding=8)
@@ -304,6 +348,17 @@ class AutoTayLuyenApp:
         self.var_max_clicks = tk.IntVar(value=0)
         ttk.Spinbox(row_a, from_=0, to=99999, increment=10, width=7, textvariable=self.var_max_clicks).pack(side=tk.LEFT, padx=4)
 
+        row_change = ttk.Frame(cfg_frame)
+        row_change.pack(fill=tk.X, pady=2)
+        ttk.Label(row_change, text="Chờ thuộc tính đổi (s):").pack(side=tk.LEFT)
+        self.var_weapon_change_timeout = tk.StringVar(value=str(DEFAULT_WEAPON_CHANGE_TIMEOUT))
+        ttk.Spinbox(row_change, from_=WEAPON_CHANGE_POLL_INTERVAL, to=60.0, increment=0.1, width=6,
+                    textvariable=self.var_weapon_change_timeout).pack(side=tk.LEFT, padx=(4, 12))
+        ttk.Label(row_change, text="Số lần bấm lại (0=tắt):").pack(side=tk.LEFT)
+        self.var_weapon_change_retries = tk.StringVar(value=str(DEFAULT_WEAPON_CHANGE_RETRIES))
+        ttk.Spinbox(row_change, from_=0, to=99, width=5,
+                    textvariable=self.var_weapon_change_retries).pack(side=tk.LEFT, padx=4)
+
         row_b = ttk.Frame(cfg_frame)
         row_b.pack(fill=tk.X, pady=4)
         ttk.Label(row_b, text="Phóng to OCR:").pack(side=tk.LEFT)
@@ -313,24 +368,32 @@ class AutoTayLuyenApp:
         self.var_invert = tk.BooleanVar(value=False)
         ttk.Checkbutton(row_b, text="Đảo màu ảnh", variable=self.var_invert).pack(side=tk.LEFT, padx=(0, 10))
 
-        ttk.Label(row_b, text="Kiểu click:").pack(side=tk.LEFT)
+        row_modes = ttk.Frame(cfg_frame)
+        row_modes.pack(fill=tk.X, pady=2)
+        ttk.Label(row_modes, text="Kiểu click:").pack(side=tk.LEFT)
         self.var_click_mode = tk.StringVar(value=CLICK_MODE_TO_LABEL["background"])
         ttk.Combobox(
-            row_b,
+            row_modes,
             textvariable=self.var_click_mode,
             values=[lbl for _, lbl in CLICK_MODE_LABELS],
             state="readonly",
             width=26,
         ).pack(side=tk.LEFT, padx=4)
+        ttk.Label(row_modes, text="Kiểu rê:").pack(side=tk.LEFT, padx=(5, 0))
+        self.var_weapon_hover_mode = tk.StringVar(value=WEAPON_HOVER_LABELS["background"])
+        hover_mode = ttk.Combobox(row_modes, textvariable=self.var_weapon_hover_mode,
+                                  values=tuple(WEAPON_HOVER_LABELS.values()), state="readonly", width=21)
+        hover_mode.pack(side=tk.LEFT, padx=4)
+        hover_mode.bind("<<ComboboxSelected>>", self._save_weapon_hover_mode)
 
         row_c = ttk.Frame(cfg_frame)
         row_c.pack(fill=tk.X, pady=2)
-        self.var_bg_capture = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            row_c,
-            text="Chụp ngầm cửa sổ game (không cần để game trên cùng, đừng thu nhỏ)",
-            variable=self.var_bg_capture,
-        ).pack(side=tk.LEFT)
+        ttk.Label(row_c, text="Kiểu chụp OCR:").pack(side=tk.LEFT)
+        self.var_weapon_capture_mode = tk.StringVar(value=WEAPON_CAPTURE_LABELS["screen"])
+        capture_mode = ttk.Combobox(row_c, textvariable=self.var_weapon_capture_mode,
+                                    values=tuple(WEAPON_CAPTURE_LABELS.values()), state="readonly", width=31)
+        capture_mode.pack(side=tk.LEFT, padx=4)
+        capture_mode.bind("<<ComboboxSelected>>", self._save_weapon_capture_mode)
 
         row_d = ttk.Frame(cfg_frame)
         row_d.pack(fill=tk.X, pady=2)
@@ -340,7 +403,7 @@ class AutoTayLuyenApp:
         ttk.Checkbutton(row_d, text="Lưu ảnh vào thư mục matches/ khi trúng", variable=self.var_save_ss).pack(side=tk.LEFT)
 
         # === RIGHT 1: Điều khiển ===
-        ctrl_frame = ttk.LabelFrame(right, text="Điều khiển (Phím tắt toàn cục: F9 Bắt đầu / F10 hoặc ESC Dừng)", style="Section.TLabelframe", padding=8)
+        ctrl_frame = ttk.LabelFrame(right, text="Điều khiển", style="Section.TLabelframe", padding=8)
         ctrl_frame.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         ctrl_frame.columnconfigure(0, weight=1)
         ctrl_frame.columnconfigure(1, weight=1)
@@ -374,14 +437,16 @@ class AutoTayLuyenApp:
         )
         self.btn_stop.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        self.lbl_status = ttk.Label(ctrl_frame, text="Trạng thái: Sẵn sàng (Đang tải mô hình OCR...)", font=("Segoe UI", 10, "bold"), foreground="#0f172a")
-        self.lbl_status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        self.lbl_status = ttk.Label(ctrl_frame, text="Đang tải mô hình OCR...", font=("Segoe UI", 10, "bold"),
+                                    foreground="#0f172a", wraplength=300)
+        self.lbl_status.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        ctrl_frame.bind("<Configure>", lambda event: self.lbl_status.configure(wraplength=max(1, event.width - 24)))
 
         self.lbl_stats = ttk.Label(ctrl_frame, text="Số lần tẩy luyện: 0  |  Tốc độ OCR: --", font=("Consolas", 9), foreground="#334155")
         self.lbl_stats.grid(row=2, column=0, columnspan=2, sticky="w")
 
         # === RIGHT 2: Ảnh xem trước ===
-        prev_frame = ttk.LabelFrame(right, text="Ảnh vùng quét gần nhất", style="Section.TLabelframe", padding=6)
+        prev_frame = ttk.LabelFrame(right, text="Ảnh đưa vào OCR gần nhất", style="Section.TLabelframe", padding=6)
         prev_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         self.lbl_preview = tk.Label(
             prev_frame,
@@ -392,6 +457,17 @@ class AutoTayLuyenApp:
             font=("Segoe UI", 9),
         )
         self.lbl_preview.pack(fill=tk.X)
+        ttk.Button(prev_frame, text="Xem ảnh OCR 100%", command=self._show_weapon_preview).pack(anchor="w")
+        ttk.Button(prev_frame, text="Xem ảnh gốc và khung quét",
+                   command=lambda: self._show_weapon_preview(original=True)).pack(anchor="w")
+        self.lbl_weapon_skill = ttk.Label(prev_frame, text="Kỹ năng: chưa đọc")
+        self.lbl_weapon_skill.pack(fill=tk.X)
+        self.lbl_weapon_skill_filter = ttk.Label(prev_frame, text="Lọc kỹ năng: chưa kiểm tra", wraplength=300)
+        self.lbl_weapon_skill_filter.pack(fill=tk.X)
+        prev_frame.bind("<Configure>", lambda event: (
+            self.lbl_weapon_skill.configure(wraplength=max(1, event.width - 20)),
+            self.lbl_weapon_skill_filter.configure(wraplength=max(1, event.width - 20)),
+        ))
 
         # === RIGHT 3: Kết quả OCR ===
         ocr_frame = ttk.LabelFrame(right, text="Các dòng OCR đọc được gần nhất", style="Section.TLabelframe", padding=6)
@@ -409,6 +485,44 @@ class AutoTayLuyenApp:
         self.txt_log = scrolledtext.ScrolledText(log_frame, height=8, font=("Consolas", 9), state=tk.DISABLED)
         self.txt_log.grid(row=0, column=0, sticky="nsew")
 
+    def _build_weapon_skill_filter(self, parent: ttk.LabelFrame) -> None:
+        frame = ttk.LabelFrame(parent, text="Lọc kỹ năng môn phái", padding=5)
+        frame.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        frame.columnconfigure(1, weight=1)
+        self.var_weapon_use_opts = tk.BooleanVar(value=True)
+        self.var_skill_enabled = tk.BooleanVar(value=False)
+        self.var_skill_sect = tk.StringVar()
+        self.var_skill_name = tk.StringVar()
+        self.var_skill_level = tk.StringVar(value="1")
+        ttk.Checkbutton(frame, text="Bật lọc kỹ năng", variable=self.var_skill_enabled).grid(row=0, column=0, sticky="w")
+        schools = dict.fromkeys((*ALL_12_SECTS, *weapon_skill_catalog()))
+        sect = ttk.Combobox(frame, textvariable=self.var_skill_sect, values=("", *schools), width=13)
+        sect.grid(row=0, column=1, sticky="ew", padx=4)
+        sect.bind("<<ComboboxSelected>>", lambda _event: self._refresh_skill_choices())
+        ttk.Label(frame, text="Phái (trống = bất kỳ)").grid(row=0, column=2, sticky="w")
+        ttk.Label(frame, text="Tên kỹ năng").grid(row=1, column=0, sticky="w", pady=3)
+        self.combo_skill = ttk.Combobox(frame, textvariable=self.var_skill_name, width=17,
+                                        postcommand=self._refresh_skill_choices)
+        self.combo_skill.grid(row=1, column=1, sticky="ew", padx=4)
+        level = ttk.Frame(frame)
+        level.grid(row=1, column=2, sticky="w")
+        ttk.Label(level, text="Cấp ≥").pack(side=tk.LEFT)
+        ttk.Spinbox(level, from_=1, to=99, width=4, textvariable=self.var_skill_level).pack(side=tk.LEFT, padx=3)
+        ttk.Button(frame, text="Chuyển OPT đã chọn…", command=self._move_rule_to_weapon_skill).grid(row=2, column=0, sticky="w")
+        ttk.Button(frame, text="Lưu bộ lọc", command=self._save_weapon_skill_filter).grid(row=2, column=2, sticky="e")
+
+    def _refresh_skill_choices(self) -> None:
+        sect = self.var_skill_sect.get().strip()
+        catalog = weapon_skill_catalog()
+        if catalog:
+            school = recognize_weapon_sect(sect) or sect
+            choices = catalog.get(school, ()) if school else dict.fromkeys(name for names in catalog.values() for name in names)
+        else:
+            configured = self.bag_tab.config.sect_skills
+            sources = [configured.get(sect, "")] if sect else configured.values()
+            choices = dict.fromkeys(name.strip() for entry in sources for name in entry.split("|") if name.strip())
+        self.combo_skill.configure(values=tuple(choices))
+
     # ---------------- Config & Rules ----------------
 
     def _load_config_to_ui(self) -> None:
@@ -423,18 +537,26 @@ class AutoTayLuyenApp:
         self.var_delay_click.set(c.delay_after_click)
         self.var_delay_loop.set(c.delay_between_loops)
         self.var_max_clicks.set(c.max_clicks)
+        self.var_weapon_change_timeout.set(c.weapon_change_timeout)
+        self.var_weapon_change_retries.set(c.weapon_change_retries)
         self.var_upscale.set(c.upscale_factor)
         self.var_invert.set(c.invert_image)
         self.var_click_mode.set(CLICK_MODE_TO_LABEL.get(c.click_mode, CLICK_MODE_TO_LABEL["background"]))
-        self.var_bg_capture.set(c.use_background_capture)
+        self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[c.effective_weapon_hover_mode])
+        self.var_weapon_capture_mode.set(WEAPON_CAPTURE_LABELS[c.weapon_capture_mode])
         self.var_beep.set(c.beep_on_match)
         self.var_save_ss.set(c.save_match_screenshot)
+        self.var_weapon_use_opts.set(c.weapon_use_opts)
+        self.var_skill_enabled.set(c.weapon_skill_filter.enabled)
+        self.var_skill_sect.set(c.weapon_skill_filter.sect)
+        self.var_skill_name.set(c.weapon_skill_filter.name)
+        self.var_skill_level.set(str(c.weapon_skill_filter.min_level))
+        self._refresh_skill_choices()
         self._refresh_rules_tree()
 
-    def _sync_ui_to_config(self) -> None:
+    def _sync_ui_to_config(self, *, save: bool = True, update_scan_region: bool = False) -> None:
         c = self.config
         c.target_window_title = self.var_window_title.get().strip()
-        c.use_background_capture = bool(self.var_bg_capture.get())
         try:
             c.min_matched_rules = max(1, int(self.var_min_matched.get()))
         except Exception:
@@ -452,6 +574,8 @@ class AutoTayLuyenApp:
             c.max_clicks = max(0, int(self.var_max_clicks.get()))
         except Exception:
             c.max_clicks = 0
+        c.weapon_change_timeout = weapon_change_timeout(self.var_weapon_change_timeout.get())
+        c.weapon_change_retries = weapon_change_retries(self.var_weapon_change_retries.get())
         try:
             c.upscale_factor = min(5.0, max(1.0, float(self.var_upscale.get())))
         except Exception:
@@ -460,7 +584,83 @@ class AutoTayLuyenApp:
         c.click_mode = LABEL_TO_CLICK_MODE.get(self.var_click_mode.get(), "background")
         c.beep_on_match = bool(self.var_beep.get())
         c.save_match_screenshot = bool(self.var_save_ss.get())
-        c.save()
+        try:
+            level = int(self.var_skill_level.get())
+        except ValueError:
+            level = 0
+        c.weapon_skill_filter = WeaponSkillFilter(
+            self.var_skill_enabled.get(), self.var_skill_sect.get().strip(), self.var_skill_name.get().strip(), level,
+        )
+        c.weapon_use_opts = self.var_weapon_use_opts.get()
+        if save:
+            self._save_weapon_config(update_scan_region=update_scan_region)
+
+    def _save_weapon_config(self, *, update_scan_region: bool = False) -> None:
+        self.config.save(update_scan_region=update_scan_region)
+        self._refresh_pos_labels()
+
+    def _save_weapon_hover_mode(self, _event=None) -> None:
+        label = self.var_weapon_hover_mode.get()
+        try:
+            backup = self.config.save_weapon_hover_mode(LABEL_TO_WEAPON_HOVER[label])
+        except (OSError, ValueError, KeyError) as exc:
+            self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[self.config.effective_weapon_hover_mode])
+            messagebox.showerror("Không lưu được kiểu rê", str(exc))
+            return
+        suffix = f" Bản sao cấu hình: {backup}" if backup else ""
+        self._log(f"Đã lưu kiểu rê Vũ Khí: {label}.{suffix}")
+
+    def _weapon_config_snapshot(self) -> AppConfig:
+        self._sync_ui_to_config(save=False)
+        self.config.refresh_scan_region()
+        self._refresh_pos_labels()
+        return deepcopy(self.config)
+
+    def _save_weapon_capture_mode(self, _event=None) -> None:
+        label = self.var_weapon_capture_mode.get()
+        try:
+            self.config.save_weapon_capture_mode(LABEL_TO_WEAPON_CAPTURE[label])
+        except (OSError, ValueError, KeyError) as exc:
+            self.var_weapon_capture_mode.set(WEAPON_CAPTURE_LABELS[self.config.weapon_capture_mode])
+            messagebox.showerror("Không lưu được kiểu chụp OCR", str(exc))
+            return
+        self._log(f"Đã lưu kiểu chụp OCR Vũ Khí: {label}.")
+
+    def _save_weapon_skill_filter(self) -> None:
+        self._sync_ui_to_config(save=False)
+        error = skill_filter_error(self.config.weapon_skill_filter)
+        if error:
+            messagebox.showwarning("Bộ lọc kỹ năng", error)
+            return
+        self._save_weapon_config()
+        self._log("Đã lưu bộ lọc kỹ năng và chế độ lọc OPT.")
+
+    def _move_rule_to_weapon_skill(self) -> None:
+        idx = self._get_selected_rule_idx()
+        if idx is None:
+            messagebox.showwarning("Chưa chọn OPT", "Chọn dòng kỹ năng trong bảng OPT trước.")
+            return
+        rule = self.config.rules[idx]
+        caption = (f"Dùng «{rule.name}» làm tên lọc kỹ năng và tắt dòng OPT đã chọn? "
+                   "Dòng OPT được giữ trong bảng để bật lại.")
+        if self.var_skill_name.get().strip() and self.var_skill_name.get().strip() != rule.name:
+            caption += " Thao tác sẽ thay tên kỹ năng đã nhập."
+        if not messagebox.askyesno("Chuyển OPT sang lọc kỹ năng", caption):
+            return
+        self.var_skill_name.set(rule.name)
+        threshold = rule.min_value
+        level = max(1, math.ceil(threshold)) if threshold is not None and math.isfinite(threshold) else 1
+        self.var_skill_level.set(str(level))
+        self.var_skill_enabled.set(True)
+        rule.enabled = False
+        duplicates = [other for other in self.config.rules
+                      if other.enabled and other.name.casefold() == rule.name.casefold()]
+        if duplicates and messagebox.askyesno("OPT trùng tên", f"Tắt thêm {len(duplicates)} dòng OPT trùng tên?"):
+            for duplicate in duplicates:
+                duplicate.enabled = False
+        self._refresh_rules_tree()
+        self.tree_rules.selection_set(str(idx))
+        self._save_weapon_skill_filter()
 
     def _refresh_windows(self) -> None:
         wins = list_visible_windows()
@@ -514,6 +714,7 @@ class AutoTayLuyenApp:
             self.lbl_scan_reg.configure(text=f"X={x}, Y={y}, W={w}, H={h}", foreground="#15803d")
         else:
             self.lbl_scan_reg.configure(text="Chưa chọn", foreground="#b91c1c")
+        self.lbl_hover_pt.configure(text="Đã chọn" if self.config.weapon_hover_point else "Chưa chọn")
 
     def _refresh_rules_tree(self) -> None:
         for item in self.tree_rules.get_children():
@@ -602,26 +803,35 @@ class AutoTayLuyenApp:
             self._sync_ui_to_config()
 
     def _load_hoa_son_preset(self) -> None:
+        if self.config.rules and not messagebox.askyesno("Nạp OPT Hoa Sơn", "Thay danh sách OPT hiện tại bằng preset Hoa Sơn?"):
+            return
         self.config.rules = default_hoa_son_rules()
         self._refresh_rules_tree()
         self._sync_ui_to_config()
-        self._log("Đã nạp bộ thuộc tính mặc định phái Hoa Sơn (7 dòng).")
+        self._log(f"Đã nạp preset Hoa Sơn ({len(self.config.rules)} OPT).")
 
     # ---------------- Screen Selection & Testing ----------------
 
     def _pick_click_point(self) -> None:
+        if self._running or self._weapon_testing:
+            return
         self.root.iconify()
         self.root.after(200, self._do_pick_click_point)
 
     def _do_pick_click_point(self) -> None:
-        pt = ScreenOverlaySelector(self.root, mode="point").run()
+        pt = ScreenOverlaySelector(self.root, mode="point", use_root_coordinates=True).run()
         # Lấy cửa sổ game ngay dưới điểm vừa chọn trước khi hiện lại tool
         detected_hwnd, detected_title = (None, "")
         if pt is not None:
             detected_hwnd, detected_title = get_window_at_point(pt[0], pt[1])
         self.root.deiconify()
         if pt is not None:
+            client = get_client_screen_rect(detected_hwnd) if detected_hwnd else None
+            if client is None or not contains_region(client, (*pt, 1, 1)):
+                messagebox.showwarning("Điểm bấm không hợp lệ", "Hãy chọn nút Tẩy Luyện trong cửa sổ game.")
+                return
             self.config.click_point = pt
+            self.config.click_reference_client = client
             if detected_hwnd and detected_title:
                 self._target_hwnd = detected_hwnd
                 self._refresh_windows()
@@ -631,71 +841,578 @@ class AutoTayLuyenApp:
             self._log(f"Đã chọn nút Tẩy Luyện tại: X={pt[0]}, Y={pt[1]} (Cửa sổ: '{detected_title}' [ID:{detected_hwnd}])")
 
     def _pick_scan_region(self) -> None:
+        if self._running or self._weapon_testing:
+            return
         self.root.iconify()
         self.root.after(200, self._do_pick_scan_region)
 
     def _do_pick_scan_region(self) -> None:
-        reg = ScreenOverlaySelector(self.root, mode="region").run()
-        detected_hwnd, detected_title = (None, "")
-        if reg is not None and not self._target_hwnd:
-            detected_hwnd, detected_title = get_window_at_point(reg[0] + reg[2] // 2, reg[1] + reg[3] // 2)
+        reg = ScreenOverlaySelector(
+            self.root, mode="region", use_root_coordinates=True,
+            prompt="Khoanh trọn 5 OPT xanh và kỹ năng xanh cuối cùng. Esc để hủy.",
+        ).run()
         self.root.deiconify()
-        if reg is not None:
-            self.config.scan_region = reg
-            if detected_hwnd and detected_title and not self.var_window_title.get().strip():
-                self._target_hwnd = detected_hwnd
-                self._refresh_windows()
-                self.var_window_title.set(f"{detected_title}  [ID:{detected_hwnd}]")
+        if reg is None:
+            return
+        try:
+            _hwnd, client = self._weapon_client(self.var_window_title.get().strip())
+            resolve_weapon_region(reg, None, client)
+        except ValueError as exc:
+            messagebox.showwarning("Vùng OCR không hợp lệ", str(exc))
+            return
+        old_region = self.config.scan_region, self.config.scan_reference_client
+        self.config.scan_region, self.config.scan_reference_client = reg, client
+        try:
+            self._sync_ui_to_config(update_scan_region=True)
+        except (OSError, ValueError) as exc:
+            self.config.scan_region, self.config.scan_reference_client = old_region
             self._refresh_pos_labels()
-            self._sync_ui_to_config()
-            self._log(f"Đã chọn vùng quét: X={reg[0]}, Y={reg[1]}, W={reg[2]}, H={reg[3]}")
+            messagebox.showerror("Không lưu được vùng OCR", str(exc))
+            return
+        self._log(f"Đã chọn vùng quét: X={reg[0]}, Y={reg[1]}, W={reg[2]}, H={reg[3]}")
+        if self.config.weapon_hover_point is not None:
             self._test_ocr()
 
+    def _pick_weapon_hover(self) -> None:
+        if self._running or self._weapon_testing:
+            return
+        self.root.iconify()
+        self.root.after(200, self._do_pick_weapon_hover)
+
+    def _do_pick_weapon_hover(self) -> None:
+        point = ScreenOverlaySelector(
+            self.root, mode="point", use_root_coordinates=True,
+            prompt="Chọn biểu tượng vũ khí để tự rê chuột hiện tooltip. Esc để hủy.",
+        ).run()
+        self.root.deiconify()
+        if point is None:
+            return
+        try:
+            _hwnd, client = self._weapon_client(self.var_window_title.get().strip())
+            if not contains_region(client, (*point, 1, 1)):
+                raise ValueError("Điểm rê phải nằm trong cửa sổ game đã chọn.")
+        except ValueError as exc:
+            messagebox.showwarning("Điểm rê không hợp lệ", str(exc))
+            return
+        self.config.weapon_hover_point = (point[0] - client[0], point[1] - client[1])
+        self.config.weapon_hover_client_size = client[2:]
+        self._refresh_pos_labels()
+        self._sync_ui_to_config()
+        if self.config.scan_region is not None:
+            self._test_ocr()
+
+    def _weapon_hwnd(self, label: str) -> int:
+        hwnd = self._window_map.get(label)
+        if not is_valid_window(hwnd):
+            if label:
+                title = label.split("  [ID:")[0].strip().casefold()
+                candidates = [h for h, name in list_visible_windows()
+                              if name.casefold().startswith(title) and is_tngh_game_window(h)]
+                hwnd = candidates[0] if len(candidates) == 1 else None
+            else:
+                hwnd = find_tngh_game_hwnd()
+        if not is_tngh_game_window(hwnd):
+            raise ValueError("Không xác minh được cửa sổ game. Hãy làm mới và chọn đúng cửa sổ.")
+        return hwnd
+
+    def _weapon_client(self, label: str) -> tuple[int, tuple[int, int, int, int]]:
+        hwnd = self._weapon_hwnd(label)
+        client = get_client_screen_rect(hwnd)
+        if client is None:
+            raise ValueError("Không đo được vùng hiển thị game. Hãy mở lại cửa sổ game.")
+        return hwnd, client
+
+    def _weapon_configured_hwnd(self, cfg: AppConfig) -> int:
+        if cfg.scan_region is None or min(cfg.scan_region[2:]) < 10:
+            raise ValueError("Hãy chọn vùng chứa 5 OPT xanh và kỹ năng cuối.")
+        if cfg.weapon_hover_point is None or cfg.weapon_hover_client_size is None:
+            raise ValueError("Hãy chọn điểm rê trên biểu tượng vũ khí.")
+        if cfg.scan_reference_client is not None and not contains_region(cfg.scan_reference_client, cfg.scan_region):
+            raise ValueError("Vùng OCR nằm ngoài khung game đã lưu. Hãy chọn lại vùng.")
+        if not contains_region((0, 0, *cfg.weapon_hover_client_size), (*cfg.weapon_hover_point, 1, 1)):
+            raise ValueError("Điểm rê nằm ngoài khung game đã lưu. Hãy chọn lại điểm rê.")
+        if cfg.weapon_capture_mode == "wgc":
+            hwnd = self._window_map.get(cfg.target_window_title)
+            if is_tngh_game_window(hwnd):
+                return hwnd
+            raise ValueError("WGC: hãy làm mới danh sách và chọn đúng cửa sổ game đang mở.")
+        return self._weapon_hwnd(cfg.target_window_title)
+
+    def _weapon_scan_target(self, cfg: AppConfig, hwnd: int):
+        if not is_tngh_game_window(hwnd):
+            raise ValueError(f"Mất cửa sổ game HWND={hwnd}.")
+        client = get_client_screen_rect(hwnd)
+        if client is None:
+            raise ValueError("Game đang thu nhỏ hoặc chưa có khung client hợp lệ.")
+        region = resolve_weapon_region(cfg.scan_region, cfg.scan_reference_client, client)
+        x, y, w, h = client
+        hx, hy = cfg.weapon_hover_point
+        rw, rh = cfg.weapon_hover_client_size
+        hover = (x + round(hx * w / rw), y + round(hy * h / rh))
+        if not contains_region(client, (*hover, 1, 1)):
+            raise ValueError("Điểm rê nằm ngoài cửa sổ game. Hãy chọn lại.")
+        return hwnd, client, region, hover
+
+    def _hide_weapon_ui(self) -> None:
+        self._weapon_root_state = self.root.state()
+        self._hidden_weapon_previews = {top: top.state() for top in self._weapon_previews
+                                        if top.state() in ("normal", "zoomed")}
+        for top in self._hidden_weapon_previews:
+            top.withdraw()
+        self.root.withdraw()
+
+    def _restore_weapon_ui(self) -> None:
+        if self._weapon_root_state is None:
+            return
+        state, previews = self._weapon_root_state, self._hidden_weapon_previews
+        self._weapon_root_state, self._hidden_weapon_previews = None, {}
+        self.root.deiconify()
+        if state == "zoomed":
+            self.root.state("zoomed")
+        for top, preview_state in previews.items():
+            if top.winfo_exists():
+                top.state(preview_state)
+
+    def _wait_for_weapon_game(self, cfg: AppConfig, hwnd: int, stop: threading.Event):
+        wgc = cfg.weapon_capture_mode == "wgc"
+        deadline = time.monotonic() + 2.5
+        while not stop.is_set():
+            if not is_tngh_game_window(hwnd):
+                raise ValueError(f"Mất cửa sổ game HWND={hwnd} trước khi quét.")
+            try:
+                target = self._weapon_scan_target(cfg, hwnd)
+            except ValueError as exc:
+                problem = str(exc)
+            else:
+                _hwnd, _client, region, hover = target
+                if wgc:
+                    problem = ("" if cfg.effective_weapon_hover_mode == "background"
+                               else foreground_region_problem(hwnd, (*hover, 1, 1)))
+                else:
+                    problem = foreground_region_problem(hwnd, region) or foreground_region_problem(hwnd, (*hover, 1, 1))
+                if not problem:
+                    source = "WGC" if wgc else "màn hình"
+                    self.root.after(0, self._log, f"Đã xác minh game HWND={hwnd}, quét {source} vùng {region}, điểm rê {hover}.")
+                    return target
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                expectation = "cửa sổ game" if wgc and cfg.effective_weapon_hover_mode == "background" else "game ở tiền cảnh"
+                raise ValueError(f"Quá thời gian chờ {expectation}: {problem}.")
+            stop.wait(min(0.08, remaining))
+        return None
+
+    def _start_weapon_worker(self, cfg: AppConfig, hwnd: int, stop: threading.Event, worker) -> threading.Thread:
+        thread = threading.Thread(target=worker, daemon=True)
+        screen_capture = cfg.weapon_capture_mode == "screen"
+        if screen_capture:
+            self._hide_weapon_ui()
+
+        def launch() -> None:
+            if screen_capture and not stop.is_set():
+                # Yêu cầu tiền cảnh một lần. Worker tự kiểm tra kết quả Windows.
+                bring_window_to_front(hwnd)
+            thread.start()
+
+        self.root.after_idle(launch)
+        return thread
+
+    @staticmethod
+    def _check_weapon_view(hwnd, client, bounds, *, require_foreground=True) -> None:
+        live = get_client_screen_rect(hwnd) if is_tngh_game_window(hwnd) else None
+        if live != client:
+            raise ValueError(f"Cửa sổ game đã thay đổi (client {client} → {live}). Hãy chạy lại Test OCR.")
+        if require_foreground:
+            problem = foreground_region_problem(hwnd, bounds)
+            if problem:
+                raise ValueError(f"Đã mất vùng game xác minh: {problem}.")
+
+    @staticmethod
+    def _weapon_capture_session(cfg, target):
+        return open_wgc_window(target[0], target[1]) if cfg.weapon_capture_mode == "wgc" else nullcontext()
+
+    @staticmethod
+    def _weapon_click_point(cfg: AppConfig, client, hover):
+        x, y = cfg.click_point
+        reference = cfg.click_reference_client
+        if reference is not None:
+            if not contains_region(reference, (x, y, 1, 1)):
+                raise ValueError("Điểm bấm nằm ngoài khung game đã lưu. Hãy chọn lại điểm bấm.")
+            rx, ry, rw, rh = reference
+            cx, cy, cw, ch = client
+            x, y = cx + round((x - rx) * cw / rw), cy + round((y - ry) * ch / rh)
+        elif cfg.scan_reference_client is not None and client != cfg.scan_reference_client:
+            raise ValueError("Điểm bấm cũ chưa có khung tham chiếu. Hãy chọn lại điểm bấm Tẩy Luyện.")
+        point = (x, y)
+        if not contains_region(client, (*point, 1, 1)) or point == hover:
+            raise ValueError("Điểm bấm ngoài vùng game hoặc trùng điểm rê. Hãy chọn lại điểm bấm.")
+        return point
+
+    def _scan_weapon(self, cfg: AppConfig, target, stop: threading.Event, previous=None, *, wgc=None):
+        hwnd, client, region, hover = target
+        nearby = weapon_search_region(region, client)
+        mode = cfg.effective_weapon_hover_mode
+        background_hover = mode == "background"
+        quick_cursor = None
+        hover_attempt = 0
+
+        @contextmanager
+        def quick_hover_context():
+            nonlocal quick_cursor
+            with temporary_cursor_position() as cursor:
+                quick_cursor = cursor
+                try:
+                    yield
+                finally:
+                    quick_cursor = None
+
+        def move_hover(point, *, centered=False) -> None:
+            if wgc is None:
+                self._check_weapon_view(hwnd, client, region)
+                self._check_weapon_view(hwnd, client, (*point, 1, 1))
+            else:
+                wgc.verify()
+                self._check_weapon_view(hwnd, client, (*point, 1, 1), require_foreground=not background_hover)
+            if background_hover:
+                method_index = (hover_attempt - 1) % 3
+                receiver, client_point = send_weapon_hover(
+                    hwnd, *point, queued=method_index == 0, use_child=method_index == 2,
+                    notify_hover=method_index == 2 and centered,
+                )
+                if centered and wgc is not None:
+                    method = ("PostMessage WM_MOUSEMOVE", "SendMessageTimeout WM_MOUSEMOVE",
+                              "SendMessageTimeout WM_MOUSEMOVE + WM_MOUSEHOVER")[method_index]
+                    self.root.after(0, self._log, f"Rê ngầm lần {hover_attempt}: {method} thành công "
+                                    f"tới HWND={receiver}, client={client_point}. Đang kiểm tra tooltip bằng WGC.")
+            elif quick_cursor is not None:
+                quick_cursor[0](*point)
+            else:
+                move_to(*point)
+
+        def hover_weapon() -> None:
+            nonlocal hover_attempt
+            hover_attempt += 1
+            # Nhích nhẹ rồi về tâm như Tứ Linh để game nhận lại hover ở mỗi lần thử.
+            x, y = hover
+            delta = 1 if background_hover else 3
+            nudge = (x + delta, y) if contains_region(client, (x + delta, y, 1, 1)) else (x - delta, y)
+            move_hover(nudge)
+            if not stop.wait(0.04):
+                move_hover(hover, centered=True)
+
+        def capture(bounds) -> Image.Image:
+            if quick_cursor is not None:
+                quick_cursor[1]()
+            if wgc is not None:
+                raw = wgc.grab(bounds, stop)
+            else:
+                self._check_weapon_view(hwnd, client, bounds)
+                try:
+                    raw = self.ocr.capture_region(bounds)
+                except Exception as exc:
+                    raise WeaponFrameUnavailable(f"Chụp màn hình vùng {bounds} lỗi: {exc}") from exc
+                self._check_weapon_view(hwnd, client, bounds)
+            if quick_cursor is not None:
+                quick_cursor[1]()
+            if raw.size != bounds[2:]:
+                raise WeaponFrameUnavailable(f"Ảnh màn hình {raw.size} không đủ vùng yêu cầu {bounds[2:]}.")
+            return raw
+
+        def recognize(processed) -> tuple[list[str], float]:
+            lines, _proc, elapsed = self.ocr.recognize_image(processed, upscale=1, min_confidence=0.72)
+            return lines, elapsed
+
+        def report_poll(elapsed, attempt, issue):
+            status = issue or "Đã xác nhận thuộc tính đổi, không bấm lại."
+            self._post_weapon_run(stop, self._log, f"Lần #{self._click_count}: "
+                                  f"Đã chờ {elapsed:.2f}/{cfg.weapon_change_timeout:.2f}s, "
+                                  f"đọc lại {attempt} lần. {status}")
+
+        selection = region[0] - nearby[0], region[1] - nearby[1], *region[2:]
+        baseline = capture(nearby) if wgc is not None and background_hover and previous is None and not stop.is_set() else None
+        reading = read_weapon_tooltip(
+            hover_weapon, lambda: capture(region), stop.wait, recognize,
+            upscale=cfg.upscale_factor, invert=cfg.invert_image, previous=previous,
+            capture_neighbor=(lambda: capture(nearby)) if nearby != region else None, selection=selection,
+            hover_context=quick_hover_context if mode == "quick_restore" else None,
+            baseline=baseline, change_timeout=cfg.weapon_change_timeout, report_poll=report_poll,
+        )
+        if reading is not None and reading.tooltip_missing and background_hover:
+            reading = replace(
+                reading, issue=f"{reading.issue} Rê ngầm chưa làm hiện đủ tooltip. "
+                "Kiểm tra điểm rê trên biểu tượng vũ khí và vùng OCR.",
+            )
+        if reading is not None and not reading.issue and wgc is not None and background_hover:
+            self.root.after(0, self._log, f"WGC xác nhận 5 OPT và kỹ năng sau lần rê ngầm {hover_attempt}.")
+        if reading is not None and reading.detected is not None:
+            x, y, w, h = reading.detected
+            result = reading.issue or "đã xác nhận đủ 5 OPT và kỹ năng"
+            self.root.after(0, self._log, f"Dò quanh vùng {region}: {(nearby[0] + x, nearby[1] + y, w, h)} · {result}.")
+        return reading
+
     def _test_click(self) -> None:
+        if self._running or self._weapon_testing:
+            return
         if not self.config.click_point:
             messagebox.showwarning("Chưa chọn điểm", "Hãy bấm 'Chọn điểm' để chọn nút Tẩy Luyện trước.")
             return
-        self._sync_ui_to_config()
+        self._sync_ui_to_config(save=False)
         x, y = self.config.click_point
-        hwnd = self._resolve_target_hwnd()
-        if self.config.click_mode == "background":
-            self._log(f"Test click ngầm (KHÔNG di chuyển chuột) vào HWND={hwnd} tại ({x}, {y})...")
-            click_at(x, y, mode="background", hwnd=hwnd)
-        else:
-            self._log(f"Test click ({self.config.click_mode}) tại ({x}, {y}) sau 1 giây...")
-            self.root.after(1000, lambda: click_at(x, y, mode=self.config.click_mode, hwnd=hwnd))
-
-    def _test_ocr(self) -> None:
-        if not self.config.scan_region:
-            messagebox.showwarning("Chưa chọn vùng", "Hãy bấm 'Chọn vùng' để khoanh vùng thuộc tính trước.")
+        try:
+            hwnd, client = self._weapon_client(self.config.target_window_title)
+            reference = self.config.click_reference_client or self.config.scan_reference_client
+            if not contains_region(client, (x, y, 1, 1)) or (reference is not None and client != reference):
+                raise ValueError("Hãy chọn lại điểm bấm Tẩy Luyện cho khung game hiện tại.")
+        except ValueError as exc:
+            messagebox.showwarning("Điểm bấm không hợp lệ", str(exc))
             return
-        self._sync_ui_to_config()
-        hwnd = self._resolve_target_hwnd()
-        self._set_status("Đang quét thử OCR...", "#0369a1")
+        if self.config.click_mode == "background":
+            if not background_click_screen_point(hwnd, x, y):
+                self._log("Test click ngầm thất bại.")
+            else:
+                self._log(f"Đã gửi Test click ngầm vào HWND={hwnd} tại ({x}, {y}).")
+        else:
+            mode = self.config.click_mode
+
+            def test_foreground_click() -> None:
+                if (not is_tngh_game_window(hwnd) or get_client_screen_rect(hwnd) != client
+                        or not is_foreground_region_unobstructed(hwnd, (x, y, 1, 1))):
+                    self._log("Hủy Test Click: nút Tẩy Luyện không còn hiển thị trong cửa sổ game xác minh.")
+                    return
+                click_at(x, y, mode=mode, hwnd=hwnd)
+
+            self._log(f"Test click ({mode}) tại ({x}, {y}) sau 1 giây...")
+            self.root.after(1000, test_foreground_click)
+
+    def _test_background_weapon_hover(self, cfg, target, stop, wgc, *, foreground=False):
+        hwnd, client, region, hover = target
+        whole = wgc.geometry.client
+        ox, oy, _, _ = whole
+        hx, hy = hover
+        selection = region[0] - ox, region[1] - oy, *region[2:]
+        logical, pixels, mapped, dpi, child = weapon_hover_geometry(hwnd, hover)
+        log = self._log
+        label = "[Test OCR tiền cảnh]" if foreground else "[Test OCR]"
+        send_guard = {"before_send": stop.check} if foreground else {}
+        self.root.after(0, log, f"{label} WGC client={whole}, điểm màn hình={hover}, "
+                        f"client pixel={pixels}, ScreenToClient={mapped}, client theo DPI={logical}, "
+                        f"DPI HWND={dpi}, đích tại biểu tượng HWND={child}.")
+        direction = -1 if hx - client[0] >= 54 else 1
+        path = [(hx + direction * step, hy) for step in (54, 40, 28, 17, 8, 0)]
+        if not all(contains_region(client, (*point, 1, 1)) for point in path):
+            raise ValueError("Không đủ khoảng trống quanh điểm rê để chạy phép thử.")
+
+        root_path = [hwnd] * len(path)
+        attempts = [(root_path, False, True), (root_path, False, False)]
+        if pixels != logical:
+            attempts.append((root_path, True, False))
+        if child != hwnd:
+            child_logical, child_pixels, _, child_dpi, _ = weapon_hover_geometry(child, hover)
+            self.root.after(0, log, f"{label} HWND con={child}, DPI={child_dpi}, "
+                            f"client theo DPI={child_logical}, client pixel={child_pixels}.")
+            child_path = [weapon_hover_geometry(hwnd, point)[-1] for point in path]
+            if all(receiver in (hwnd, child) for receiver in child_path):
+                attempts.append((child_path, False, False))
+                if child_pixels != child_logical or pixels != logical:
+                    attempts.append((child_path, True, False))
+            else:
+                self.root.after(0, log, f"{label} Đường rê qua HWND con khác; bỏ qua phép thử cửa sổ con.")
+        else:
+            self.root.after(0, log, f"{label} Không có cửa sổ con nhận rê tại biểu tượng.")
+
+        def recognize(processed):
+            lines, _, elapsed = self.ocr.recognize_image(processed, upscale=1, min_confidence=0.72)
+            return lines, elapsed
+
+        best = None
+        for index, (receivers, physical, queued) in enumerate(attempts, 1):
+            if stop.is_set():
+                return None
+            coords = "pixel" if physical else "theo DPI"
+            method = "PostMessage WM_MOUSEMOVE" if queued else "SendMessageTimeout WM_MOUSEMOVE + WM_MOUSEHOVER"
+            self.root.after(0, log, f"{label} Rê ngầm {index}: {method}, client {coords}, "
+                            f"đích cuối HWND={receivers[-1]}, đường màn hình={path}.")
+            if foreground:
+                before = wgc.grab(whole, stop)
+                stop.check()
+                _, before_bands, _ = filter_green_text(crop_rect(before, selection))
+                before_boxes = nearby_tooltip_candidates(before)
+                self.root.after(0, log, f"{label} Rê ngầm {index}: ảnh WGC trước khi gửi có "
+                                f"{before_bands}/6 dải xanh trong vùng OCR, cụm trong client {before_boxes}.")
+            sent = []
+            for step, (point, receiver) in enumerate(zip(path, receivers)):
+                wgc.verify()
+                self._check_weapon_view(hwnd, client, (*point, 1, 1), require_foreground=False)
+                if stop.is_set():
+                    return None
+                try:
+                    sent.append(send_weapon_hover(
+                        hwnd, *point, queued=queued, use_child=receivers is not root_path,
+                        notify_hover=not queued and step == len(path) - 1,
+                        physical_pixels=physical, expected_receiver=receiver, **send_guard,
+                    ))
+                except ValueError as exc:
+                    if foreground:
+                        raise ValueError(f"Rê ngầm {index}, bước {step + 1}/{len(path)}, "
+                                         f"đã gửi trọn {len(sent)} bước: {exc}") from exc
+                    raise
+                if step == 0:
+                    if stop.wait(0.45):
+                        return None
+                    baseline = wgc.grab(whole, stop)
+                elif step < len(path) - 1 and stop.wait(0.07):
+                    return None
+            self.root.after(0, log, f"{label} Rê ngầm {index}: đã gửi (HWND, client) {sent}; giữ 1,35 giây.")
+            if stop.wait(1.35):
+                return None
+            first = wgc.grab(whole, stop)
+            if stop.wait(0.22):
+                return None
+            scene = wgc.grab(whole, stop)
+            if foreground and stop.is_set():
+                return None
+            reading, bands, boxes, new_boxes = inspect_weapon_hover_frames(
+                baseline, first, scene, selection, recognize, upscale=cfg.upscale_factor, invert=cfg.invert_image,
+            )
+            if stop.is_set():
+                return None
+            screen_boxes = [(ox + x, oy + y, w, h) for x, y, w, h in boxes]
+            fresh_boxes = [(ox + x, oy + y, w, h) for x, y, w, h in new_boxes]
+            result = reading.issue or "đọc đủ 5 OPT và kỹ năng"
+            self.root.after(0, log, f"{label} Rê ngầm {index}: {bands}/6 dải xanh trong vùng OCR, "
+                            f"cụm trên toàn client {screen_boxes}, cụm mới ổn định {fresh_boxes}. {result}")
+            if not reading.issue:
+                return reading
+            if best is None or not reading.tooltip_missing or best.tooltip_missing:
+                best = reading
+        return best
+
+    def _test_ocr(self, *, foreground_hover=False) -> None:
+        if self._running or self._weapon_testing:
+            return
+        label = "[Test OCR tiền cảnh]" if foreground_hover else "[Test OCR]"
+        watch = None
+        target = None
+        hidden_windows = []
+        try:
+            cfg = self._weapon_config_snapshot()
+            if foreground_hover:
+                if self.bag_tab.is_running or self.tulinh_tab.is_running:
+                    raise ValueError("Hãy dừng tab đang chạy trước khi thử rê ngầm ở tiền cảnh.")
+                cfg = replace(cfg, weapon_capture_mode="wgc", weapon_hover_mode="background")
+            hwnd = self._weapon_configured_hwnd(cfg)
+            if foreground_hover:
+                target = self._weapon_scan_target(cfg, hwnd)
+                watch = ForegroundHoverWatch(hwnd, target[3], self._weapon_test_stop)
+        except (OSError, ValueError) as exc:
+            if foreground_hover:
+                self._log(f"{label} Dừng trước khi gửi. {exc}")
+                self._set_status(str(exc), "#b91c1c")
+            else:
+                messagebox.showwarning("Chưa thể quét OCR", str(exc))
+            return
+        self._weapon_testing = True
+        self._weapon_test_stop.clear()
+        if foreground_hover:
+            self.btn_test_foreground_ocr.state(["disabled"])
+        self._weapon_reading = None
+        warning = weapon_skill_rule_warning(cfg)
+        if warning:
+            self._log(f"{label} {warning}")
+            self.lbl_weapon_skill_filter.configure(text=warning, foreground="#b45309")
+        self._set_status("Đang chờ game để quét thử OCR...", "#0369a1")
+
+        def finish(reading=None, error="", region=None) -> None:
+            try:
+                if watch is None:
+                    self._restore_weapon_ui()
+                else:
+                    for window in reversed(hidden_windows):
+                        if is_valid_window(window):
+                            try:
+                                set_window_visible_without_activation(window, True)
+                            except win32gui.error as exc:
+                                self._log(f"{label} Không khôi phục được cửa sổ HWND={window}: {exc}")
+                    restored = watch.restore()
+                    if restored:
+                        self._log(f"{label} {restored}")
+            finally:
+                if foreground_hover:
+                    self.btn_test_foreground_ocr.state(["!disabled"])
+                self._weapon_testing = False
+            if self._weapon_test_stop.is_set():
+                if foreground_hover:
+                    self._log(f"{label} {error or 'Đã dừng quét thử OCR.'}")
+                self._set_status("Đã dừng quét thử OCR", "#b91c1c")
+                return
+            summary = "Chưa có kết quả OCR."
+            if reading is not None:
+                ev = self._evaluate_weapon(cfg, reading)
+                self._update_weapon_preview(reading, ev)
+                if warning:
+                    self.lbl_weapon_skill_filter.configure(text=f"{ev.skill_summary}\n{warning}")
+                error = ev.issue
+                summary = ev.summary
+                self._log(f"{label} {error or ev.summary} | vùng {region}")
+            else:
+                self._log(f"{label if foreground_hover else '[Lỗi OCR]'} {error}")
+            self._set_status(error or summary, "#b91c1c" if error else "#15803d")
 
         def worker() -> None:
             try:
-                lines, raw_img, _proc, elapsed = self.ocr.scan_region(
-                    self.config.scan_region,
-                    upscale=self.config.upscale_factor,
-                    invert=self.config.invert_image,
-                    hwnd=hwnd,
-                    use_background_capture=self.config.use_background_capture,
-                )
-                ev = evaluate_ocr_lines(
-                    lines,
-                    self.config.rules,
-                    self.config.min_matched_rules,
-                    ignore_diacritics=self.config.ignore_diacritics,
-                )
-                self.root.after(0, lambda: self._update_scan_display(raw_img, ev, elapsed))
-                self.root.after(0, lambda: self._log(f"[Test OCR {elapsed:.2f}s] {ev.summary}"))
-                self.root.after(0, lambda: self._set_status("Trạng thái: Sẵn sàng", "#0f172a"))
+                stop = watch if watch is not None else self._weapon_test_stop
+                if watch is not None:
+                    if not watch.wait_until_ready():
+                        self.root.after(0, finish)
+                        return
+                    self.root.after(0, self._log, f"{label} Game HWND={hwnd} giữ tiền cảnh ổn định "
+                                    f"0,25 giây (qua HWND=0: {watch.saw_null_foreground}).")
+                scan_target = target or self._wait_for_weapon_game(cfg, hwnd, stop)
+                if scan_target is None or (watch is not None and stop.is_set()):
+                    self.root.after(0, finish)
+                    return
+                with self._weapon_capture_session(cfg, scan_target) as wgc:
+                    if foreground_hover and wgc is None:
+                        raise ValueError("Test rê ngầm tiền cảnh cần Windows Graphics Capture (WGC).")
+                    if wgc is not None and cfg.effective_weapon_hover_mode == "background":
+                        reading = self._test_background_weapon_hover(cfg, scan_target, stop, wgc,
+                                                                     foreground=foreground_hover)
+                    else:
+                        reading = self._scan_weapon(cfg, scan_target, stop, wgc=wgc)
+                    if reading is not None and not stop.is_set():
+                        self._check_weapon_view(scan_target[0], scan_target[1], scan_target[2],
+                                                require_foreground=wgc is None)
+                        if wgc is not None:
+                            wgc.verify()
+                if watch is not None:
+                    watch.check()
+                self.root.after(0, finish, reading, "", scan_target[2])
             except Exception as exc:
-                self.root.after(0, lambda: self._log(f"[Lỗi OCR] {exc}"))
-                self.root.after(0, lambda: self._set_status(f"Lỗi OCR: {exc}", "#b91c1c"))
+                self.root.after(0, finish, None, str(exc))
 
-        threading.Thread(target=worker, daemon=True).start()
+        if watch is None:
+            self._start_weapon_worker(cfg, hwnd, self._weapon_test_stop, worker)
+            return
+        try:
+            self._log(f"{label} Bắt đầu HWND={hwnd}, vùng OCR={target[2]}, điểm rê={target[3]}, "
+                      f"Admin={is_admin()}.")
+            windows = tuple(
+                win32gui.GetAncestor(top.winfo_id(), win32con.GA_ROOT)
+                for top in (*self._weapon_previews, self.root)
+                if top.state() in ("normal", "zoomed")
+            )
+            focus = watch.request(windows)
+            for window in windows:
+                set_window_visible_without_activation(window, False)
+                hidden_windows.append(window)
+            self._log(f"{label} {focus}")
+            self._log(f"{label} Đã ẩn {len(hidden_windows)} cửa sổ của tool. Chờ tiền cảnh tối đa 2,5 giây.")
+            threading.Thread(target=worker, daemon=True).start()
+        except (OSError, RuntimeError, ValueError, tk.TclError, win32gui.error) as exc:
+            finish(error=f"Dừng trước khi gửi. {exc}")
+
+    @staticmethod
+    def _evaluate_weapon(cfg: AppConfig, reading: WeaponReading) -> WeaponEvaluation:
+        return evaluate_weapon_reading(cfg, reading)
 
     # ---------------- Auto Loop ----------------
 
@@ -709,116 +1426,193 @@ class AutoTayLuyenApp:
             self.stop_auto("Tự dừng do chuyển sang chạy tab khác.")
 
     def start_auto(self) -> None:
-        if self._running:
+        if self._running or self._weapon_testing or (self._worker_thread and self._worker_thread.is_alive()):
             return
-        self._sync_ui_to_config()
+        try:
+            cfg = self._weapon_config_snapshot()
+        except (OSError, ValueError) as exc:
+            messagebox.showwarning("Chưa thể đọc cấu hình Vũ Khí", str(exc))
+            return
 
-        if not self.config.click_point:
+        if not cfg.click_point:
             messagebox.showwarning("Thiếu cấu hình", "Vui lòng chọn tọa độ nút Tẩy Luyện trước.")
             return
-        if not self.config.scan_region:
-            messagebox.showwarning("Thiếu cấu hình", "Vui lòng chọn vùng quét dòng thuộc tính trước.")
+        error = skill_filter_error(cfg.weapon_skill_filter)
+        if error:
+            messagebox.showwarning("Bộ lọc kỹ năng", error)
             return
-        if not any(r.enabled for r in self.config.rules):
-            messagebox.showwarning("Thiếu điều kiện", "Vui lòng thêm và bật ít nhất 1 dòng thuộc tính yêu cầu.")
+        active_rules = [r for r in cfg.rules if cfg.weapon_use_opts and r.enabled and r.name.strip()]
+        if cfg.weapon_use_opts and not active_rules:
+            messagebox.showwarning("Thiếu OPT", "Bật ít nhất một dòng OPT hoặc bỏ chọn Lọc OPT để chỉ lọc kỹ năng.")
+            return
+        if not cfg.weapon_use_opts and not cfg.weapon_skill_filter.enabled:
+            messagebox.showwarning("Thiếu điều kiện", "Bật lọc kỹ năng hoặc lọc OPT trước khi chạy F9.")
+            return
+        required_count = sum(r.required for r in active_rules)
+        if required_count > OPT_COUNT or min(cfg.min_matched_rules, len(active_rules)) > OPT_COUNT:
+            reason = (f"Có {required_count} OPT bắt buộc, ngưỡng {cfg.min_matched_rules}, nhưng Vũ Khí chỉ có "
+                      f"{OPT_COUNT} OPT. Hãy chỉnh điều kiện trước khi chạy F9; vẫn có thể dùng Test OCR.")
+            self._log(f"Không chạy Vũ Khí: {reason}")
+            messagebox.showwarning("Điều kiện vượt số OPT", reason)
+            return
+        warning = weapon_skill_rule_warning(cfg)
+        if warning:
+            self._log(f"[F9] {warning}")
+            self.lbl_weapon_skill_filter.configure(text=warning, foreground="#b45309")
+        try:
+            hwnd = self._weapon_configured_hwnd(cfg)
+        except ValueError as exc:
+            messagebox.showwarning("Chưa thể chạy Vũ Khí", str(exc))
             return
 
         self._stop_other_tabs("weapon")
 
         self._running = True
-        self._stop_event.clear()
+        self._stop_event = threading.Event()
         self._click_count = 0
+        self._weapon_reading = None
         self.btn_start.configure(state=tk.DISABLED)
         self.btn_stop.configure(state=tk.NORMAL)
-        self._set_status("ĐANG CHẠY TẨY LUYỆN... (F10 hoặc ESC để dừng)", "#15803d")
+        self._set_status("Đang chờ game để quét Vũ Khí… (F10 hoặc ESC để dừng)", "#15803d")
         self._log("=== BẮT ĐẦU AUTO TẨY LUYỆN ===")
+        stop = self._stop_event
 
-        self._worker_thread = threading.Thread(target=self._auto_loop, daemon=True)
-        self._worker_thread.start()
+        def worker() -> None:
+            try:
+                target = self._wait_for_weapon_game(cfg, hwnd, stop)
+                if target is not None:
+                    with self._weapon_capture_session(cfg, target) as wgc:
+                        self._auto_loop(cfg, target, stop, wgc=wgc)
+            except Exception as exc:
+                self._post_weapon_run(stop, self.stop_auto, f"Lỗi: {exc}")
+
+        self._worker_thread = self._start_weapon_worker(cfg, hwnd, stop, worker)
 
     def stop_auto(self, reason: str = "Đã dừng bởi người dùng.") -> None:
         if not self._running:
             return
         self._stop_event.set()
         self._running = False
-        if self._worker_thread is not None and self._worker_thread.is_alive() and threading.current_thread() is not self._worker_thread:
-            self._worker_thread.join(timeout=0.45)
         self.btn_start.configure(state=tk.NORMAL)
         self.btn_stop.configure(state=tk.DISABLED)
         self._set_status(f"Đã dừng: {reason}", "#b91c1c")
         self._log(f"=== DỪNG: {reason} ===")
+        self._restore_weapon_ui()
 
-    def _auto_loop(self) -> None:
+    def _post_weapon_run(self, stop: threading.Event, callback, *args) -> None:
+        def update() -> None:
+            if self._stop_event is stop and self._running and not stop.is_set():
+                callback(*args)
+        self.root.after(0, update)
+
+    def _confirm_weapon_wgc(self, cfg, target, reading, wgc, stop) -> None:
+        hwnd, client, region, hover = target
+        bounds = region
+        if reading.detected is not None:
+            nx, ny, _, _ = weapon_search_region(region, client)
+            dx, dy, dw, dh = reading.detected
+            bounds = nx + dx, ny + dy, dw, dh
+
+        # Quick restore may dismiss the tooltip as soon as OCR releases the cursor.
+        if cfg.effective_weapon_hover_mode == "quick_restore":
+            wgc.verify()
+            self._check_weapon_view(hwnd, client, (*hover, 1, 1))
+            with temporary_cursor_position() as (set_position, verify_position):
+                set_position(*hover)
+                if stop.wait(0.45):
+                    return
+                verify_position()
+                raw = wgc.grab(bounds, stop)
+                verify_position()
+        else:
+            raw = wgc.grab(bounds, stop)
+
+        ink, bands, clipped = filter_green_text(raw)
+        accepted_ink, _, _ = filter_green_text(reading.raw)
+        if bands != OPT_COUNT + 1 or clipped or not same_green_ink(accepted_ink, ink, tolerance=0.01):
+            raise ValueError("WGC: tooltip đã mất hoặc thay đổi trước khi bấm tẩy. Hãy chạy lại Test OCR.")
+        wgc.verify()
+
+    def _auto_loop(self, cfg: AppConfig, target, stop: threading.Event, *, wgc=None) -> None:
         try:
-            self.ocr.ensure_loaded()
-            cfg = self.config
-            assert cfg.click_point is not None and cfg.scan_region is not None
-
-            # Bước an toàn: kiểm tra dòng hiện tại trước khi bấm lần đầu để tránh xóa nhầm dòng ngon sẵn có
-            hwnd = self._resolve_target_hwnd()
-            lines, raw_img, _proc, elapsed = self.ocr.scan_region(
-                cfg.scan_region,
-                upscale=cfg.upscale_factor,
-                invert=cfg.invert_image,
-                hwnd=hwnd,
-                use_background_capture=cfg.use_background_capture,
-            )
-            ev = evaluate_ocr_lines(
-                lines, cfg.rules, cfg.min_matched_rules, ignore_diacritics=cfg.ignore_diacritics
-            )
-            self.root.after(0, lambda: self._update_scan_display(raw_img, ev, elapsed))
-
-            if ev.is_match:
-                self._on_match_found(raw_img, ev)
-                return
-
-            while not self._stop_event.is_set():
+            hwnd, client, region, hover = target
+            point = self._weapon_click_point(cfg, client, hover)
+            previous = None
+            retries = 0
+            while not stop.is_set():
+                reading = self._scan_weapon(cfg, target, stop, previous, wgc=wgc)
+                if reading is None or stop.is_set():
+                    return
+                self._check_weapon_view(hwnd, client, region, require_foreground=wgc is None)
+                if wgc is not None:
+                    wgc.verify()
+                retry = reading.unchanged and retries < cfg.weapon_change_retries
+                if not retry:
+                    ev = self._evaluate_weapon(cfg, reading)
+                    self._post_weapon_run(stop, self._on_iteration_ui, reading, ev, self._click_count)
+                    if ev.issue:
+                        reason = ev.issue
+                        if reading.unchanged:
+                            reason = (f"Chưa xác nhận được thuộc tính đã đổi sau {retries} lần bấm lại "
+                                      f"(giới hạn {cfg.weapon_change_retries}). Có thể hết nguyên liệu, "
+                                      "có hộp thoại che hoặc game lag nặng.")
+                        elif previous is not None and reading.issue:
+                            reason = (f"{ev.issue} Dừng vì chưa đọc chắc thuộc tính sau khi chờ. "
+                                      "Có thể hết nguyên liệu, có hộp thoại che hoặc game lag nặng.")
+                        self._post_weapon_run(stop, self.stop_auto, reason)
+                        return
+                    if ev.is_match:
+                        self._on_match_found(reading.raw, ev, cfg, stop)
+                        return
                 if cfg.max_clicks > 0 and self._click_count >= cfg.max_clicks:
-                    self.root.after(0, lambda: self.stop_auto(f"Đã đạt giới hạn {cfg.max_clicks} lần bấm."))
+                    self._post_weapon_run(stop, self.stop_auto, f"Đã đạt giới hạn {cfg.max_clicks} lần bấm.")
                     return
-
-                # 1. Click nút Tẩy Luyện
-                hwnd = self._resolve_target_hwnd()
-                click_at(cfg.click_point[0], cfg.click_point[1], mode=cfg.click_mode, hwnd=hwnd)
+                if previous is not None and not retry and stop.wait(cfg.delay_between_loops):
+                    return
+                if wgc is None:
+                    self._check_weapon_view(hwnd, client, region)
+                else:
+                    # OCR and the loop delay may outlast the tooltip. Compare a fresh
+                    # frame at the exact location that was accepted by OCR.
+                    self._confirm_weapon_wgc(cfg, target, reading, wgc, stop)
+                if stop.is_set():
+                    return
+                self._check_weapon_view(hwnd, client, (*point, 1, 1),
+                                        require_foreground=wgc is None or cfg.click_mode != "background")
+                if stop.is_set():
+                    return
+                if cfg.click_mode == "background":
+                    if not background_click_screen_point(hwnd, *point):
+                        raise ValueError("Không gửi được thao tác tẩy luyện vào game.")
+                else:
+                    click_at(*point, mode=cfg.click_mode, hwnd=hwnd)
                 self._click_count += 1
-                count_now = self._click_count
-
-                # 2. Đợi game cập nhật thuộc tính mới
-                if self._stop_event.wait(cfg.delay_after_click):
-                    return
-
-                # 3. Chụp & đọc OCR
-                lines, raw_img, _proc, elapsed = self.ocr.scan_region(
-                    cfg.scan_region,
-                    upscale=cfg.upscale_factor,
-                    invert=cfg.invert_image,
-                    hwnd=hwnd,
-                    use_background_capture=cfg.use_background_capture,
-                )
-                ev = evaluate_ocr_lines(
-                    lines, cfg.rules, cfg.min_matched_rules, ignore_diacritics=cfg.ignore_diacritics
-                )
-
-                self.root.after(0, lambda img=raw_img, res=ev, t=elapsed, n=count_now: self._on_iteration_ui(img, res, t, n))
-
-                if ev.is_match:
-                    self._on_match_found(raw_img, ev)
-                    return
-
-                if self._stop_event.wait(cfg.delay_between_loops):
+                if retry:
+                    retries += 1
+                    self._post_weapon_run(stop, self._log, f"Lần #{self._click_count}: Đã bấm lại "
+                                          f"{retries}/{cfg.weapon_change_retries} sau khi hết thời gian chờ.")
+                else:
+                    retries = 0
+                    previous = reading
+                if stop.wait(cfg.delay_after_click):
                     return
         except Exception as exc:
-            err = str(exc)
-            self.root.after(0, lambda: self.stop_auto(f"Lỗi: {err}"))
+            self._post_weapon_run(stop, self.stop_auto, f"Lỗi: {exc}")
 
-    def _on_iteration_ui(self, raw_img: Image.Image, ev: EvaluationResult, elapsed: float, count: int) -> None:
-        self._update_scan_display(raw_img, ev, elapsed)
-        self.lbl_stats.configure(text=f"Số lần tẩy luyện: {count}  |  Tốc độ OCR: {elapsed:.2f}s")
-        self._log(f"Lần #{count}: {ev.summary}")
+    def _on_iteration_ui(self, reading: WeaponReading, ev: WeaponEvaluation, count: int) -> None:
+        if not self._running or self._stop_event.is_set():
+            return
+        self._update_weapon_preview(reading, ev)
+        warning = weapon_skill_rule_warning(self.config)
+        if warning:
+            self.lbl_weapon_skill_filter.configure(text=f"{ev.skill_summary}\n{warning}")
+        self.lbl_stats.configure(text=f"Số lần tẩy luyện: {count}  |  Tốc độ OCR: {reading.elapsed:.2f}s")
+        self._log(f"Lần #{count}: {ev.issue or ev.summary}")
 
-    def _on_match_found(self, raw_img: Image.Image, ev: EvaluationResult) -> None:
+    def _on_match_found(self, raw_img: Image.Image, ev: WeaponEvaluation, cfg: AppConfig,
+                        stop: threading.Event) -> None:
         saved_msg = ""
-        if self.config.save_match_screenshot:
+        if cfg.save_match_screenshot:
             try:
                 MATCHES_DIR.mkdir(parents=True, exist_ok=True)
                 ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -828,7 +1622,7 @@ class AutoTayLuyenApp:
             except Exception:
                 pass
 
-        if self.config.beep_on_match:
+        if cfg.beep_on_match:
             try:
                 for freq in (880, 1175, 1568):
                     winsound.Beep(freq, 150)
@@ -836,16 +1630,58 @@ class AutoTayLuyenApp:
                 pass
 
         def finish_ui() -> None:
+            if self._stop_event.is_set():
+                return
             self._stop_event.set()
             self._running = False
             self.btn_start.configure(state=tk.NORMAL)
             self.btn_stop.configure(state=tk.DISABLED)
             self._set_status(f"🎉 ĐÃ RA DÒNG NHƯ YÊU CẦU! ({ev.summary})", "#15803d")
             self._log(f"🎉 TRÚNG Ở LẦN #{self._click_count}: {ev.summary}{saved_msg}")
+            self._restore_weapon_ui()
 
-        self.root.after(0, finish_ui)
+        self._post_weapon_run(stop, finish_ui)
 
     # ---------------- UI Helpers ----------------
+
+    def _update_weapon_preview(self, reading: WeaponReading, ev: WeaponEvaluation) -> None:
+        self._weapon_reading = reading
+        self._update_scan_display(reading.processed, ev.opts, reading.elapsed)
+        skill = reading.skill
+        text = f"Kỹ năng: {skill.sect} · {skill.name} +{skill.level}" if skill else "Kỹ năng: chưa đọc chắc"
+        self.lbl_weapon_skill.configure(text=text)
+        self.lbl_weapon_skill_filter.configure(text=ev.skill_summary, foreground="#b91c1c" if ev.issue else "#334155")
+
+    def _show_weapon_preview(self, *, original: bool = False) -> None:
+        if self._weapon_reading is None or self._running or self._weapon_testing:
+            return
+        reading = self._weapon_reading
+        top = tk.Toplevel(self.root)
+        self._weapon_previews.add(top)
+        top.bind("<Destroy>", lambda event: self._weapon_previews.discard(top) if event.widget is top else None)
+        top.title("Ảnh gốc vùng quét" if original else "Ảnh OCR ở kích thước thật")
+        img = (reading.scene or reading.raw) if original else reading.processed
+        canvas = tk.Canvas(top, width=min(img.width, 900), height=min(img.height, 650),
+                           scrollregion=(0, 0, img.width, img.height), highlightthickness=0)
+        canvas.photo = ImageTk.PhotoImage(img, master=top)
+        canvas.create_image(0, 0, anchor="nw", image=canvas.photo)
+        if original:
+            selection = reading.selection or (0, 0, img.width, img.height)
+            x, y, w, h = selection
+            canvas.create_rectangle(x, y, x + w - 1, y + h - 1, outline="#facc15", width=2)
+            if reading.detected is not None:
+                x, y, w, h = reading.detected
+                canvas.create_rectangle(x, y, x + w - 1, y + h - 1, outline="#22c55e", width=2)
+            legend = "Vàng: vùng đã chọn" + ("  ·  Xanh: vùng ứng viên để OCR" if reading.detected is not None else "")
+            ttk.Label(top, text=legend).grid(row=2, column=0, sticky="w", padx=6, pady=3)
+        xbar = ttk.Scrollbar(top, orient=tk.HORIZONTAL, command=canvas.xview)
+        ybar = ttk.Scrollbar(top, orient=tk.VERTICAL, command=canvas.yview)
+        canvas.configure(xscrollcommand=xbar.set, yscrollcommand=ybar.set)
+        top.rowconfigure(0, weight=1)
+        top.columnconfigure(0, weight=1)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        xbar.grid(row=1, column=0, sticky="ew")
+        ybar.grid(row=0, column=1, sticky="ns")
 
     def _update_scan_display(self, raw_img: Image.Image, ev: EvaluationResult, elapsed: float) -> None:
         # Resize preview giữ tỉ lệ vừa khung
@@ -914,10 +1750,16 @@ class AutoTayLuyenApp:
             elif key == keyboard.Key.f9:
                 self.root.after(0, self.start_auto)
             elif key == keyboard.Key.f10:
+                if self._weapon_testing:
+                    self._weapon_test_stop.set()
                 if self._running:
+                    self._stop_event.set()
                     self.root.after(0, lambda: self.stop_auto("Đã dừng bằng phím tắt (F10)."))
             elif key == keyboard.Key.esc:
+                if self._weapon_testing:
+                    self._weapon_test_stop.set()
                 if self._running:
+                    self._stop_event.set()
                     self.root.after(0, lambda: self.stop_auto("Đã dừng bằng phím tắt (ESC)."))
                 if self.bag_tab.is_running:
                     self.root.after(0, lambda: self.bag_tab.stop_auto("Đã dừng bằng phím tắt (ESC)."))
@@ -970,6 +1812,7 @@ class AutoTayLuyenApp:
 
     def _on_close(self) -> None:
         self._stop_event.set()
+        self._weapon_test_stop.set()
         self._running = False
         for tab in (self.bag_tab, self.tulinh_tab):
             try:

@@ -1,5 +1,5 @@
 {
-  "auto_arrange_windows": true,
+  "auto_arrange_windows": false,
   "bag_title_target": [
     1488,
     533
@@ -13,17 +13,17 @@
     214
   ],
   "bag_grid_region": [
-    1404,
-    564,
-    239,
-    334
+    1441,
+    560,
+    217,
+    340
   ],
   "bag_rows": 7,
-  "bag_cols": 5,
+  "bag_cols": 6,
   "page_mode": "sort",
   "sort_btn_point": [
-    1637,
-    911
+    1642,
+    913
   ],
   "scroll_notches": 7,
   "scroll_pages": 4,
@@ -32,32 +32,32 @@
   "tooltip_height": 460,
   "tooltip_fixed_region": null,
   "destroy_btn_point": [
-    1639,
+    1640,
     943
   ],
-  "destroy_order": "btn_then_item",
+  "destroy_order": "item_then_btn",
   "destroy_confirm_point": null,
   "destroy_press_enter": true,
   "keep_grid_region": [
-    1086,
-    821,
-    240,
+    1139,
+    823,
+    216,
     195
   ],
   "keep_rows": 4,
-  "keep_cols": 3,
+  "keep_cols": 4,
   "keep_move_mode": "drag",
-  "keep_next_index": 10,
+  "keep_next_index": 1,
   "auto_buy_enabled": true,
   "buy_toggle_j": false,
   "buy_qty_point": [
     902,
     591
   ],
-  "buy_qty_value": 101,
+  "buy_qty_value": 100,
   "buy_btn_point": [
-    897,
-    231
+    839,
+    229
   ],
   "buy_confirm_point": [
     943,
@@ -67,60 +67,74 @@
     {
       "name": "Món #1",
       "point": [
-        897,
-        231
+        839,
+        229
       ]
     },
     {
       "name": "Món #2",
       "point": [
-        1192,
-        235
+        1106,
+        231
       ]
     },
     {
       "name": "Món #3",
       "point": [
-        898,
-        313
+        838,
+        312
       ]
     },
     {
       "name": "Món #4",
       "point": [
-        1190,
-        314
+        1107,
+        315
       ]
     },
     {
       "name": "Món #5",
       "point": [
-        898,
+        838,
         398
+      ]
+    },
+    {
+      "name": "Món #6",
+      "point": [
+        1105,
+        398
+      ]
+    },
+    {
+      "name": "Món #7",
+      "point": [
+        835,
+        482
       ]
     }
   ],
-  "target_good_per_item": 2,
+  "target_good_per_item": 0,
   "current_shop_index": 0,
   "buy_wait_sec": 1.5,
   "max_batches": 0,
   "yield_to_user_mouse": true,
-  "yield_idle_sec": 5.5,
+  "yield_idle_sec": 6.0,
   "background_mode": false,
-  "target_window_title": "LouLx Game - VN - Kiếm Ảnh Tình Xưa - Nhót",
+  "target_window_title": "LouLx Game - VN - Kiếm Ảnh Tình Xưa - 66B",
   "hover_delay": 0.6,
   "action_delay": 0.08,
   "upscale_factor": 2.2,
   "invert_image": true,
   "only_green_opts": true,
   "ignore_diacritics": true,
-  "min_matched_rules": 3,
+  "min_matched_rules": 2,
   "beep_on_match": true,
   "save_match_screenshot": true,
   "sect_filter_enabled": true,
   "selected_sects": [
     "Hoa Sơn",
-    "Thiếu Lâm"
+    "Hành Sơn"
   ],
   "sect_skills": {
     "Hoa Sơn": "Hữu Phong",
@@ -145,31 +159,31 @@
       "enabled": true
     },
     {
+      "name": "Giảm Kháng Độc",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    },
+    {
       "name": "Ngoại Công",
       "min_value": null,
       "required": false,
       "enabled": true
     },
     {
-      "name": "Thể Phách",
-      "min_value": null,
-      "required": true,
-      "enabled": true
-    },
-    {
-      "name": "Sinh lực",
-      "min_value": 5050.0,
-      "required": false,
-      "enabled": true
-    },
-    {
-      "name": "Căn cốt",
-      "min_value": null,
-      "required": false,
-      "enabled": true
-    },
-    {
       "name": "Giảm Kháng Thổ",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    },
+    {
+      "name": "Sinh Lực",
+      "min_value": null,
+      "required": false,
+      "enabled": true
+    },
+    {
+      "name": "Thể Phách",
       "min_value": null,
       "required": false,
       "enabled": true

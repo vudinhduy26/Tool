@@ -1,12 +1,20 @@
 {
-  "click_point": null,
-  "scan_region": null,
-  "target_window_title": "",
+  "click_point": [
+    592,
+    542
+  ],
+  "scan_region": [
+    598,
+    722,
+    242,
+    208
+  ],
+  "target_window_title": "LouLx Game - VN - Kiếm Ảnh Tình Xưa - Nhên  [ID:1705748]",
   "use_background_capture": true,
   "delay_after_click": 0.45,
   "delay_between_loops": 0.15,
   "max_clicks": 0,
-  "min_matched_rules": 3,
+  "min_matched_rules": 4,
   "ignore_diacritics": true,
   "upscale_factor": 2.5,
   "invert_image": false,
@@ -17,26 +25,69 @@
     {
       "name": "Lực Đạo",
       "min_value": null,
-      "required": false,
+      "required": true,
       "enabled": true
     },
     {
       "name": "Ngoại Công",
       "min_value": null,
+      "required": true,
+      "enabled": true
+    },
+    {
+      "name": "Cương Trực",
+      "min_value": 1.0,
       "required": false,
       "enabled": true
     },
     {
-      "name": "Sát Thương Thổ",
+      "name": "Tỷ lệ nhân vật Cương Trực",
+      "min_value": 1.0,
+      "required": false,
+      "enabled": true
+    },
+    {
+      "name": "Tỷ lệ nhân vật Nghạnh Trực",
       "min_value": null,
       "required": false,
       "enabled": true
     },
     {
-      "name": "Giảm Kháng Thổ",
+      "name": "Nghạnh Trực",
       "min_value": null,
       "required": false,
       "enabled": true
     }
-  ]
+  ],
+  "scan_reference_client": [
+    168,
+    131,
+    1582,
+    900
+  ],
+  "click_reference_client": [
+    168,
+    131,
+    1582,
+    900
+  ],
+  "weapon_hover_point": [
+    409,
+    332
+  ],
+  "weapon_hover_client_size": [
+    1582,
+    900
+  ],
+  "weapon_skill_filter": {
+    "enabled": true,
+    "sect": "Hoa Sơn",
+    "name": "Hữu Phong",
+    "min_level": 3
+  },
+  "weapon_use_opts": true,
+  "weapon_hover_mode": "background",
+  "weapon_capture_mode": "screen",
+  "weapon_change_timeout": 3.0,
+  "weapon_change_retries": 2
 }
