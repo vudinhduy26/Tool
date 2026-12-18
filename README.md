@@ -98,6 +98,15 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 3. Bấm **`Test OCR`** để kiểm tra độ chính xác.
 4. Cài điều kiện dòng mong muốn ở Mục 2 → bấm **`BẮT ĐẦU (F9)`** (`F10` hoặc `ESC` để dừng).
 
+### Chụp OCR khi game bị che
+
+- WGC cần Python 3.11 trở lên, Windows 10 phiên bản 2004 trở lên hoặc Windows 11, và GPU hỗ trợ WGC. Cài thêm `python -m pip install -r requirements-wgc.txt` bằng Python dùng để chạy tool.
+- Trong tab **Vũ Khí**, bấm **Làm mới**, chọn đúng cửa sổ game có `[ID:…]`, rồi chọn **Windows Graphics Capture (HWND)** ở **Kiểu chụp OCR**. Tuỳ chọn này được lưu cho **Test OCR** và **F9**. Chọn **Màn hình (tiền cảnh)** để về cách chụp mặc định.
+- Để thử khi game bị che, giữ game ở chế độ cửa sổ, chọn **Rê ngầm**, che vùng OCR bằng cửa sổ khác rồi bấm **Test OCR**. Mở **Xem ảnh gốc và khung quét** và kiểm tra ảnh thuộc đúng cửa sổ, đủ 5 OPT và dòng kỹ năng. Game cần tiếp tục dựng ảnh và nhận rê ngầm để hiện tooltip. Test OCR chỉ thử rê và đọc ảnh.
+- Trước khi thử, mở đúng mục **Tẩy Luyện**, chọn điểm rê ở tâm biểu tượng vũ khí, chọn vùng chứa đủ 5 OPT và dòng kỹ năng, rồi để tooltip đóng. Với **WGC + Rê ngầm**, tool chụp trước khi gửi và kiểm tra tooltip ở hai frame mới sau khi gửi. Nhật ký báo riêng việc gửi thông điệp và việc xác nhận tooltip. Nếu báo **Win32 5 (Access denied)**, kiểm tra tool và game đang chạy ở mức quyền nào. Tool dừng ở lỗi gửi và giữ nguyên quyền đang chạy.
+- Để đối chiếu khi game ở tiền cảnh, mở lại tool bằng `run_tool_admin.bat` nếu cần, chọn đúng cửa sổ game, rồi bấm **Test OCR rê ngầm (tiền cảnh)** một lần. Tool yêu cầu Windows đưa game lên trước, dùng WGC và chạy cùng đường rê sáu bước bằng thông điệp cửa sổ. Để con trỏ thật cách xa biểu tượng và giữ game ở tiền cảnh trong lúc thử. Xem các dòng `[Test OCR tiền cảnh]` trong nhật ký để biết số bước gửi và kết quả tooltip.
+- Với WGC, rê hoặc click bằng chuột thật vẫn cần game ở tiền cảnh và điểm thao tác phải nhìn thấy. Khi dùng F9, tool kiểm tra lại tooltip từ frame mới trước mỗi lần bấm. Nếu ảnh đen, frame không cập nhật, cửa sổ bị thu nhỏ, mất hoặc đổi khung, hay tooltip thiếu hoặc đổi, hãy xem thông báo dừng và chạy lại Test OCR.
+
 ---
 
 ## 6. Lưu ý & Xử lý lỗi thường gặp

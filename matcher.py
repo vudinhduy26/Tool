@@ -3,10 +3,14 @@ from __future__ import annotations
 import difflib
 import re
 import unicodedata
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import List, Optional, Tuple
 
+from bag_config import ALL_12_SECTS
 from config import StatRule
+from weapon_skill_catalog import weapon_skill_catalog
 
 
 def strip_diacritics(text: str) -> str:
@@ -57,6 +61,133 @@ def _normalize_game_font_typos(norm_text: str) -> str:
 
 
 _DIGIT_TO_LETTER = {"8": "b", "3": "a", "0": "o", "6": "o"}
+
+
+def _skill_name_key(text: str) -> str:
+    # Callers separate the level first so digit corrections apply only to names.
+    return "".join(
+        _DIGIT_TO_LETTER.get(char, char)
+        for char in strip_diacritics(text.casefold())
+        if char.isalnum()
+    )
+
+
+def normalize_skill_name(text: str) -> str:
+    key = _skill_name_key(text)
+    # The client font often produces "8it Phuong" for "Bát Phương".
+    return "batphuong" if key == "bitphuong" else key
+
+
+def normalize_skill_sect(text: str) -> str:
+    key = _skill_name_key(text)
+    return "hanhson" if key == "hinhson" else key
+
+
+def _edit_budget(key: str) -> int:
+    return len(key) // 5
+
+
+@lru_cache(maxsize=8192)
+def _name_distance(observed: str, expected: str) -> int | None:
+    if not observed or not expected:
+        return None
+    if observed == expected:
+        return 0
+    budget = min(_edit_budget(observed), _edit_budget(expected))
+    if budget == 0 or abs(len(observed) - len(expected)) > budget:
+        return None
+    row = list(range(len(expected) + 1))
+    for i, actual in enumerate(observed, 1):
+        next_row = [i]
+        for j, wanted in enumerate(expected, 1):
+            next_row.append(min(row[j] + 1, next_row[-1] + 1, row[j - 1] + (actual != wanted)))
+        if min(next_row) > budget:
+            return None
+        row = next_row
+    return row[-1] if row[-1] <= budget else None
+
+
+def _literal_skill_name(text: str) -> str:
+    return "".join(char for char in unicodedata.normalize("NFC", text).casefold() if char.isalnum())
+
+
+def _closest_name(text: str, choices: Iterable[str], key: Callable[[str], str]) -> str | None:
+    observed = key(text)
+    literal = _literal_skill_name(text)
+    scores = []
+    seen = set()
+    for choice in choices:
+        spelling = _literal_skill_name(choice)
+        if spelling in seen:
+            continue
+        seen.add(spelling)
+        distance = _name_distance(observed, key(choice))
+        if distance is not None:
+            scores.append(((distance, literal != spelling), choice))
+    if not scores:
+        return None
+    scores.sort()
+    return scores[0][1] if len(scores) == 1 or scores[0][0] != scores[1][0] else None
+
+
+def _skill_sects(extra: Iterable[str] = ()) -> tuple[str, ...]:
+    return tuple(dict.fromkeys((*ALL_12_SECTS, *weapon_skill_catalog(), *extra)))
+
+
+def recognize_skill_sect(text: str, extra: Iterable[str] = ()) -> str | None:
+    return _closest_name(text, _skill_sects(extra), normalize_skill_sect)
+
+
+def match_skill_name(text: str, sect: str | None, choices: Iterable[str]) -> str | None:
+    choices = tuple(choices)
+    catalog = weapon_skill_catalog().get(sect, ())
+    # A better match to a different known skill must take precedence over a filter entry.
+    match = _closest_name(text, (*choices, *catalog), normalize_skill_name)
+    if match is None:
+        return None
+    chosen = next((name for name in choices if normalize_skill_name(name) == normalize_skill_name(match)), None)
+    parts = text.split(maxsplit=1)
+    if chosen and len(parts) == 2 and len(parts[0]) == 1 and normalize_skill_name(parts[1]) == normalize_skill_name(chosen):
+        # A leading standalone character is a separate token, not part of the name.
+        return None
+    return chosen
+
+
+def split_skill_name(text: str, extra_sects: Iterable[str] = ()) -> tuple[str, str] | None:
+    # OCR can replace the opening bracket with "(" or omit it.
+    match = re.fullmatch(r"\s*[\[(]?([^\[\]()]+)[\])]\s*(.*)", text)
+    if match:
+        sect, skill = match.groups()
+        return recognize_skill_sect(sect, extra_sects) or sect.strip(), skill.strip()
+
+    text = unicodedata.normalize("NFC", text).lstrip().lstrip("[(").lstrip()
+    ends = [i + 1 for i, char in enumerate(text) if char.isalnum()]
+    candidates = []
+    for sect in _skill_sects(extra_sects):
+        expected = normalize_skill_sect(sect)
+        size = len(expected)
+        budget = _edit_budget(expected)
+        for length in range(max(1, size - budget), min(len(ends) - 1, size + budget) + 1):
+            end = ends[length - 1]
+            distance = _name_distance(normalize_skill_sect(text[:end]), expected)
+            if distance is not None:
+                # Prefer a word boundary when two splits require the same edits.
+                candidates.append(((distance, text[end].isalnum()), sect, end))
+    candidates.sort()
+    if not candidates or (len(candidates) > 1 and candidates[0][0] == candidates[1][0]):
+        return None
+    _, sect, end = candidates[0]
+    skill = text[end:].strip()
+    if skill[:1] in ("j", "J", "I", "l"):
+        without_closer = skill[1:].lstrip()
+        catalog = weapon_skill_catalog().get(sect, ())
+        if without_closer and (
+            skill[0] in "jJ" or skill[1].isspace() or skill[1].isupper()
+            or (_closest_name(without_closer, catalog, normalize_skill_name)
+                and not _closest_name(skill, catalog, normalize_skill_name))
+        ):
+            skill = without_closer
+    return (sect, skill) if skill else None
 
 
 def _fix_digit_in_word(norm_text: str) -> str:
@@ -138,7 +269,7 @@ def _word_matches(rule_word: str, line_word: str) -> bool:
     return ratio >= 0.80
 
 
-def _name_matches_line(rule_norm: str, line_norm: str, lenient_first_word: bool = False) -> bool:
+def _name_matches_line(rule_norm: str, line_norm: str) -> bool:
     if not rule_norm or not line_norm:
         return False
     # 1. Khớp trực tiếp chuỗi con (có dấu cách hoặc dính liền nhau như 'BátPhương' / 'HữuPhong')
@@ -160,10 +291,6 @@ def _name_matches_line(rule_norm: str, line_norm: str, lenient_first_word: bool 
             return True
         # Với tên kỹ năng dài (>= 4 từ như 'Hữu Phượng Lai Nghi'), cho phép sai OCR tối đa 1 từ đầu (VD 'Hữu') nếu 3 từ cuối khớp
         if len(r_words) >= 4 and sum(matches) >= len(r_words) - 1 and matches[-1] and matches[-2]:
-            return True
-        # Tên 3 từ (VD 'Phượng Niết Bàn'): OCR hay dính dấu ']' vào từ đầu ("CöjPhurong") -> cho phép sai ĐÚNG từ đầu nếu 2 từ cuối khớp
-        # CHỈ dùng cho tên kỹ năng phái (lenient_first_word=True); dòng opt thì không, vì 'hge Kháng Độc' sẽ bị nhận nhầm là 'Giảm Kháng Độc'
-        if lenient_first_word and len(r_words) == 3 and matches[1] and matches[2]:
             return True
     return False
 

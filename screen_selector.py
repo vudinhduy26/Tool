@@ -9,22 +9,34 @@ from win_input import get_virtual_screen_rect
 class ScreenOverlaySelector:
     """Lớp phủ toàn màn hình giúp kéo chọn vùng quét OCR hoặc click chọn điểm nút Tẩy Luyện."""
 
-    def __init__(self, parent: tk.Misc, mode: str = "region") -> None:
+    def __init__(self, parent: tk.Misc, mode: str = "region", *, use_root_coordinates: bool = False,
+                 prompt: str | None = None) -> None:
         self.parent = parent
         self.mode = mode  # "region" | "point"
+        self.use_root_coordinates = use_root_coordinates
         self.result_region: Optional[Tuple[int, int, int, int]] = None
         self.result_point: Optional[Tuple[int, int]] = None
 
         self.v_left, self.v_top, self.v_width, self.v_height = get_virtual_screen_rect()
         self._start_x = 0
         self._start_y = 0
+        self._start_screen = (0, 0)
         self._rect_id: Optional[int] = None
 
         self.top = tk.Toplevel(parent)
         self.top.overrideredirect(True)
         self.top.attributes("-topmost", True)
         self.top.attributes("-alpha", 0.28)
-        self.top.geometry(f"{self.v_width}x{self.v_height}+{self.v_left}+{self.v_top}")
+        if use_root_coordinates:
+            # A negative Tk geometry offset is relative to the far edge, not an absolute position.
+            import win32gui
+
+            self.top.geometry(f"{self.v_width}x{self.v_height}+0+0")
+            self.top.update_idletasks()
+            hwnd = win32gui.GetAncestor(self.top.winfo_id(), 2)
+            win32gui.SetWindowPos(hwnd, 0, self.v_left, self.v_top, self.v_width, self.v_height, 0x0014)
+        else:
+            self.top.geometry(f"{self.v_width}x{self.v_height}+{self.v_left}+{self.v_top}")
         self.top.configure(bg="#000000", cursor="crosshair")
 
         self.canvas = tk.Canvas(
@@ -44,7 +56,7 @@ class ScreenOverlaySelector:
         self.canvas.create_text(
             470,
             42,
-            text=msg,
+            text=prompt or msg,
             fill="#ffffff",
             font=("Segoe UI", 12, "bold"),
         )
@@ -67,13 +79,13 @@ class ScreenOverlaySelector:
         self.top.focus_force()
 
     def _on_motion(self, event: tk.Event) -> None:
-        sx = self.v_left + event.x
-        sy = self.v_top + event.y
+        sx, sy = self._screen_point(event)
         self.canvas.itemconfigure(self.coord_text, text=f"Tọa độ: ({sx}, {sy})")
 
     def _on_press(self, event: tk.Event) -> None:
+        self._start_screen = self._screen_point(event)
         if self.mode == "point":
-            self.result_point = (self.v_left + event.x, self.v_top + event.y)
+            self.result_point = self._start_screen
             self.top.destroy()
             return
 
@@ -96,27 +108,29 @@ class ScreenOverlaySelector:
         if self.mode != "region" or self._rect_id is None:
             return
         self.canvas.coords(self._rect_id, self._start_x, self._start_y, event.x, event.y)
-        w = abs(event.x - self._start_x)
-        h = abs(event.y - self._start_y)
-        sx = self.v_left + min(self._start_x, event.x)
-        sy = self.v_top + min(self._start_y, event.y)
+        sx, sy, w, h = self._screen_region(event)
         self.canvas.itemconfigure(
             self.coord_text,
             text=f"Vùng chọn: X={sx}, Y={sy}, W={w}, H={h}",
         )
 
     def _on_release(self, event: tk.Event) -> None:
-        if self.mode != "region":
+        if self.mode != "region" or self._rect_id is None:
             return
-        x1 = min(self._start_x, event.x)
-        y1 = min(self._start_y, event.y)
-        x2 = max(self._start_x, event.x)
-        y2 = max(self._start_y, event.y)
-        w = x2 - x1
-        h = y2 - y1
+        x, y, w, h = self._screen_region(event)
         if w >= 10 and h >= 10:
-            self.result_region = (self.v_left + x1, self.v_top + y1, w, h)
+            self.result_region = (x, y, w, h)
         self.top.destroy()
+
+    def _screen_point(self, event: tk.Event) -> tuple[int, int]:
+        if self.use_root_coordinates:
+            return event.x_root, event.y_root
+        return self.v_left + event.x, self.v_top + event.y
+
+    def _screen_region(self, event: tk.Event) -> tuple[int, int, int, int]:
+        x0, y0 = self._start_screen
+        x1, y1 = self._screen_point(event)
+        return min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)
 
     def _cancel(self, _event: tk.Event) -> None:
         self.result_region = None

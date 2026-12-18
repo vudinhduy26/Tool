@@ -23,7 +23,10 @@ MAX_SKILL_LEVEL = 3  # Cấp kỹ năng phái trên trang bị cao nhất là +3
 RANDOM_OPT_COUNT = 4  # Số dòng opt ngẫu nhiên trên trang bị (chỉ các dòng này được xét điều kiện thuộc tính)
 from bag_config import ALL_12_SECTS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR, compute_grid_centers, default_hoa_son_bag_rules
 from config import MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
-from matcher import EvaluationResult, _name_matches_line, evaluate_ocr_lines, extract_numbers, normalize_text
+from matcher import (
+    EvaluationResult, evaluate_ocr_lines, extract_numbers,
+    match_skill_name, split_skill_name,
+)
 from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
 from win_input import (
@@ -676,43 +679,41 @@ class BagFilterTab(ttk.Frame):
             return None
 
         for line_idx, raw_line in enumerate(lines):
-            line_norm = normalize_text(raw_line, c.ignore_diacritics)
-            # OCR hay đọc 'Hành Sơn' thành 'Hinh Son' (không có phái nào tên 'Hinh Sơn' nên đổi lại an toàn)
-            line_norm = re.sub(r"\bhinh ?son\b", "hanh son", line_norm)
             # Cấp kỹ năng là số đứng SAU dấu '+' ở cuối dòng ("[Hành Sơn]Bát Phương +2"). KHÔNG dùng max(): OCR hay đọc
             # chữ 'B' thành '8' ("8it Phuong+2") làm max() ra +8.
             # OCR cũng hay đọc số '1' thành chữ 'l' / 'I' / '|' / ']' / 'i' ("Bát Phương+l") -> coi là +1.
-            m_lv = re.search(r"\+\s*(\d+|[lI|\]i!])\s*$", raw_line.strip())
+            line = raw_line.strip()
+            m_lv = re.search(r"\+\s*(\d+|[lI|\]i!])\s*$", line)
             if m_lv:
                 tok = m_lv.group(1)
                 lv = float(tok) if tok.isdigit() else 1.0
             else:
                 # Mất dấu '+': chỉ tin 1 chữ số ĐỨNG RIÊNG ở cuối dòng ("Bát Phương 2"), KHÔNG lấy số dính trong chữ ("8it")
-                m_lv2 = re.search(r"(?:^|\s)(\d)\s*$", raw_line.strip())
-                lv = float(m_lv2.group(1)) if m_lv2 else None
+                m_lv = re.search(r"(?:^|\s)(\d)\s*$", line)
+                lv = float(m_lv.group(1)) if m_lv else None
             # Kỹ năng trang bị cao nhất chỉ +3 → số > 3 chắc chắn là OCR đọc sai.
             # '8' gần như luôn là '3' bị đọc nhầm (cùng nét cong); số khác > 3 thì không tin được → bỏ qua dòng.
             if lv is not None and lv > MAX_SKILL_LEVEL:
                 lv = float(MAX_SKILL_LEVEL) if int(lv) == 8 else None
-            if lv is None or lv < c.sect_min_level:
+            if m_lv is None or lv is None or lv < c.sect_min_level:
                 continue
 
-            for sect in c.selected_sects:
-                sect_norm = normalize_text(sect, c.ignore_diacritics)
-                if not _name_matches_line(sect_norm, line_norm):
-                    continue
+            names = split_skill_name(line[:m_lv.start()], c.selected_sects)
+            if names is None:
+                continue
+            sect, skill = names
+            if sect not in c.selected_sects:
+                continue
 
-                raw_sk = c.sect_skills.get(sect, "").strip()
-                if not raw_sk:
-                    # Để trống -> chấp nhận mọi kỹ năng của phái này
-                    return (line_idx, f"[{sect}] +{lv:g}", lv)
+            raw_sk = c.sect_skills.get(sect, "").strip()
+            if not raw_sk:
+                # Để trống -> chấp nhận mọi kỹ năng của phái này
+                return (line_idx, f"[{sect}] +{lv:g}", lv)
 
-                # Có nhập kỹ năng dame chính riêng cho phái này (cách nhau bằng '|' hoặc ',')
-                skill_parts = [p.strip() for p in re.split(r"[|,]", raw_sk) if p.strip()]
-                for sp in skill_parts:
-                    sp_norm = normalize_text(sp, c.ignore_diacritics)
-                    if _name_matches_line(sp_norm, line_norm, lenient_first_word=True):
-                        return (line_idx, f"[{sect}] {sp} +{lv:g}", lv)
+            skill_parts = [p.strip() for p in re.split(r"[|,]", raw_sk) if p.strip()]
+            matched_skill = match_skill_name(skill, sect, skill_parts)
+            if matched_skill:
+                return (line_idx, f"[{sect}] {matched_skill} +{lv:g}", lv)
         return None
 
     @staticmethod
