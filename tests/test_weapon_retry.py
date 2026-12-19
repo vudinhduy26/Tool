@@ -73,7 +73,7 @@ class WeaponRetryTests(unittest.TestCase):
         with (
             patch("weapon_scan.monotonic", self.clock.monotonic),
             patch("app.send_weapon_hover", return_value=(123, (20, 20))),
-            patch("app.background_click_screen_point", side_effect=click),
+            patch("app.weapon_background_click", side_effect=click),
             patch("app.click_at") as real_click,
             patch("app.move_to") as cursor,
         ):

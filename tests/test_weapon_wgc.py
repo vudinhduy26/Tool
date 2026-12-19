@@ -393,7 +393,7 @@ class WeaponClickGateTests(unittest.TestCase):
         self.app._start_weapon_worker.assert_not_called()
 
     def test_background_click_needs_fresh_matching_tooltip_but_not_foreground(self):
-        with patch("app.background_click_screen_point", return_value=True) as click:
+        with patch("app.weapon_background_click", return_value=True) as click:
             self.app._auto_loop(self.cfg, self.target, self.stop, wgc=self.wgc)
         click.assert_called_once_with(123, -100, 200)
         self.wgc.grab.assert_called_once_with(self.target[2], self.stop)
@@ -405,7 +405,7 @@ class WeaponClickGateTests(unittest.TestCase):
         ImageDraw.Draw(changed_tooltip).rectangle((81, 12, 104, 17), fill="#22e022")
         for result in (missing_tooltip, changed_tooltip, WgcCaptureError("frame đen"),
                        WgcCaptureError("frame cũ"), WgcCaptureError("mất HWND")):
-            with self.subTest(result=result), patch("app.background_click_screen_point") as click:
+            with self.subTest(result=result), patch("app.weapon_background_click") as click:
                 self.wgc.grab.side_effect = [result]
                 self.app._post_weapon_run.reset_mock()
                 self.app._auto_loop(self.cfg, self.target, self.stop, wgc=self.wgc)

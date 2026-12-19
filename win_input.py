@@ -682,6 +682,20 @@ def background_click_screen_point(hwnd: int, screen_x: int, screen_y: int, hold_
         return False
 
     cx, cy = _message_client_point(hwnd, screen_x, screen_y)
+    _post_left_click(hwnd, cx, cy, hold_sec)
+    return True
+
+
+def weapon_background_click(hwnd: int, x: int, y: int) -> str | None:
+    """Preserve the game's original ScreenToClient units even for a 96-DPI HWND."""
+    if not is_valid_window(hwnd):
+        return None
+    cx, cy = screen_to_client(hwnd, x, y)
+    lparam = _post_left_click(hwnd, cx, cy, 0.035)
+    return f"Click ngầm HWND={hwnd} screen=({x}, {y}) client=({cx}, {cy}) lParam=0x{lparam & 0xffffffff:08X}"
+
+
+def _post_left_click(hwnd: int, cx: int, cy: int, hold_sec: float) -> int:
     lparam = win32api.MAKELONG(cx & 0xFFFF, cy & 0xFFFF)
 
     win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
@@ -689,7 +703,7 @@ def background_click_screen_point(hwnd: int, screen_x: int, screen_y: int, hold_
     win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
     time.sleep(hold_sec)
     win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lparam)
-    return True
+    return lparam
 
 
 def background_move_screen_point(hwnd: int, screen_x: int, screen_y: int) -> bool:
@@ -1050,23 +1064,26 @@ def move_to(x: int, y: int) -> tuple[int, bool]:
 @contextmanager
 def temporary_cursor_position():
     """Borrow the pointer for a capture and yield to any manual movement."""
-    original = expected = win32api.GetCursorPos()
+    original = expected = get_physical_cursor_pos()
 
     def check() -> None:
-        if win32api.GetCursorPos() != expected:
-            raise ValueError("Chuột đã di chuyển trong lúc rê nhanh. Dừng để nhường chuột cho người dùng.")
+        actual = get_physical_cursor_pos()
+        if actual != expected:
+            raise ValueError(f"Chuột đã di chuyển trong lúc rê nhanh (đích={expected}, thực tế={actual}). "
+                             "Dừng để nhường chuột cho người dùng.")
 
     def move(x: int, y: int) -> None:
         nonlocal expected
         check()
-        win32api.SetCursorPos((x, y))
+        if not set_physical_cursor_pos(x, y):
+            raise ValueError(f"Không đặt được chuột tại {(x, y)} khi rê nhanh.")
         expected = (x, y)
 
     try:
         yield move, check
     finally:
-        if expected != original and win32api.GetCursorPos() == expected:
-            win32api.SetCursorPos(original)
+        if expected != original and get_physical_cursor_pos() == expected:
+            set_physical_cursor_pos(*original)
 
 
 def drag_and_drop(
