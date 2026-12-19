@@ -169,7 +169,7 @@ class AutoTayLuyenApp:
             ).pack(side=tk.RIGHT)
 
         saved_rect = load_game_window_rect()
-        save_txt = f"✔ Vị trí game ({saved_rect[0]},{saved_rect[1]})" if saved_rect else "📌 Lưu vị trí game"
+        save_txt = f"✔ Đã lưu ({saved_rect[0]},{saved_rect[1]})" if saved_rect else "📌 Lưu vị trí game"
         self.btn_snap_game = tk.Button(
             top,
             text="🧲 Căn giữa game",
@@ -819,7 +819,7 @@ class AutoTayLuyenApp:
         self.root.after(200, self._do_pick_click_point)
 
     def _do_pick_click_point(self) -> None:
-        pt = ScreenOverlaySelector(self.root, mode="point", use_root_coordinates=True).run()
+        pt = ScreenOverlaySelector(self.root, mode="point").run()
         # Lấy cửa sổ game ngay dưới điểm vừa chọn trước khi hiện lại tool
         detected_hwnd, detected_title = (None, "")
         if pt is not None:
@@ -848,7 +848,7 @@ class AutoTayLuyenApp:
 
     def _do_pick_scan_region(self) -> None:
         reg = ScreenOverlaySelector(
-            self.root, mode="region", use_root_coordinates=True,
+            self.root, mode="region",
             prompt="Khoanh trọn 5 OPT xanh và kỹ năng xanh cuối cùng. Esc để hủy.",
         ).run()
         self.root.deiconify()
@@ -881,7 +881,7 @@ class AutoTayLuyenApp:
 
     def _do_pick_weapon_hover(self) -> None:
         point = ScreenOverlaySelector(
-            self.root, mode="point", use_root_coordinates=True,
+            self.root, mode="point",
             prompt="Chọn biểu tượng vũ khí để tự rê chuột hiện tooltip. Esc để hủy.",
         ).run()
         self.root.deiconify()
@@ -1781,7 +1781,7 @@ class AutoTayLuyenApp:
             return
         save_game_window_rect(rect)
         x, y, w, h = rect
-        self.btn_save_game_pos.configure(text=f"✔ Vị trí game ({x},{y})", bg="#15803d")
+        self.btn_save_game_pos.configure(text=f"✔ Đã lưu ({x},{y})", bg="#15803d")
         msg = f"Đã lưu vị trí chuẩn cửa sổ game: X={x}, Y={y}, {w}×{h} (dùng chung cho cả Mua Shop & Tẩy Tứ Linh)."
         self._log(msg)
         self.bag_tab._log(msg)

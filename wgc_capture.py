@@ -12,7 +12,7 @@ import win32gui
 import win32process
 from PIL import Image
 
-from win_input import get_client_screen_rect
+from win_input import get_client_screen_rect, get_window_info
 
 
 Rect = tuple[int, int, int, int]
@@ -23,15 +23,6 @@ POLL_INTERVAL = 0.015
 
 class WgcCaptureError(ValueError):
     pass
-
-
-class WINDOWINFO(ctypes.Structure):
-    _fields_ = (
-        ("cbSize", wintypes.DWORD), ("rcWindow", wintypes.RECT), ("rcClient", wintypes.RECT),
-        ("dwStyle", wintypes.DWORD), ("dwExStyle", wintypes.DWORD), ("dwWindowStatus", wintypes.DWORD),
-        ("cxWindowBorders", wintypes.UINT), ("cyWindowBorders", wintypes.UINT),
-        ("atomWindowType", wintypes.ATOM), ("wCreatorVersion", wintypes.WORD),
-    )
 
 
 @dataclass(frozen=True)
@@ -50,11 +41,10 @@ def _geometry(hwnd: int) -> WindowGeometry:
     if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
         raise WgcCaptureError(f"WGC: cửa sổ HWND={hwnd} đã đóng, bị ẩn hoặc đang thu nhỏ.")
     thread_id, process_id = win32process.GetWindowThreadProcessId(hwnd)
-    info = WINDOWINFO(cbSize=ctypes.sizeof(WINDOWINFO))
-    get_info = ctypes.windll.user32.GetWindowInfo
-    get_info.argtypes = (wintypes.HWND, ctypes.POINTER(WINDOWINFO))
-    if not get_info(hwnd, ctypes.byref(info)):
-        raise WgcCaptureError(f"WGC: không đo được khung client vật lý của HWND={hwnd}.")
+    try:
+        info = get_window_info(hwnd)
+    except OSError as exc:
+        raise WgcCaptureError(f"WGC: không đo được khung client vật lý của HWND={hwnd}.") from exc
     client = _xywh(info.rcClient)
     bounds = wintypes.RECT()
     dwm_get_attribute = ctypes.windll.dwmapi.DwmGetWindowAttribute

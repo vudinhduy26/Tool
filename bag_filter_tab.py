@@ -10,7 +10,6 @@ from typing import Callable, Optional, Tuple
 import winsound
 
 import cv2
-import mss
 import numpy as np
 import win32api
 import win32con
@@ -21,7 +20,11 @@ from app_logger import LOGS_DIR, write_log
 
 MAX_SKILL_LEVEL = 3  # Cấp kỹ năng phái trên trang bị cao nhất là +3
 RANDOM_OPT_COUNT = 4  # Số dòng opt ngẫu nhiên trên trang bị (chỉ các dòng này được xét điều kiện thuộc tính)
-from bag_config import ALL_12_SECTS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR, compute_grid_centers, default_hoa_son_bag_rules
+from bag_config import (
+    ALL_12_SECTS, POINT_LABELS, REGION_LABELS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR,
+    compute_grid_centers, contains_region, default_hoa_son_bag_rules, pixel_region,
+    to_client_coordinates, to_screen_pixels, visible_on_monitors,
+)
 from config import MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import (
     EvaluationResult, evaluate_ocr_lines, extract_numbers,
@@ -40,23 +43,20 @@ from win_input import (
     capture_window_screen_region,
     click_at,
     drag_and_drop,
+    enable_thread_dpi_awareness,
     find_tngh_game_hwnd,
-    find_window_by_title,
-    get_game_scale_factors,
+    get_monitor_rects,
+    get_monitor_scale,
+    get_physical_client_rect,
+    get_physical_cursor_pos,
     get_virtual_screen_rect,
-    get_window_at_point,
-    is_valid_window,
-    list_visible_windows,
+    get_window_rect,
+    load_ref_client_rect,
     move_to,
-    pick_and_place,
     press_vk,
-    resolve_game_point,
-    resolve_game_region,
     right_click,
     scroll_at,
     snap_game_window,
-    to_ref_point,
-    to_ref_region,
     select_all_and_type_number,
 )
 
@@ -109,6 +109,7 @@ class BagFilterTab(ttk.Frame):
         self.ocr = ocr
         self._on_before_start = on_before_start
         self.config = BagFilterConfig.load()
+        self.config.migrate_coordinates(load_ref_client_rect())
 
         self._running = False
         self._stop_event = threading.Event()
@@ -121,7 +122,7 @@ class BagFilterTab(ttk.Frame):
         self._destroyed_count = 0
         self._empty_count = 0
         self._destroy_mode_active = False
-        self._target_hwnd: Optional[int] = None
+        self._run_geometry: tuple[int, tuple[int, int, int, int]] | None = None
         self._last_hover_pt: Tuple[int, int] = (0, 0)
         self._expected_mouse_pos: Optional[Tuple[int, int]] = None
         self._last_bot_move_ts: float = 0.0
@@ -770,23 +771,45 @@ class BagFilterTab(ttk.Frame):
 
     def _refresh_labels(self) -> None:
         c = self.config
-        self._set_reg_lbl(self.lbl_bag_grid, c.bag_grid_region, required=True)
+        hwnd = self._resolve_game_hwnd()
+        client = get_physical_client_rect(hwnd) if hwnd else None
+
+        def display(target):
+            return to_screen_pixels(target, client) if target is not None and client else None
+
+        self._set_reg_lbl(self.lbl_bag_grid, display(c.bag_grid_region), required=True)
+        if c.bag_grid_region is not None and not client:
+            self.lbl_bag_grid.configure(text="Đã lưu · mở game để xem pixel", foreground="#475569")
+        elif client and c.bag_grid_region is not None:
+            try:
+                self._validate_coordinate(REGION_LABELS["bag_grid_region"], display(c.bag_grid_region), client, get_monitor_rects())
+            except ValueError:
+                self.lbl_bag_grid.configure(text="Ngoài màn hình/client · chọn lại lưới", foreground="#b91c1c")
         bag_tpl = TEMPLATES_DIR / "bag_title.png"
         shop_tpl = TEMPLATES_DIR / "shop_title.png"
+        bag_title = display(c.bag_title_target)
+        shop_title = display(c.shop_title_target)
         self.lbl_bag_title.configure(
-            text=f"OK ({c.bag_title_target[0]},{c.bag_title_target[1]})" if (c.bag_title_target and bag_tpl.exists()) else "(Chưa lưu)",
+            text=f"OK {bag_title} px" if bag_title and bag_tpl.exists() else "(Chưa lưu)" if not c.bag_title_target else "(Đã lưu)",
             foreground="#15803d" if (c.bag_title_target and bag_tpl.exists()) else "#475569",
         )
         self.lbl_shop_title.configure(
-            text=f"OK ({c.shop_title_target[0]},{c.shop_title_target[1]})" if (c.shop_title_target and shop_tpl.exists()) else "(Chưa lưu)",
+            text=f"OK {shop_title} px" if shop_title and shop_tpl.exists() else "(Chưa lưu)" if not c.shop_title_target else "(Đã lưu)",
             foreground="#15803d" if (c.shop_title_target and shop_tpl.exists()) else "#475569",
         )
-        self._set_pt_lbl(self.lbl_sort_btn, c.sort_btn_point, required=False)
-        self._set_pt_lbl(self.lbl_destroy_btn, c.destroy_btn_point, required=True)
-        self._set_pt_lbl(self.lbl_destroy_confirm, c.destroy_confirm_point, required=False)
-        self._set_reg_lbl(self.lbl_keep_grid, c.keep_grid_region, required=False)
-        self._set_pt_lbl(self.lbl_buy_qty_pt, c.buy_qty_point, required=False)
-        self._set_pt_lbl(self.lbl_buy_cf_pt, c.buy_confirm_point, required=False)
+        for label, saved, required in (
+            (self.lbl_sort_btn, c.sort_btn_point, False),
+            (self.lbl_destroy_btn, c.destroy_btn_point, True),
+            (self.lbl_destroy_confirm, c.destroy_confirm_point, False),
+            (self.lbl_buy_qty_pt, c.buy_qty_point, False),
+            (self.lbl_buy_cf_pt, c.buy_confirm_point, False),
+        ):
+            self._set_pt_lbl(label, display(saved), required)
+            if saved is not None and client is None:
+                label.configure(text="(Đã lưu)", foreground="#475569")
+        self._set_reg_lbl(self.lbl_keep_grid, display(c.keep_grid_region), required=False)
+        if c.keep_grid_region is not None and client is None:
+            self.lbl_keep_grid.configure(text="(Đã lưu)", foreground="#475569")
         self._refresh_shop_items_list()
 
     def _refresh_shop_items_list(self) -> None:
@@ -794,20 +817,21 @@ class BagFilterTab(ttk.Frame):
         c = self.config
         if c.shop_items and c.current_shop_index >= len(c.shop_items):
             c.current_shop_index = 0
+        hwnd = self._resolve_game_hwnd()
+        client = get_physical_client_rect(hwnd) if hwnd else None
         for idx, item in enumerate(c.shop_items):
             prefix = "▶ " if idx == c.current_shop_index else "  "
-            self.lst_shop_items.insert(
-                tk.END, f"{prefix}{idx + 1}. {item.name}  (X={item.point[0]}, Y={item.point[1]})"
-            )
+            position = f"  {to_screen_pixels(item.point, client)} px" if client else ""
+            self.lst_shop_items.insert(tk.END, f"{prefix}{idx + 1}. {item.name}{position}")
 
     def _add_shop_item(self) -> None:
-        def cb(pt: Tuple[int, int]) -> None:
+        def cb(pt: Tuple[float, float]) -> None:
             num = len(self.config.shop_items) + 1
             self.config.shop_items.append(ShopItemTarget(name=f"Món #{num}", point=pt))
             if len(self.config.shop_items) == 1:
                 self.config.current_shop_index = 0
                 self.config.buy_btn_point = pt
-            self._log(f"Đã thêm Món #{num} vào hàng đợi Thương Thành: X={pt[0]}, Y={pt[1]}")
+            self._log(f"Đã thêm Món #{num} vào hàng đợi Thương Thành tại {self._pt(pt)} px.")
 
         self._pick_point(cb)
 
@@ -831,7 +855,7 @@ class BagFilterTab(ttk.Frame):
         self._refresh_shop_items_list()
         self.sync_ui_to_config()
 
-    def _get_current_buy_point(self) -> Optional[Tuple[int, int]]:
+    def _get_current_buy_point(self) -> Optional[Tuple[float, float]]:
         c = self.config
         if c.shop_items and 0 <= c.current_shop_index < len(c.shop_items):
             return c.shop_items[c.current_shop_index].point
@@ -840,14 +864,14 @@ class BagFilterTab(ttk.Frame):
     @staticmethod
     def _set_pt_lbl(lbl: ttk.Label, pt: Optional[Tuple[int, int]], required: bool) -> None:
         if pt:
-            lbl.configure(text=f"X={pt[0]}, Y={pt[1]}", foreground="#15803d")
+            lbl.configure(text=f"X={pt[0]}, Y={pt[1]} px", foreground="#15803d")
         else:
             lbl.configure(text="Chưa chọn" if required else "(Tùy chọn)", foreground="#b91c1c" if required else "#475569")
 
     @staticmethod
     def _set_reg_lbl(lbl: ttk.Label, reg: Optional[Tuple[int, int, int, int]], required: bool) -> None:
         if reg:
-            lbl.configure(text=f"X={reg[0]}, Y={reg[1]}, {reg[2]}×{reg[3]}", foreground="#15803d")
+            lbl.configure(text=f"X={reg[0]}, Y={reg[1]}, {reg[2]}×{reg[3]} px", foreground="#15803d")
         else:
             lbl.configure(text="Chưa chọn" if required else "(Chưa chọn)", foreground="#b91c1c" if required else "#475569")
 
@@ -861,64 +885,148 @@ class BagFilterTab(ttk.Frame):
         self.root.iconify()
         self.root.after(200, lambda: self._run_picker("point", callback))
 
-    def _pt(self, pt: Tuple[int, int]) -> Tuple[int, int]:
-        return resolve_game_point(pt, self._resolve_game_hwnd())
+    def _game_geometry(self) -> tuple[int, tuple[int, int, int, int]]:
+        pinned = self._run_geometry
+        hwnd = pinned[0] if pinned else self._resolve_game_hwnd()
+        client = get_physical_client_rect(hwnd) if hwnd else None
+        if not client:
+            raise ValueError("Không đọc được vùng client game. Hãy mở cửa sổ game và thử lại.")
+        if pinned and client != pinned[1]:
+            raise ValueError("Vị trí hoặc kích thước game đã đổi. Hãy kiểm tra lưới Túi B trước khi bắt đầu lại.")
+        return hwnd, client
 
-    def _reg(self, reg: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
-        return resolve_game_region(reg, self._resolve_game_hwnd())
+    def _check_coordinates(self, client, fields, *, shop_items=False) -> None:
+        monitors = get_monitor_rects()
+        for field_name in fields:
+            target = getattr(self.config, field_name)
+            if target is not None:
+                label = POINT_LABELS.get(field_name) or REGION_LABELS[field_name]
+                self._validate_coordinate(label, to_screen_pixels(target, client), client, monitors)
+        if shop_items:
+            for item in self.config.shop_items:
+                self._validate_coordinate(f"Món '{item.name}'", to_screen_pixels(item.point, client), client, monitors)
 
-    def _run_picker(self, mode: str, callback, convert_to_ref: bool = True) -> None:
-        res = ScreenOverlaySelector(self.root, mode=mode).run()
-        self.root.deiconify()
-        if res is not None:
-            if convert_to_ref:
-                hwnd = self._resolve_game_hwnd()
-                res = to_ref_point(res, hwnd) if mode == "point" else to_ref_region(res, hwnd)
-            callback(res)
+    def _coordinate_warning(self, message: str) -> None:
+        self._log(f"⚠ {message}")
+        messagebox.showwarning("Kiểm tra tọa độ Túi B", message, parent=self.root)
+
+    def _arrange_coordinate_fields(self) -> list[str]:
+        fields = ["bag_title_target", "shop_title_target"]
+        if self.config.shop_title_target:
+            fields.append("shop_tab_point")
+        return fields
+
+    def _buy_coordinate_fields(self) -> list[str]:
+        fields = ["buy_qty_point", "buy_confirm_point"]
+        if not self.config.shop_items:
+            fields.append("buy_btn_point")
+        return fields
+
+    def _check_start_coordinates(self, client) -> None:
+        c = self.config
+        fields = ["bag_grid_region", "destroy_btn_point", "destroy_confirm_point"]
+        if c.page_mode == "sort":
+            fields.append("sort_btn_point")
+        if c.keep_move_mode != "leave":
+            fields.append("keep_grid_region")
+        if c.tooltip_mode == "fixed":
+            fields.append("tooltip_fixed_region")
+        if c.auto_arrange_windows:
+            fields.extend(self._arrange_coordinate_fields())
+        if c.auto_buy_enabled:
+            fields.extend(self._buy_coordinate_fields())
+        self._check_coordinates(client, fields, shop_items=c.auto_buy_enabled)
+
+    def _log_start_geometry(self, hwnd, client) -> None:
+        monitors = " ".join(f"{w}x{h}@({x},{y})" for x, y, w, h in get_monitor_rects())
+        scale = get_monitor_scale(hwnd)
+        dpi = f"{round(96 * scale / 100)} ({scale}%)" if scale else "?"
+        grid = to_screen_pixels(self.config.bag_grid_region, client)
+        self._log(f"[Tọa độ px] Màn hình={monitors} | DPI màn hình game={dpi} | "
+                  f"HWND={hwnd} cửa sổ={get_window_rect(hwnd)} client={client} | lưới Túi B={grid}")
+
+    def _pt(self, pt: Tuple[float, float]) -> Tuple[int, int]:
+        return to_screen_pixels(pt, self._game_geometry()[1])
+
+    def _reg(self, reg: Tuple[float, float, float, float]) -> Tuple[int, int, int, int]:
+        return to_screen_pixels(reg, self._game_geometry()[1])
+
+    @staticmethod
+    def _validate_coordinate(label, target, client, monitors) -> None:
+        region = pixel_region(target)
+        if not contains_region(client, region) or not visible_on_monitors(region, monitors):
+            raise ValueError(
+                f"{label} {target} px nằm ngoài vùng hiển thị của game. "
+                "Hãy chọn lại vùng/nút trên máy này."
+            )
+
+    def _run_picker(self, mode: str, callback, *, raw_pixels: bool = False) -> None:
+        try:
+            before = self._game_geometry()
+            res = ScreenOverlaySelector(self.root, mode=mode).run()
+            if res is None:
+                return
+            after = self._game_geometry()
+            if before != after:
+                raise ValueError("Vùng client game đã đổi lúc chọn. Hãy mở lại vùng chọn khi game đã ổn định.")
+            _, client = after
+            self._validate_coordinate("Vùng chọn", res, client, get_monitor_rects())
+            if raw_pixels:
+                callback(res, client)
+            else:
+                callback(to_client_coordinates(res, client))
             self._refresh_labels()
             self.sync_ui_to_config()
+        except ValueError as exc:
+            self._coordinate_warning(str(exc))
+        finally:
+            self.root.deiconify()
 
     def _pick_bag_grid(self) -> None:
         self._pick_region(lambda r: setattr(self.config, "bag_grid_region", r))
 
     def _save_bag_title_template(self) -> None:
-        def cb(raw_reg: Tuple[int, int, int, int]) -> None:
+        def cb(raw_reg, client) -> None:
             TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
             img = self.ocr.capture_region(raw_reg)
-            sx, sy = get_game_scale_factors(self._resolve_game_hwnd())
+            sx, sy = self._title_template_scale(client)
             if abs(sx - 1.0) > 0.02 or abs(sy - 1.0) > 0.02:
                 img = img.resize((max(12, int(round(img.width / sx))), max(10, int(round(img.height / sy)))), Image.Resampling.LANCZOS)
             img.save(TEMPLATES_DIR / "bag_title.png")
             cx, cy = raw_reg[0] + raw_reg[2] // 2, raw_reg[1] + raw_reg[3] // 2
-            ref_pt = to_ref_point((cx, cy), self._resolve_game_hwnd())
-            self.config.bag_title_target = ref_pt
-            self._log(f"Đã lưu mẫu thanh tiêu đề Túi B (tương đối khung game: {ref_pt}).")
+            self.config.bag_title_target = to_client_coordinates((cx, cy), client)
+            self._log(f"Đã lưu mẫu thanh tiêu đề Túi B tại {(cx, cy)} px.")
 
         self.root.iconify()
-        self.root.after(200, lambda: self._run_picker("region", cb, convert_to_ref=False))
+        self.root.after(200, lambda: self._run_picker("region", cb, raw_pixels=True))
 
     def _save_shop_title_template(self) -> None:
-        def cb(raw_reg: Tuple[int, int, int, int]) -> None:
+        def cb(raw_reg, client) -> None:
             TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
             img = self.ocr.capture_region(raw_reg)
-            sx, sy = get_game_scale_factors(self._resolve_game_hwnd())
+            sx, sy = self._title_template_scale(client)
             if abs(sx - 1.0) > 0.02 or abs(sy - 1.0) > 0.02:
                 img = img.resize((max(12, int(round(img.width / sx))), max(10, int(round(img.height / sy)))), Image.Resampling.LANCZOS)
             img.save(TEMPLATES_DIR / "shop_title.png")
             cx, cy = raw_reg[0] + raw_reg[2] // 2, raw_reg[1] + raw_reg[3] // 2
-            ref_pt = to_ref_point((cx, cy), self._resolve_game_hwnd())
-            self.config.shop_title_target = ref_pt
-            self._log(f"Đã lưu mẫu thanh tiêu đề Shop J (tương đối khung game: {ref_pt}).")
+            self.config.shop_title_target = to_client_coordinates((cx, cy), client)
+            self._log(f"Đã lưu mẫu thanh tiêu đề Shop J tại {(cx, cy)} px.")
 
         self.root.iconify()
-        self.root.after(200, lambda: self._run_picker("region", cb, convert_to_ref=False))
+        self.root.after(200, lambda: self._run_picker("region", cb, raw_pixels=True))
 
     def _pick_shop_tab_pt(self) -> None:
-        def cb(pt: Tuple[int, int]) -> None:
+        def cb(pt: Tuple[float, float]) -> None:
             self.config.shop_tab_point = pt
-            self._log(f"Đã lưu tọa độ tab SET PHƯỢC HỒN trong Shop J: X={pt[0]}, Y={pt[1]}.")
+            self._log(f"Đã lưu tab SET PHƯỢC HỒN trong Shop J tại {self._pt(pt)} px.")
 
         self._pick_point(cb)
+
+    @staticmethod
+    def _title_template_scale(client) -> tuple[float, float]:
+        # The PNGs are still shared with the Tứ Linh tab in the legacy template size.
+        _, _, ref_w, ref_h = load_ref_client_rect()
+        return client[2] / ref_w, client[3] / ref_h
 
     def _find_template_on_game(self, tpl_path, threshold: float = 0.76) -> Optional[Tuple[int, int, float]]:
         """Tìm ảnh mẫu (thanh tiêu đề Túi B hoặc Shop J) trong cửa sổ game bằng OpenCV matchTemplate."""
@@ -928,17 +1036,12 @@ class BagFilterTab(ttk.Frame):
             tpl_bgr = cv2.imread(str(tpl_path))
             if tpl_bgr is None:
                 return None
-            hwnd = self._resolve_game_hwnd()
-            sx, sy = get_game_scale_factors(hwnd)
+            _, cap_reg = self._game_geometry()
+            sx, sy = self._title_template_scale(cap_reg)
             if abs(sx - 1.0) > 0.02 or abs(sy - 1.0) > 0.02:
                 nw = max(12, int(round(tpl_bgr.shape[1] * sx)))
                 nh = max(10, int(round(tpl_bgr.shape[0] * sy)))
                 tpl_bgr = cv2.resize(tpl_bgr, (nw, nh), interpolation=cv2.INTER_AREA if sx < 1.0 else cv2.INTER_CUBIC)
-            if is_valid_window(hwnd):
-                gl, gt, gr, gb = win32gui.GetWindowRect(int(hwnd))
-                cap_reg = (int(gl), int(gt), max(100, int(gr - gl)), max(100, int(gb - gt)))
-            else:
-                cap_reg = get_virtual_screen_rect()
             screen_img = self.ocr.capture_region(cap_reg)
             scr_bgr = cv2.cvtColor(np.array(screen_img.convert("RGB")), cv2.COLOR_RGB2BGR)
             th, tw = tpl_bgr.shape[:2]
@@ -992,15 +1095,29 @@ class BagFilterTab(ttk.Frame):
         else:
             self.root.after(0, lambda lb=label, sc=score: self._log(f"✔ {lb} đã nằm đúng vị trí chuẩn ({sc:.2f})."))
 
-    def _ensure_bag_and_shop_positioned(self) -> None:
+    def _ensure_bag_and_shop_positioned(self, *, starting_auto: bool = False) -> None:
         c = self.config
+        hwnd, client = self._game_geometry()
         if not c.auto_arrange_windows:
+            if starting_auto:
+                self._check_start_coordinates(client)
+                self._run_geometry = (hwnd, client)
             return
-        ok_win, msg_win = snap_game_window(self._resolve_game_hwnd())
-        if ok_win:
-            self.root.after(0, lambda m=msg_win: self._log(f"🧲 {m}"))
-            if self._stop_event.wait(0.20):
-                return
+        # Fullscreen and maximized windows already occupy their monitor.
+        fullscreen = any(contains_region(client, monitor) for monitor in get_monitor_rects())
+        maximized = not fullscreen and win32gui.GetWindowPlacement(hwnd)[1] == win32con.SW_SHOWMAXIMIZED
+        if not fullscreen and not maximized:
+            ok_win, msg_win = snap_game_window(hwnd)
+            if ok_win:
+                self.root.after(0, lambda m=msg_win: self._log(f"🧲 {m}"))
+                if self._stop_event.wait(0.20):
+                    return
+        hwnd, client = self._game_geometry()
+        if starting_auto:
+            self._check_start_coordinates(client)
+            self._run_geometry = (hwnd, client)
+        else:
+            self._check_coordinates(client, self._arrange_coordinate_fields())
         self._ensure_single_panel("Túi B", "bag_title.png", c.bag_title_target, "B")
         if self._stop_event.is_set():
             return
@@ -1027,7 +1144,7 @@ class BagFilterTab(ttk.Frame):
             self._ensure_bag_and_shop_positioned()
             self.root.after(0, lambda: (self.root.deiconify(), self._log("Đã test xong căn chỉnh Túi B & Shop J.")))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._start_test_worker(worker, restore_window=True)
 
     def _pick_sort_btn(self) -> None:
         self._pick_point(lambda p: setattr(self.config, "sort_btn_point", p))
@@ -1037,11 +1154,19 @@ class BagFilterTab(ttk.Frame):
         if not self.config.bag_grid_region:
             messagebox.showwarning("Chưa chọn lưới", "Hãy chọn Lưới Túi B trước.")
             return
-        rx, ry, rw, rh = self._reg(self.config.bag_grid_region)
-        mx, my = rx + rw // 2, ry + rh // 2
         n = self.config.scroll_notches
-        self._log(f"Test lăn chuột xuống {n} nấc tại ({mx}, {my}) sau 1 giây...")
-        self.root.after(1000, lambda: scroll_at(mx, my, -n))
+
+        def scroll() -> None:
+            try:
+                _, client = self._game_geometry()
+                self._check_coordinates(client, ["bag_grid_region"])
+                rx, ry, rw, rh = to_screen_pixels(self.config.bag_grid_region, client)
+                scroll_at(rx + rw // 2, ry + rh // 2, -n)
+            except ValueError as exc:
+                self._coordinate_warning(str(exc))
+
+        self._log(f"Test lăn chuột xuống {n} nấc tại lưới Túi B sau 1 giây...")
+        self.root.after(1000, scroll)
 
     def _pick_fixed_tooltip(self) -> None:
         def cb(r) -> None:
@@ -1159,17 +1284,10 @@ class BagFilterTab(ttk.Frame):
         if c.tooltip_mode == "fixed" and c.tooltip_fixed_region:
             return self._reg(c.tooltip_fixed_region)
 
-        # Ưu tiên giới hạn khung tooltip trong chính cửa sổ game (vì game ép tooltip không tràn khỏi đáy cửa sổ game)
-        hwnd = self._resolve_game_hwnd()
-        if is_valid_window(hwnd):
-            b_left, b_top, b_right, b_bottom = win32gui.GetWindowRect(int(hwnd))
-            b_bottom -= 8
-        else:
-            v_left, v_top, v_width, v_height = get_virtual_screen_rect()
-            b_left, b_top, b_right, b_bottom = v_left, v_top, v_left + v_width, v_top + v_height
-
-        w = c.tooltip_width
-        h = c.tooltip_height
+        _, (b_left, b_top, client_width, client_height) = self._game_geometry()
+        b_right, b_bottom = b_left + client_width, b_top + client_height
+        w = min(c.tooltip_width, client_width)
+        h = min(c.tooltip_height, client_height)
         if c.tooltip_mode == "right":
             rx = slot_x + 14
         else:
@@ -1184,29 +1302,28 @@ class BagFilterTab(ttk.Frame):
     # ---------------- Background / Foreground Unified Input ----------------
 
     def _resolve_game_hwnd(self) -> Optional[int]:
-        # Luôn tìm chính xác client game xajh.exe (tuyệt đối không nhầm File Explorer / Chrome / Antigravity...)
-        hwnd = find_tngh_game_hwnd()
-        if hwnd:
-            self._target_hwnd = hwnd
-            try:
-                self.config.target_window_title = win32gui.GetWindowText(int(hwnd)) or ""
-            except Exception:
-                pass
-            return hwnd
-        return None
+        return find_tngh_game_hwnd()
 
     def _use_bg(self) -> Optional[int]:
         if not self.config.background_mode:
             return None
-        return self._resolve_game_hwnd()
+        return self._game_geometry()[0]
 
     def _grab_region(self, reg: Tuple[int, int, int, int]) -> Image.Image:
-        hwnd = self._use_bg()
-        if hwnd:
+        hwnd, _ = self._game_geometry()
+        if self.config.background_mode:
             img = capture_window_screen_region(hwnd, reg)
-            if img is not None:
+            if img is not None and img.size == reg[2:]:
                 return img
         return self.ocr.capture_region(reg)
+
+    def _input_window(self, *points: tuple[int, int]) -> int | None:
+        hwnd, client = self._game_geometry()
+        for point in points:
+            region = pixel_region(point)
+            if not contains_region(client, region) or not visible_on_monitors(region, get_monitor_rects()):
+                raise ValueError(f"Điểm chuột {point} px nằm ngoài màn hình/client game. Hãy kiểm tra lưới và nút đã chọn.")
+        return hwnd if self.config.background_mode else None
 
     def _record_bot_mouse(self, x: int, y: int) -> None:
         self._expected_mouse_pos = (int(x), int(y))
@@ -1218,7 +1335,7 @@ class BagFilterTab(ttk.Frame):
         if time.perf_counter() - self._last_bot_move_ts < 0.04:
             return False
         try:
-            cx, cy = win32api.GetCursorPos()
+            cx, cy = get_physical_cursor_pos()
             ex, ey = self._expected_mouse_pos
             return abs(cx - ex) > 18 or abs(cy - ey) > 18
         except Exception:
@@ -1242,19 +1359,23 @@ class BagFilterTab(ttk.Frame):
                 foreground="#d97706",
             ),
         )
-        self.root.after(0, lambda s=idle_sec: self._log(f"⏸ Phát hiện bạn đang dùng chuột → Nhường chuột (tự chạy lại sau {s:g}s rảnh)..."))
-
         try:
-            last_x, last_y = win32api.GetCursorPos()
+            last_x, last_y = get_physical_cursor_pos()
         except Exception:
             last_x, last_y = 0, 0
+        expected = self._expected_mouse_pos
+        actual = (last_x, last_y)
+        self.root.after(0, lambda: self._log(
+            f"⏸ Nhường chuột sau khi con trỏ đổi từ {expected} sang {actual} px. "
+            f"Tự chạy lại sau {idle_sec:g}s rảnh."
+        ))
         last_activity = time.perf_counter()
 
         while not self._stop_event.is_set():
             if self._stop_event.wait(0.12):
                 return True
             try:
-                cx, cy = win32api.GetCursorPos()
+                cx, cy = get_physical_cursor_pos()
                 btn_down = (win32api.GetAsyncKeyState(0x01) < 0) or (win32api.GetAsyncKeyState(0x02) < 0)
             except Exception:
                 cx, cy, btn_down = last_x, last_y, False
@@ -1294,17 +1415,33 @@ class BagFilterTab(ttk.Frame):
                 return True
         return False
 
-    def _do_move(self, x: int, y: int) -> None:
-        self._last_hover_pt = (int(x), int(y))
-        hwnd = self._use_bg()
+    def _do_move(self, x: int, y: int, *, diagnose: bool = False) -> None:
+        hwnd = self._input_window((x, y))
+        target = (x, y)
         if hwnd:
-            background_move_screen_point(hwnd, x, y)
+            delivered = background_move_screen_point(hwnd, x, y)
+            if diagnose:
+                self._log_test_move(target, f"PostMessage(WM_MOUSEMOVE)={int(delivered)}", get_physical_cursor_pos())
+            if not delivered:
+                raise ValueError(f"Không gửi được WM_MOUSEMOVE tại {target} px.")
         else:
-            move_to(x, y)
-            self._record_bot_mouse(x, y)
+            sent, positioned = move_to(x, y)
+            actual = get_physical_cursor_pos()
+            results = f"SendInput={sent}/1, SetPhysicalCursorPos={int(positioned)}"
+            if diagnose:
+                self._log_test_move(target, results, actual)
+            if actual != target:
+                raise ValueError(f"Đích chuột={target} px, con trỏ thực={actual} px ({results}). Hãy kiểm tra lại phiên điều khiển chuột.")
+            self._record_bot_mouse(*actual)
+        self._last_hover_pt = target
+
+    def _log_test_move(self, target, results: str, actual) -> None:
+        screens = " ".join(f"{w}x{h}@({x},{y})" for x, y, w, h in get_monitor_rects())
+        self.root.after(0, self._log, f"[Test ô #1] Màn hình={screens} | đích={target} px | "
+                                     f"{results} | con trỏ sau di={actual} px")
 
     def _do_click(self, x: int, y: int) -> None:
-        hwnd = self._use_bg()
+        hwnd = self._input_window((x, y))
         if hwnd:
             background_click_screen_point(hwnd, x, y)
         else:
@@ -1312,18 +1449,18 @@ class BagFilterTab(ttk.Frame):
             self._record_bot_mouse(x, y)
 
     def _do_right_click(self) -> None:
-        hwnd = self._use_bg()
+        hwnd = self._input_window()
         if hwnd:
             lx, ly = self._last_hover_pt
             if lx == 0 and ly == 0 and self.config.bag_grid_region:
-                rx, ry, rw, rh = self.config.bag_grid_region
+                rx, ry, rw, rh = self._reg(self.config.bag_grid_region)
                 lx, ly = rx + rw // 2, ry + rh // 2
             background_right_click_screen_point(hwnd, lx, ly)
         else:
             right_click()
 
     def _do_drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
-        hwnd = self._use_bg()
+        hwnd = self._input_window((x1, y1), (x2, y2))
         if hwnd:
             background_drag_screen_points(hwnd, x1, y1, x2, y2)
         else:
@@ -1331,18 +1468,23 @@ class BagFilterTab(ttk.Frame):
             self._record_bot_mouse(x2, y2)
 
     def _do_press_vk(self, vk: int) -> None:
-        hwnd = self._use_bg()
+        hwnd = self._input_window()
         if hwnd:
             background_press_vk(hwnd, vk)
         else:
             press_vk(vk)
 
     def _do_type_number(self, num_str: str) -> None:
-        hwnd = self._use_bg()
+        hwnd = self._input_window()
         if hwnd:
             background_type_number(hwnd, num_str)
         else:
             select_all_and_type_number(num_str)
+
+    def _do_scroll(self, x: int, y: int, notches: int) -> None:
+        self._input_window((x, y))
+        scroll_at(x, y, notches)
+        self._record_bot_mouse(x, y)
 
     def _count_filled_visible_slots(
         self, region: Tuple[int, int, int, int], rows: int, cols: int
@@ -1479,14 +1621,18 @@ class BagFilterTab(ttk.Frame):
         if not self.config.bag_grid_region:
             messagebox.showwarning("Chưa chọn lưới", "Hãy bấm 'Chọn lưới Túi B' trước.")
             return
-        centers = compute_grid_centers(self._reg(self.config.bag_grid_region), self.config.bag_rows, self.config.bag_cols)
-        sx, sy = centers[0]
+        fields = ["bag_grid_region"]
+        if self.config.tooltip_mode == "fixed":
+            fields.append("tooltip_fixed_region")
+        bg = self.config.background_mode
+        try:
+            _, client = self._game_geometry()
+            self._check_coordinates(client, fields)
+        except ValueError as exc:
+            self._coordinate_warning(str(exc))
+            return
         wait_s = self.config.hover_delay
-        bg = self._use_bg() is not None
-        if bg:
-            self._log(f"Đang test NGẦM (không chiếm chuột) ô #1 ({sx}, {sy}), đợi {wait_s:.2f}s...")
-        else:
-            self._log(f"Đang ẩn tool, rê chuột vào ô #1 ({sx}, {sy}) và đợi {wait_s:.2f}s...")
+        if not bg:
             self.root.iconify()
 
         def worker() -> None:
@@ -1494,11 +1640,22 @@ class BagFilterTab(ttk.Frame):
                 time.sleep(0.25)
                 bring_window_to_front(self._resolve_game_hwnd())
                 time.sleep(0.25)
-            self._do_move(sx + 2, sy)
+            geometry = self._game_geometry()
+            _, client = geometry
+            self._check_coordinates(client, fields)
+            grid = to_screen_pixels(self.config.bag_grid_region, client)
+            sx, sy = compute_grid_centers(grid, self.config.bag_rows, self.config.bag_cols)[0]
+            self.root.after(0, lambda: self._log(f"[Test ô #1] Rê tại {(sx, sy)} px, lưới={grid} px."))
+            self._do_move(min(grid[0] + grid[2] - 1, sx + 2), sy, diagnose=True)
             time.sleep(0.03)
-            self._do_move(sx, sy)
+            self._do_move(sx, sy, diagnose=True)
             time.sleep(wait_s)
+            if self._game_geometry() != geometry:
+                raise ValueError("Vị trí game đã đổi trong khi test. Hãy thử lại.")
+            if not bg and (actual := get_physical_cursor_pos()) != (sx, sy):
+                raise ValueError(f"Con trỏ đã đổi sang {actual} px sau khi rê tới {(sx, sy)} px. Hãy giữ yên chuột khi test.")
             tt_reg = self._compute_tooltip_region(sx, sy)
+            self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, client, get_monitor_rects())
             raw_img = self._grab_region(tt_reg)
             ocr_crop = self._crop_green_opt_zone(raw_img) if self.config.only_green_opts else raw_img
             lines, _proc, elapsed = self.ocr.recognize_image(
@@ -1510,19 +1667,25 @@ class BagFilterTab(ttk.Frame):
             def done() -> None:
                 if not bg:
                     self.root.deiconify()
-                self._update_preview(ocr_crop, ev)
+                self._update_preview(raw_img, ev)
                 self._log(f"[Test ô #1 {elapsed:.2f}s] {ev.summary}")
 
             self.root.after(0, done)
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._start_test_worker(worker, restore_window=not bg)
 
     def _test_buy(self) -> None:
         self.sync_ui_to_config()
         if not self._get_current_buy_point():
             messagebox.showwarning("Chưa có món để mua", "Hãy bấm '+ Thêm món (túi xanh)' để chọn ít nhất 1 món trên Thương Thành.")
             return
-        bg = self._use_bg() is not None
+        bg = self.config.background_mode
+        try:
+            _, client = self._game_geometry()
+            self._check_coordinates(client, self._buy_coordinate_fields(), shop_items=True)
+        except ValueError as exc:
+            self._coordinate_warning(str(exc))
+            return
         if bg:
             self._log("Đang test MUA NGẦM (không chiếm chuột)...")
         else:
@@ -1535,7 +1698,22 @@ class BagFilterTab(ttk.Frame):
             self._perform_buy_batch()
             self.root.after(0, lambda: ((None if bg else self.root.deiconify()), self._log("Đã thực hiện xong Test Mua.")))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._start_test_worker(worker, restore_window=not bg)
+
+    def _start_test_worker(self, target, *, restore_window: bool) -> None:
+        def fail(message: str) -> None:
+            if restore_window:
+                self.root.deiconify()
+            self._coordinate_warning(message)
+
+        def run() -> None:
+            try:
+                enable_thread_dpi_awareness()
+                target()
+            except Exception as exc:
+                self.root.after(0, fail, str(exc))
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _perform_buy_batch(self) -> None:
         c = self.config
@@ -1607,7 +1785,7 @@ class BagFilterTab(ttk.Frame):
     # ---------------- Auto Loop ----------------
 
     def start_auto(self) -> None:
-        if self._running:
+        if self._running or (self._worker_thread and self._worker_thread.is_alive()):
             return
         self.sync_ui_to_config()
         c = self.config
@@ -1627,6 +1805,16 @@ class BagFilterTab(ttk.Frame):
         if c.auto_buy_enabled and not self._get_current_buy_point():
             messagebox.showwarning("Thiếu cấu hình", "Đang bật Tự mua nhưng chưa thêm món nào vào Hàng đợi Thương Thành.")
             return
+        if c.tooltip_mode == "fixed" and not c.tooltip_fixed_region:
+            messagebox.showwarning("Thiếu cấu hình", "Hãy chọn Vùng Tooltip cố định trước.")
+            return
+        try:
+            hwnd, client = self._game_geometry()
+            self._log_start_geometry(hwnd, client)
+            self._check_start_coordinates(client)
+        except ValueError as exc:
+            self._coordinate_warning(str(exc))
+            return
 
         if self._on_before_start:
             self._on_before_start()
@@ -1641,18 +1829,18 @@ class BagFilterTab(ttk.Frame):
         self._destroy_mode_active = False
         self._last_hover_pt = (0, 0)
         self._expected_mouse_pos = None
-        hwnd = self._use_bg()
+        bg = c.background_mode
 
         self.btn_start.configure(state=tk.DISABLED)
         self.btn_stop.configure(state=tk.NORMAL)
-        if hwnd:
+        if bg:
             self.lbl_status.configure(text=f"ĐANG LỌC NGẦM (KHÔNG chiếm chuột) | F8/ESC dừng", foreground="#15803d")
             self._log(f"=== BẮT ĐẦU AUTO LỌC NGẦM (HWND={hwnd}, KHÔNG chiếm chuột) ===")
         else:
             self.lbl_status.configure(text="ĐANG LỌC TÚI B... (Nhấn F8 hoặc ESC để dừng)", foreground="#15803d")
             self._log("=== BẮT ĐẦU AUTO MUA & LỌC TÚI B ===")
             self.root.iconify()
-            bring_window_to_front(self._resolve_game_hwnd())
+            bring_window_to_front(hwnd)
 
         self._worker_thread = threading.Thread(target=self._auto_loop, daemon=True)
         self._worker_thread.start()
@@ -1676,6 +1864,7 @@ class BagFilterTab(ttk.Frame):
 
     def _auto_loop(self) -> None:
         try:
+            enable_thread_dpi_awareness()
             self.ocr.ensure_loaded()
             c = self.config
             assert c.bag_grid_region is not None
@@ -1687,13 +1876,13 @@ class BagFilterTab(ttk.Frame):
                 bring_window_to_front(self._resolve_game_hwnd())
                 if self._stop_event.wait(0.15):
                     return
-            self._ensure_bag_and_shop_positioned()
+            self._ensure_bag_and_shop_positioned(starting_auto=True)
             if self._stop_event.is_set():
                 return
 
             # Quy đổi lưới & nút theo khung game thực tế (chạy chuẩn trên MỌI màn hình / vị trí)
             bag_reg = self._reg(c.bag_grid_region)
-            keep_reg = self._reg(c.keep_grid_region) if c.keep_grid_region else None
+            keep_reg = self._reg(c.keep_grid_region) if c.keep_grid_region and c.keep_move_mode != "leave" else None
             bag_slots = compute_grid_centers(bag_reg, c.bag_rows, c.bag_cols)
             keep_slots = (
                 compute_grid_centers(keep_reg, c.keep_rows, c.keep_cols)
@@ -1762,9 +1951,10 @@ class BagFilterTab(ttk.Frame):
                         continue
 
                     tt_reg = self._compute_tooltip_region(sx, sy)
+                    self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, self._game_geometry()[1], get_monitor_rects())
                     before_arr = np.array(self._grab_region(tt_reg).convert("RGB"))
 
-                    self._do_move(sx + 2, sy)
+                    self._do_move(min(bag_reg[0] + bag_reg[2] - 1, sx + 2), sy)
                     time.sleep(0.015)
                     self._do_move(sx, sy)
 
@@ -1829,7 +2019,7 @@ class BagFilterTab(ttk.Frame):
                     items_found += 1
                     self._scanned_count += 1
                     ev = self._evaluate_tooltip_lines(lines)
-                    self.root.after(0, lambda img=ocr_crop, r=ev: self._update_preview(img, r))
+                    self.root.after(0, lambda img=raw_img, r=ev: self._update_preview(img, r))
 
                     if ev.is_match:
                         # Chỉ ép chuột phải khi sẽ chuyển đồ sang Đế Vương (chế độ 'Giữ nguyên trong Túi B' không cần)
@@ -2041,11 +2231,11 @@ class BagFilterTab(ttk.Frame):
                             break
                         if p < c.scroll_pages:
                             self.root.after(0, lambda n=c.scroll_notches: self._log(f"Lăn chuột xuống {n} nấc..."))
-                            scroll_at(bag_mid_x, bag_mid_y, -c.scroll_notches)
+                            self._do_scroll(bag_mid_x, bag_mid_y, -c.scroll_notches)
                             if self._stop_event.wait(0.35):
                                 return
                     self.root.after(0, lambda: self._log("Lăn chuột ngược lên đầu túi..."))
-                    scroll_at(bag_mid_x, bag_mid_y, c.scroll_notches * c.scroll_pages + 10)
+                    self._do_scroll(bag_mid_x, bag_mid_y, c.scroll_notches * c.scroll_pages + 10)
                     if self._stop_event.wait(0.45):
                         return
                 else:
@@ -2101,6 +2291,8 @@ class BagFilterTab(ttk.Frame):
         except Exception as exc:
             err = str(exc)
             self.root.after(0, lambda: self.stop_auto(f"Lỗi: {err}"))
+        finally:
+            self._run_geometry = None
 
     def _save_move_fail_snapshot(self, src_num: int, dst_num: int, src_empty: bool, dst_empty: bool) -> None:
         """Chụp cả khung game khi chuyển đồ sang Đế Vương thất bại → lưu vào logs/ để xem lại nguyên nhân."""
@@ -2168,7 +2360,7 @@ class BagFilterTab(ttk.Frame):
                     break
                 if scroll_try < 5:
                     self.root.after(0, lambda st=scroll_try + 1: self._log(f"↕ Túi Đế Vương đầy trang hiện tại → Tự lăn xuống (lần {st}/5)..."))
-                    scroll_at(kmid_x, kmid_y, -5)
+                    self._do_scroll(kmid_x, kmid_y, -5)
                     time.sleep(0.35)
                     c.keep_next_index = 0
 

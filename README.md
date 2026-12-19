@@ -5,7 +5,7 @@ Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & ch�
 2. **Tẩy Luyện Tứ Linh (`Đúc lại Truyền Kỳ`)**: tự mở bảng Đúc lại, tẩy lần lượt cả **4 món Tứ Linh** với 4 bộ OPT riêng biệt, xong món này tự click phải đổi sang món tiếp theo.
 3. **Tẩy Luyện Vũ Khí**: tự bấm tẩy và dừng khi ra đủ dòng thuộc tính mong muốn.
 
-> **Hỗ trợ mọi màn hình & độ phân giải:** Tool tự động căn cửa sổ game (`xajh.exe`) vào chính giữa màn hình hiện tại và tự quy đổi toàn bộ tọa độ theo khung hiển thị bên trong game — có thể mang sang máy khác hoặc kéo sang màn hình phụ mà không bị lệch tọa độ.
+> Tab Túi B lưu vùng và nút tương đối theo phần hiển thị bên trong cửa sổ game (`xajh.exe`). Khi giao diện game đổi bố cục, hãy chọn lại các vùng và nút đã đổi.
 
 ---
 
@@ -19,6 +19,14 @@ Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & ch�
 3. Mở game **Tiếu Ngạo Giang Hồ** (`xajh.exe`) ở **chế độ cửa sổ** (khuyên dùng `1440×900` hoặc tỷ lệ `16:10`).
 4. Vào thư mục `auto_tay_luyen` → **nháy đúp vào `run_tool_admin.bat`** để chạy với quyền **Administrator** *(bắt buộc chạy quyền Admin thì game mới nhận click và phím tắt)*.
    - Lần đầu mở, tool sẽ mất khoảng 5–10 giây để tải bộ nhận diện chữ tiếng Việt (offline). Khi góc phải báo **`Đang chạy quyền Admin`** và trạng thái **`Sẵn sàng`** là dùng được ngay.
+
+### Cấu hình trên máy mới
+
+Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hiện có nếu muốn giữ thiết lập. Khi các tệp này vắng mặt, tool dùng mặc định và tạo lại từng tệp khi bạn lưu thiết lập tương ứng. Bạn cũng có thể sao chép các tệp `*.example.json` bên dưới và bỏ chữ `.example` trong tên.
+
+- [config.example.json](config.example.json) dùng mặc định cho tab Vũ Khí. Chọn lại cửa sổ, nút và vùng OCR trên máy mới.
+- [bag_config.example.json](bag_config.example.json) dùng mặc định cho tab Túi B. Chọn lưới Túi B, các nút và vùng khác theo chế độ lọc bạn dùng.
+- [window_layout.example.json](window_layout.example.json) khởi tạo vị trí cửa sổ trống. Bấm **Lưu vị trí game** nếu cần lưu vị trí trên máy hiện tại.
 
 ---
 
@@ -65,6 +73,9 @@ Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & ch�
 
 ### Bước 4: Chạy & Tính năng Tự nhường chuột
 - Bấm **`Test ô #1`** để kiểm tra xem tool có đọc đúng các dòng OPT xanh ở ô đầu tiên không.
+- Nhãn vùng và nút hiển thị theo pixel màn hình khi game đang mở. Nếu vùng/nút ra ngoài client hoặc màn hình, tool sẽ yêu cầu chọn lại trước khi quét. Nhật ký **`[Tọa độ px]`** ghi độ phân giải, DPI, khung game và lưới đã quy đổi lúc bắt đầu.
+- Khi kiểm tra qua điều khiển từ xa, giữ yên chuột sau khi bấm **`Test ô #1`**. Dòng **`[Test ô #1]`** ghi điểm đích, kết quả gọi Win32 và vị trí con trỏ đo được. Với chế độ chạy ngầm, test gửi thông điệp rê vào cửa sổ game nên con trỏ thật đứng yên.
+- Với máy dùng cấu hình cũ, các tọa độ được quy đổi từ khung tham chiếu trong `window_layout.json` khi mở tab Túi B, rồi lưu theo định dạng mới khi lưu thiết lập. Nếu game đổi bố cục giữa chế độ cửa sổ và toàn màn hình, hãy kiểm tra lại vị trí các bảng và chọn lại vùng/nút nếu cần.
 - Bấm **`BẮT ĐẦU LỌC TÚI (F7)`** để chạy.
 - Khi bật **`Tự nhường chuột, chạy lại sau(s)`**: bất cứ lúc nào bạn nhích chuột làm việc khác, tool sẽ **tạm dừng ngay lập tức** để nhường chuột; khi bạn thả chuột rảnh đủ số giây đã cài (VD: `3.0s` hoặc `5.0s`), tool tự bật lại cửa sổ game và lọc tiếp!
 
