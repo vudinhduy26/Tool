@@ -42,7 +42,7 @@ from weapon_skill_catalog import weapon_skill_catalog
 from wgc_capture import open_wgc_window
 from win_input import (
     ForegroundHoverWatch,
-    background_click_screen_point,
+    weapon_background_click,
     send_weapon_hover,
     bring_window_to_front,
     center_game_on_current_monitor,
@@ -1166,10 +1166,11 @@ class AutoTayLuyenApp:
             messagebox.showwarning("Điểm bấm không hợp lệ", str(exc))
             return
         if self.config.click_mode == "background":
-            if not background_click_screen_point(hwnd, x, y):
+            message = weapon_background_click(hwnd, x, y)
+            if not message:
                 self._log("Test click ngầm thất bại.")
             else:
-                self._log(f"Đã gửi Test click ngầm vào HWND={hwnd} tại ({x}, {y}).")
+                self._log(f"[Test Click] {message}")
         else:
             mode = self.config.click_mode
 
@@ -1582,8 +1583,10 @@ class AutoTayLuyenApp:
                 if stop.is_set():
                     return
                 if cfg.click_mode == "background":
-                    if not background_click_screen_point(hwnd, *point):
+                    message = weapon_background_click(hwnd, *point)
+                    if not message:
                         raise ValueError("Không gửi được thao tác tẩy luyện vào game.")
+                    self._post_weapon_run(stop, self._log, f"Lần #{self._click_count + 1}: {message}")
                 else:
                     click_at(*point, mode=cfg.click_mode, hwnd=hwnd)
                 self._click_count += 1
