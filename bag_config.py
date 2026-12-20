@@ -155,7 +155,6 @@ class BagFilterConfig:
     destroy_order: str = "btn_then_item"  # "btn_then_item" | "item_then_btn"
     destroy_confirm_point: Optional[Tuple[float, float]] = None
     destroy_press_enter: bool = True
-    destroy_retries: int = 2
 
     # Cất đồ ngon sang Túi Đế Vương (mặc định 4 hàng x 5 cột = 20 ô hiển thị)
     keep_grid_region: Optional[Tuple[float, float, float, float]] = None  # (x, y, w, h)
@@ -287,7 +286,6 @@ class BagFilterConfig:
             destroy_btn_point=_pt("destroy_btn_point"),
             destroy_order=str(raw.get("destroy_order", "btn_then_item")),
             destroy_confirm_point=_pt("destroy_confirm_point"),
-            destroy_retries=max(0, min(10, int(raw.get("destroy_retries", 2)))),
             destroy_press_enter=bool(raw.get("destroy_press_enter", True)),
             keep_grid_region=_reg("keep_grid_region"),
             keep_rows=max(1, int(raw.get("keep_rows", 4))),

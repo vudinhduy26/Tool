@@ -293,10 +293,6 @@ class BagFilterTab(ttk.Frame):
         self.var_destroy_enter = tk.BooleanVar(value=True)
         ttk.Checkbutton(cf_right, text="Nhấn Enter", variable=self.var_destroy_enter).pack(side=tk.LEFT)
 
-        self.var_destroy_retries = tk.IntVar(value=2)
-        ttk.Label(f2, text="Số lần thử lại khi hủy:").grid(row=4, column=0, sticky="w")
-        ttk.Spinbox(f2, from_=0, to=10, width=4, textvariable=self.var_destroy_retries).grid(row=4, column=1, sticky="w")
-
         ttk.Label(f2, text="Lưới Túi Đế Vương:").grid(row=2, column=0, sticky="w", pady=2)
         self.lbl_keep_grid = ttk.Label(f2, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 9, "bold"))
         self.lbl_keep_grid.grid(row=2, column=1, sticky="w", padx=4)
@@ -597,7 +593,6 @@ class BagFilterTab(ttk.Frame):
         self.var_tt_w.set(c.tooltip_width)
         self.var_tt_h.set(c.tooltip_height)
         self.var_destroy_order.set(DESTROY_KEY_TO_LABEL.get(c.destroy_order, DESTROY_KEY_TO_LABEL["btn_then_item"]))
-        self.var_destroy_retries.set(c.destroy_retries)
         self.var_destroy_enter.set(c.destroy_press_enter)
         self.var_keep_rows.set(c.keep_rows)
         self.var_keep_cols.set(c.keep_cols)
@@ -641,7 +636,6 @@ class BagFilterTab(ttk.Frame):
         c.tooltip_width = max(120, int(self.var_tt_w.get()))
         c.tooltip_height = max(120, int(self.var_tt_h.get()))
         c.destroy_order = DESTROY_LABEL_TO_KEY.get(self.var_destroy_order.get(), "btn_then_item")
-        c.destroy_retries = max(0, min(10, int(self.var_destroy_retries.get())))
         c.destroy_press_enter = bool(self.var_destroy_enter.get())
         c.keep_rows = max(1, int(self.var_keep_rows.get()))
         c.keep_cols = max(1, int(self.var_keep_cols.get()))
@@ -1764,88 +1758,6 @@ class BagFilterTab(ttk.Frame):
         self._destroy_mode_active = False
         time.sleep(0.25 if force else 0.15)
 
-    def _read_bag_lines(self, raw_img):
-        c = self.config
-        if c.only_green_opts:
-            ocr_crop = self._crop_green_opt_zone(raw_img)
-        else:
-            ocr_crop = (
-                raw_img.crop((0, int(raw_img.height * 0.36), raw_img.width, raw_img.height))
-                if raw_img.height >= 340
-                else raw_img
-            )
-        lines, _proc, _elapsed = self.ocr.recognize_image(
-            ocr_crop, upscale=c.upscale_factor, invert=c.invert_image
-        )
-        lines = self._filter_set_bonus_lines(lines)
-
-        return lines
-
-    def _option_pixels(self, raw):
-        """Dấu chữ xanh không phụ thuộc vị trí tooltip hay lỗi nhận dạng chữ."""
-        crop = self._crop_green_opt_zone(raw)
-        r, g, b = np.asarray(crop.convert("RGB"), dtype=np.int16).transpose(2, 0, 1)
-        mask = (g >= 95) & (g - r >= 32) & (g - b >= 32)
-        y, x = np.nonzero(mask)
-        if len(x) < 45:
-            return ()
-        glyphs = mask[y.min():y.max()+1, x.min():x.max()+1]
-        return glyphs.shape, np.packbits(glyphs).tobytes()
-
-    def _destroy_checked(self, sx, sy, region, lines, pixels, label):
-        c = self.config
-
-        def log(message):
-            self.root.after(0, lambda: self._log(f"{label}: {message}"))
-
-        for attempt in range(c.destroy_retries + 1):
-            if self._stop_event.is_set() or self._yield_if_user_active():
-                break
-            if attempt:
-                self._exit_destroy_mode(force=True)
-                if self._is_slot_empty_fast(sx, sy):
-                    self._destroyed_count += 1
-                    self._destroy_failures = 0
-                    log("Đã xác nhận hủy")
-                    return True
-                if self._option_pixels(self._grab_region(region)) == pixels:
-                    log("⚠ Tooltip cũ chưa biến mất, bỏ qua thử lại")
-                    break
-                self._do_move(sx, sy)
-                if self._stop_event.wait(c.hover_delay):
-                    return False
-                raw = self._grab_region(region)
-                reread = self._read_bag_lines(raw)
-                if (reread != lines or self._evaluate_tooltip_lines(reread).is_match
-                        or self._option_pixels(raw) != pixels):
-                    log("⚠ Bỏ qua thử lại vì món đã đổi hoặc không xác minh được thuộc tính")
-                    break
-            if (not pixels or self._yield_if_user_active() or self._is_slot_empty_fast(sx, sy)
-                    or self._option_pixels(self._grab_region(region)) != pixels):
-                log("⚠ Bỏ qua vì không xác minh được món trước khi hủy")
-                break
-            if self._stop_event.is_set():
-                return False
-            if attempt:
-                log(f"Hủy chưa ăn, thử lại {attempt}/{c.destroy_retries}")
-            self._perform_destroy_slot(sx, sy)
-            if not self._is_slot_empty_fast(sx, sy):
-                if self._stop_event.wait(0.25):
-                    return False
-                if not self._is_slot_empty_fast(sx, sy):
-                    continue
-            self._destroyed_count += 1
-            self._destroy_failures = 0
-            log("Đã xác nhận hủy")
-            return True
-
-        self._destroy_failures += 1
-        log("⚠ Không xác nhận được hủy, bỏ qua và đánh dấu món trong phiên")
-        if self._destroy_failures >= 5:
-            self._stop_event.set()
-            self.root.after(0, lambda: self.stop_auto("Không xác nhận được hủy 5 ô liên tiếp"))
-        return False
-
     def _perform_destroy_slot(self, sx: int, sy: int) -> None:
         c = self.config
         assert c.destroy_btn_point is not None
@@ -1986,29 +1898,38 @@ class BagFilterTab(ttk.Frame):
             empty_batches = 0
             warned_small_bag = False
 
-            self._destroy_failures = 0
-            protected = set()
-
-            def clear_remaining_bag():
-                # Không hủy mù đồ còn sót sau sắp xếp hoặc khi đổi món.
-                for round_no in range(1, 6):
+            def fast_clear_remaining_bag(announce: bool = True) -> None:
+                """Hủy nhanh đồ thừa của món cũ (không cần OCR) cho tới khi đủ chỗ trống mua món tiếp theo."""
+                if announce:
+                    self.root.after(0, lambda: self._log("⚡ Đã đủ đồ ngon món này → Hủy nhanh đồ thừa trong Túi B để chuyển món tiếp theo..."))
+                for clear_round in range(1, 6):
                     if self._stop_event.is_set():
                         return
-                    usage = self._read_bag_usage(bag_reg)
-                    if usage and usage[1] - usage[0] >= c.buy_qty_value:
-                        return
-                    previous = self._destroyed_count
-                    scan_visible_page(f"Dọn túi {round_no}", cleanup=True)
-                    if self._stop_event.is_set():
-                        return
+                    usage_now = self._read_bag_usage(bag_reg)
+                    if usage_now is not None and (usage_now[1] - usage_now[0]) >= c.buy_qty_value:
+                        break
+                    cleared_any = False
+                    for sx, sy in bag_slots:
+                        if self._stop_event.is_set():
+                            return
+                        self._yield_if_user_active()
+                        if self._stop_event.is_set():
+                            return
+                        if self._is_slot_empty_fast(sx, sy):
+                            continue
+                        self._perform_destroy_slot(sx, sy)
+                        self._destroyed_count += 1
+                        cleared_any = True
                     self._exit_destroy_mode()
-                    if previous == self._destroyed_count or c.page_mode != "sort" or not c.sort_btn_point:
-                        return
-                    self._do_click(*self._pt(c.sort_btn_point))
-                    if self._stop_event.wait(0.65):
-                        return
+                    self.root.after(0, self._update_stats_lbl)
+                    if not cleared_any:
+                        break
+                    if c.page_mode == "sort" and c.sort_btn_point:
+                        self._do_click(*self._pt(c.sort_btn_point))
+                        if self._stop_event.wait(0.65):
+                            return
 
-            def scan_visible_page(page_label: str, cleanup=False) -> int:
+            def scan_visible_page(page_label: str) -> int:
                 nonlocal good_for_current, switch_to_next_item
                 items_found = 0
                 idx = 0
@@ -2065,13 +1986,18 @@ class BagFilterTab(ttk.Frame):
 
                     if raw_img is None:
                         continue
-                    label = f"[{page_label}] Ô #{idx + 1}"
-                    pixels = self._option_pixels(raw_img)
-                    if pixels and pixels in protected:
-                        self.root.after(0, lambda l=label: self._log(f"{l}: Bỏ qua món đã đánh dấu"))
-                        idx += 1
-                        continue
-                    lines = self._read_bag_lines(raw_img)
+                    if c.only_green_opts:
+                        ocr_crop = self._crop_green_opt_zone(raw_img)
+                    else:
+                        ocr_crop = (
+                            raw_img.crop((0, int(raw_img.height * 0.36), raw_img.width, raw_img.height))
+                            if raw_img.height >= 340
+                            else raw_img
+                        )
+                    lines, _proc, _elapsed = self.ocr.recognize_image(
+                        ocr_crop, upscale=c.upscale_factor, invert=c.invert_image
+                    )
+                    lines = self._filter_set_bonus_lines(lines)
 
                     # Kiểm tra lần cuối trước khi click hủy/kéo đồ xem bạn có vừa cướp chuột không
                     if self._yield_if_user_active():
@@ -2090,26 +2016,12 @@ class BagFilterTab(ttk.Frame):
                         idx += 1
                         continue
 
-                    keys = {tuple(lines)}
-                    if pixels:
-                        keys.add(pixels)
-                    if tuple(lines) in protected:
-                        self.root.after(0, lambda l=label: self._log(f"{l}: Bỏ qua món đã đánh dấu"))
-                        idx += 1
-                        continue
                     items_found += 1
                     self._scanned_count += 1
                     ev = self._evaluate_tooltip_lines(lines)
                     self.root.after(0, lambda img=raw_img, r=ev: self._update_preview(img, r))
 
                     if ev.is_match:
-                        self._destroy_failures = 0
-                        if cleanup or c.keep_move_mode == "leave":
-                            protected.update(keys)
-                        if cleanup:
-                            self.root.after(0, lambda l=label: self._log(f"{l}: Bỏ qua món đạt khi dọn túi"))
-                            idx += 1
-                            continue
                         # Chỉ ép chuột phải khi sẽ chuyển đồ sang Đế Vương (chế độ 'Giữ nguyên trong Túi B' không cần)
                         self._exit_destroy_mode(force=c.keep_move_mode != "leave")
                         self._kept_count += 1
@@ -2122,16 +2034,15 @@ class BagFilterTab(ttk.Frame):
                             switch_to_next_item = True
                             return items_found
                     else:
+                        self._perform_destroy_slot(sx, sy)
+                        self._destroyed_count += 1
                         extra_ocr = ""
                         if any("+3" in ln or "+ 3" in ln for ln in lines):
                             extra_ocr = " | OCR: " + " ; ".join(lines)
                         self.root.after(
                             0,
-                            lambda pl=page_label, i=idx + 1, s=ev.summary, ex=extra_ocr: self._log(f"[{pl}] Ô #{i}: Yêu cầu hủy ({s}){ex}"),
+                            lambda pl=page_label, i=idx + 1, s=ev.summary, ex=extra_ocr: self._log(f"[{pl}] Ô #{i}: Hủy ({s}){ex}"),
                         )
-
-                        if not self._destroy_checked(sx, sy, tt_reg, lines, pixels, label):
-                            protected.update(keys)
 
                     self.root.after(0, self._update_stats_lbl)
                     idx += 1
@@ -2306,9 +2217,7 @@ class BagFilterTab(ttk.Frame):
                                     f"⚠ Còn sót đồ ({u}/{tc}) sau khi lọc → Dọn nốt để không dồn sang đợt mua sau..."
                                 ),
                             )
-                            clear_remaining_bag()
-                            if self._stop_event.is_set():
-                                return
+                            fast_clear_remaining_bag(announce=False)
                 elif c.page_mode == "scroll":
                     for p in range(1, c.scroll_pages + 1):
                         if self._stop_event.is_set():
@@ -2368,7 +2277,7 @@ class BagFilterTab(ttk.Frame):
                             f"➡ CHUYỂN SANG MÓN TIẾP THEO: {nm} ({idx}/{tot})"
                         ),
                     )
-                    clear_remaining_bag()
+                    fast_clear_remaining_bag()
                     if self._stop_event.is_set():
                         return
                     continue
