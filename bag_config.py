@@ -189,6 +189,7 @@ class BagFilterConfig:
     action_delay: float = 0.12
     upscale_factor: float = 1.8
     invert_image: bool = True
+    fast_skill_first: bool = True
     only_green_opts: bool = True  # Chỉ đọc dòng OPT xanh lá ngẫu nhiên + dòng Kỹ năng (bỏ qua dòng mặc định màu trắng/xanh dương)
     ignore_diacritics: bool = True
     min_matched_rules: int = 3
@@ -311,6 +312,7 @@ class BagFilterConfig:
             action_delay=max(0.08, float(raw.get("action_delay", 0.25))),
             upscale_factor=min(4.0, max(1.0, float(raw.get("upscale_factor", 2.0)))),
             invert_image=bool(raw.get("invert_image", True)),
+            fast_skill_first=bool(raw.get("fast_skill_first", True)),
             only_green_opts=bool(raw.get("only_green_opts", True)),
             ignore_diacritics=bool(raw.get("ignore_diacritics", True)),
             min_matched_rules=max(1, int(raw.get("min_matched_rules", 3))),

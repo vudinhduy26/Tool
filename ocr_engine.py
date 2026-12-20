@@ -62,6 +62,25 @@ class VietnameseOCREngine:
             out = out.resize((new_w, new_h), Image.Resampling.BILINEAR)
         return out
 
+    def recognize_single_line(
+        self, img: Image.Image, upscale: float, invert: bool, min_confidence: float
+    ) -> list[str]:
+        """Skip detection on an already segmented line without changing shared OCR flags."""
+        self.ensure_loaded()
+        recognize = getattr(self._engine, "recognize_txt", None)
+        if recognize is None:
+            return []
+        proc = self.preprocess(img, upscale, invert)
+        try:
+            result = recognize([np.asarray(proc)])
+        except Exception:
+            # RapidOCR can raise on empty text. The caller retries with detection.
+            return []
+        if (not result.txts or len(result.txts) != 1 or result.scores is None
+                or len(result.scores) != 1 or not result.scores[0] >= min_confidence):
+            return []
+        return [result.txts[0].strip()]
+
     def recognize_image(
         self,
         img: Image.Image,

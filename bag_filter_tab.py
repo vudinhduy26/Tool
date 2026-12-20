@@ -18,6 +18,7 @@ from PIL import Image, ImageTk
 
 from app_logger import LOGS_DIR, write_log
 
+SKILL_ONLY = "kỹ năng"
 MAX_SKILL_LEVEL = 3  # Cấp kỹ năng phái trên trang bị cao nhất là +3
 RANDOM_OPT_COUNT = 4  # Số dòng opt ngẫu nhiên trên trang bị (chỉ các dòng này được xét điều kiện thuộc tính)
 from bag_config import (
@@ -30,6 +31,8 @@ from matcher import (
     EvaluationResult, evaluate_ocr_lines, extract_numbers,
     match_skill_name, split_skill_name,
 )
+from bag_tooltip import tooltip_regions
+from weapon_skill_catalog import weapon_skill_catalog
 from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
 from win_input import (
@@ -520,8 +523,10 @@ class BagFilterTab(ttk.Frame):
         s3 = ttk.Frame(spd)
         s3.pack(fill=tk.X, pady=(3, 0))
         self.var_only_green = tk.BooleanVar(value=True)
-        ttk.Checkbutton(s3, text="Chỉ đọc OPT xanh lá + Kỹ năng (bỏ dòng mặc định)", variable=self.var_only_green).pack(side=tk.LEFT)
+        ttk.Checkbutton(s3, text="Chỉ OPT xanh + kỹ năng", variable=self.var_only_green).pack(side=tk.LEFT)
 
+        self.var_fast_skill = tk.BooleanVar(value=True)
+        ttk.Checkbutton(s3, text="Đọc nhanh (kỹ năng trước)", variable=self.var_fast_skill).pack(side=tk.LEFT)
         s4 = ttk.Frame(spd)
         s4.pack(fill=tk.X, pady=(2, 0))
         self.var_invert = tk.BooleanVar(value=True)
@@ -610,6 +615,7 @@ class BagFilterTab(ttk.Frame):
         self.var_action_delay.set(c.action_delay)
         self.var_upscale.set(c.upscale_factor)
         self.var_invert.set(c.invert_image)
+        self.var_fast_skill.set(c.fast_skill_first)
         self.var_only_green.set(c.only_green_opts)
         self.var_ignore_diac.set(c.ignore_diacritics)
         self.var_min_matched.set(c.min_matched_rules)
@@ -653,6 +659,7 @@ class BagFilterTab(ttk.Frame):
         c.action_delay = max(0.08, float(self.var_action_delay.get()))
         c.upscale_factor = min(4.0, max(1.0, float(self.var_upscale.get())))
         c.invert_image = bool(self.var_invert.get())
+        c.fast_skill_first = bool(self.var_fast_skill.get())
         c.only_green_opts = bool(self.var_only_green.get())
         c.ignore_diacritics = bool(self.var_ignore_diac.get())
         c.min_matched_rules = max(1, int(self.var_min_matched.get()))
@@ -1616,6 +1623,72 @@ class BagFilterTab(ttk.Frame):
             cleaned.append(line)
         return cleaned
 
+    def _read_bag_lines(self, crop: Image.Image) -> list[str]:
+        lines, _, _ = self.ocr.recognize_image(
+            crop, upscale=self.config.upscale_factor, invert=self.config.invert_image
+        )
+        return self._filter_set_bonus_lines(lines)
+
+    def _read_skill_line(self, skill: Image.Image, pad: int) -> tuple[str, str, str, int] | None:
+        c = self.config
+        crop = skill.crop((pad, 1, skill.width, skill.height - 1))
+        lines = self.ocr.recognize_single_line(crop, c.upscale_factor, c.invert_image, .85)
+        level = re.fullmatch(r"(.+)\+\s*([123])", lines[0]) if lines else None
+        if not level:
+            return None
+        names = split_skill_name(level[1], c.selected_sects)
+        if not names or names[0] not in ALL_12_SECTS or not names[1]:
+            return None
+        return lines[0], names[0], names[1], int(level[2])
+
+    def _try_skill_first(self, skill: Image.Image, stats: Image.Image) -> tuple[list[str], str] | None:
+        first = self._read_skill_line(skill, 0)
+        if not first:
+            return None
+        line, sect, name, level = first
+        if self._check_sect_skill_match([line]):
+            opts = self._read_bag_lines(stats)
+            combined = opts + [line]
+            # A missed stat must never turn a keep into a discard.
+            if (len(opts) == RANDOM_OPT_COUNT
+                    and self._random_opt_indices(combined) == set(range(RANDOM_OPT_COUNT))
+                    and self._evaluate_tooltip_lines(combined).is_match):
+                return combined, "kỹ năng + OPT"
+            return None
+
+        # Confirm a negative with different padding before skipping full OCR.
+        second = self._read_skill_line(skill, 3)
+        if not second:
+            return None
+        other_line, other_sect, other_name, other_level = second
+        if other_sect != sect or other_level != level or self._check_sect_skill_match([other_line]):
+            return None
+        if sect not in self.config.selected_sects or level < self.config.sect_min_level:
+            return [line], SKILL_ONLY
+        catalog = weapon_skill_catalog().get(sect, ())
+        known = match_skill_name(name, sect, catalog)
+        if known and known == match_skill_name(other_name, sect, catalog):
+            return [line], SKILL_ONLY
+        return None
+
+    def _read_bag_tooltip(self, image: Image.Image) -> tuple[list[str], str]:
+        c = self.config
+        if c.fast_skill_first and c.sect_filter_enabled and c.selected_sects:
+            regions = tooltip_regions(image, c.tooltip_mode)
+            if regions:
+                result = self._try_skill_first(*regions)
+                if result:
+                    return result
+            return self._read_bag_lines(image), "dự phòng"
+
+        if c.only_green_opts:
+            crop = self._crop_green_opt_zone(image)
+        elif image.height >= 340:
+            crop = image.crop((0, int(image.height * .36), image.width, image.height))
+        else:
+            crop = image
+        return self._read_bag_lines(crop), "thường"
+
     def _test_first_slot(self) -> None:
         self.sync_ui_to_config()
         if not self.config.bag_grid_region:
@@ -1657,18 +1730,16 @@ class BagFilterTab(ttk.Frame):
             tt_reg = self._compute_tooltip_region(sx, sy)
             self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, client, get_monitor_rects())
             raw_img = self._grab_region(tt_reg)
-            ocr_crop = self._crop_green_opt_zone(raw_img) if self.config.only_green_opts else raw_img
-            lines, _proc, elapsed = self.ocr.recognize_image(
-                ocr_crop, upscale=self.config.upscale_factor, invert=self.config.invert_image
-            )
-            lines = self._filter_set_bonus_lines(lines)
+            start = time.perf_counter()
+            lines, mode = self._read_bag_tooltip(raw_img)
+            elapsed = time.perf_counter() - start
             ev = self._evaluate_tooltip_lines(lines)
 
             def done() -> None:
                 if not bg:
                     self.root.deiconify()
                 self._update_preview(raw_img, ev)
-                self._log(f"[Test ô #1 {elapsed:.2f}s] {ev.summary}")
+                self._log(f"[Test ô #1 {mode} {elapsed:.2f}s] {ev.summary}")
 
             self.root.after(0, done)
 
@@ -1950,6 +2021,7 @@ class BagFilterTab(ttk.Frame):
                         idx += 1
                         continue
 
+                    slot_start = time.perf_counter()
                     tt_reg = self._compute_tooltip_region(sx, sy)
                     self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, self._game_geometry()[1], get_monitor_rects())
                     before_arr = np.array(self._grab_region(tt_reg).convert("RGB"))
@@ -1986,25 +2058,14 @@ class BagFilterTab(ttk.Frame):
 
                     if raw_img is None:
                         continue
-                    if c.only_green_opts:
-                        ocr_crop = self._crop_green_opt_zone(raw_img)
-                    else:
-                        ocr_crop = (
-                            raw_img.crop((0, int(raw_img.height * 0.36), raw_img.width, raw_img.height))
-                            if raw_img.height >= 340
-                            else raw_img
-                        )
-                    lines, _proc, _elapsed = self.ocr.recognize_image(
-                        ocr_crop, upscale=c.upscale_factor, invert=c.invert_image
-                    )
-                    lines = self._filter_set_bonus_lines(lines)
+                    lines, mode = self._read_bag_tooltip(raw_img)
 
                     # Kiểm tra lần cuối trước khi click hủy/kéo đồ xem bạn có vừa cướp chuột không
                     if self._yield_if_user_active():
                         continue
 
                     total_chars = sum(len(l.strip()) for l in lines)
-                    if len(lines) < 2 or total_chars < 12:
+                    if mode != SKILL_ONLY and (len(lines) < 2 or total_chars < 12):
                         # Ô có đồ nhưng tooltip chưa hiện/OCR hụt → thử lại tối đa 2 lần (rê chuột lại + chờ lâu hơn) thay vì bỏ sót
                         if ocr_retry.get(idx, 0) < 2:
                             ocr_retry[idx] = ocr_retry.get(idx, 0) + 1
@@ -2021,7 +2082,10 @@ class BagFilterTab(ttk.Frame):
                     ev = self._evaluate_tooltip_lines(lines)
                     self.root.after(0, lambda img=raw_img, r=ev: self._update_preview(img, r))
 
+                    ms = round((time.perf_counter() - slot_start) * 1000)
+                    extra_ocr = f" | {ms} ms ({mode}) | OCR: " + " ; ".join(lines)
                     if ev.is_match:
+                        self.root.after(0, lambda i=idx + 1, ex=extra_ocr: self._log(f"Ô #{i}: Giữ{ex}"))
                         # Chỉ ép chuột phải khi sẽ chuyển đồ sang Đế Vương (chế độ 'Giữ nguyên trong Túi B' không cần)
                         self._exit_destroy_mode(force=c.keep_move_mode != "leave")
                         self._kept_count += 1
@@ -2036,9 +2100,6 @@ class BagFilterTab(ttk.Frame):
                     else:
                         self._perform_destroy_slot(sx, sy)
                         self._destroyed_count += 1
-                        extra_ocr = ""
-                        if any("+3" in ln or "+ 3" in ln for ln in lines):
-                            extra_ocr = " | OCR: " + " ; ".join(lines)
                         self.root.after(
                             0,
                             lambda pl=page_label, i=idx + 1, s=ev.summary, ex=extra_ocr: self._log(f"[{pl}] Ô #{i}: Hủy ({s}){ex}"),
