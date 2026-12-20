@@ -1134,7 +1134,7 @@ class AutoTayLuyenApp:
             upscale=cfg.upscale_factor, invert=cfg.invert_image, previous=previous,
             capture_neighbor=(lambda: capture(nearby)) if nearby != region else None, selection=selection,
             hover_context=quick_hover_context if mode == "quick_restore" else None,
-            baseline=baseline, change_timeout=cfg.weapon_change_timeout, report_poll=report_poll,
+            baseline=baseline, cfg=cfg, change_timeout=cfg.weapon_change_timeout, report_poll=report_poll,
         )
         if reading is not None and reading.tooltip_missing and background_hover:
             reading = replace(

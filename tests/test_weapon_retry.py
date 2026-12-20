@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 from PIL import Image, ImageDraw
 
 from app import AutoTayLuyenApp
-from config import AppConfig, WeaponSkillFilter
+from config import AppConfig, StatRule, WeaponSkillFilter
+from weapon_scan import UNCLEAR_OPT, WeaponReading, evaluate_weapon_reading, is_complete_opt, parse_weapon_skill
 
 
 class FakeClock:
@@ -32,6 +33,7 @@ class WeaponRetryTests(unittest.TestCase):
         self.app._post_weapon_run = Mock()
         self.app._check_weapon_view = Mock()
         self.app._on_match_found = Mock()
+        self.app.root = Mock()
         self.app.ocr = Mock()
         self.clock = FakeClock()
         self.clicks = []
@@ -40,7 +42,7 @@ class WeaponRetryTests(unittest.TestCase):
         self.cfg = AppConfig(click_point=(200, 200), weapon_use_opts=False,
                              weapon_skill_filter=WeaponSkillFilter(True, "Hoa Sơn", "Hữu Phong", 3))
 
-    def run_simulation(self, level_at, *, recognize_level=None):
+    def run_simulation(self, level_at, *, recognize_level=None, blur=False):
         images = {}
         for level, width in ((2, 70), (3, 95), (4, 108)):
             frame = Image.new("RGB", (120, 120), "#142a48")
@@ -62,13 +64,23 @@ class WeaponRetryTests(unittest.TestCase):
                 level = recognize_level(level)
             lines = ["Lực Đạo +1", "Căn Cốt +2", "Thể Phách +3", "Ngoại Công +4", "Sinh Lực +5",
                      f"[Hoa Sơn] Hữu Phong +{level}"]
+            if blur:
+                lines[1] = "Nội Lue + ?"
             return lines, image, 0.0
 
         def click(_hwnd, _x, _y):
             self.clicks.append(self.clock.now)
             return True
 
-        self.app.ocr.capture_region.side_effect = lambda _bounds: images[current_level()]
+        def capture(bounds):
+            image = images[current_level()]
+            if blur and bounds[2:] != image.size:
+                scene = Image.new("RGB", bounds[2:], "#142a48")
+                scene.paste(image, (10, 10))
+                return scene
+            return image
+
+        self.app.ocr.capture_region.side_effect = capture
         self.app.ocr.recognize_image.side_effect = recognize
         with (
             patch("weapon_scan.monotonic", self.clock.monotonic),
@@ -84,6 +96,41 @@ class WeaponRetryTests(unittest.TestCase):
     def stop_reason(self):
         self.assertEqual(self.app._post_weapon_run.call_args.args[1], self.app.stop_auto)
         return self.app._post_weapon_run.call_args.args[2]
+
+    def test_split_value_and_wrong_skill(self):
+        self.assertTrue(is_complete_opt("Nội Lue + 27 10"))
+        self.assertTrue(is_complete_opt("Sinh Lực + 1 668"))
+        self.assertFalse(is_complete_opt("Sinh Lực + 1 66B"))
+        lines = ["Kháng Thổ+ 22 %", "Nội Lue + 27 10", "Thể Phách + 218",
+                 "Cuong Trye + 661", "Gim kháng Thổ + 21%"]
+        self.cfg.weapon_use_opts = True
+        self.cfg.rules = [StatRule("Nội Lue", 2700)]
+        self.cfg.weapon_skill_filter.min_level = 1
+        reading = WeaponReading(None, None, lines, parse_weapon_skill("[Hoa Sơn]Thi Kiếm+1"))
+        ev = evaluate_weapon_reading(self.cfg, reading)
+        self.assertEqual(ev.opts.line_details[1].detected_value, 2710)
+        lines[1] = "Nội Lue + ?"
+        ev = evaluate_weapon_reading(self.cfg, WeaponReading(None, None, lines, reading.skill, issue=UNCLEAR_OPT))
+        self.assertFalse(ev.issue or ev.is_match)
+        self.assertIn("sai kỹ năng", ev.summary)
+
+    def test_blur_skips_low_level_then_retries_possible_match(self):
+        self.cfg.weapon_use_opts = True
+        self.cfg.rules = [StatRule("Nội Lực", required=True)]
+        # Each scan reads both the selected region and the nearby tooltip.
+        self.run_simulation(lambda *_: 3, blur=True)
+        self.assertEqual(len(self.clicks), 1)
+        self.assertEqual([r[0] for r in self.reads], [0, 0] + [1] * 8)
+        self.assertIn(UNCLEAR_OPT, self.stop_reason())
+
+    def test_blur_cannot_fill_two_required_rows(self):
+        self.cfg.weapon_use_opts = True
+        self.cfg.rules = [StatRule(name, required=True) for name in ("Bạo Kích", "Kháng Băng")]
+        self.cfg.max_clicks = 1
+        self.run_simulation(lambda *_: 3, blur=True)
+        self.assertEqual(len(self.clicks), 1)
+        self.assertEqual(len(self.reads), 4)
+        self.assertIn("giới hạn", self.stop_reason())
 
     def test_late_result_is_checked_without_another_click(self):
         self.run_simulation(lambda _count, elapsed: 3 if elapsed >= 2.6 else 2)

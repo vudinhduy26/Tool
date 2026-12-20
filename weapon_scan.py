@@ -19,7 +19,8 @@ from weapon_skill_catalog import weapon_skill_catalog
 
 Rect = tuple[int, int, int, int]
 OPT_COUNT = 5
-OPT_LINE = re.compile(r"([^\[\]]+?)[+\-]\s*\d+(?:[.,]\d+)?\s*%?")
+UNCLEAR_OPT = "Không đọc rõ tên hoặc giá trị của một dòng OPT. Mở ảnh gốc để kiểm tra."
+OPT_LINE = re.compile(r"([^\[\]]+?)([+\-])\s*(\d+(?:\s+\d+)*(?:[.,]\d+)?)\s*(%?)")
 
 
 class WeaponFrameUnavailable(ValueError):
@@ -208,12 +209,41 @@ def recognize_weapon_skill(text: str, sect: str | None) -> str | None:
     return match_skill_name(text, sect, weapon_skill_catalog().get(sect, ()))
 
 
+def normalize_opt(line: str) -> str:
+    match = OPT_LINE.fullmatch(line.strip())
+    if not match:
+        return line
+    name, sign, number, percent = match.groups()
+    return name + sign + "".join(number.split()) + percent
+
+
+def could_match_opts(cfg: AppConfig, lines: list[str]) -> bool:
+    # Each mask records occupied rows. Try all assignments (at most 32 masks)
+    # so overlapping aliases cannot make a greedy match discard a possible hit.
+    rules = [r for r in cfg.rules if r.enabled and r.name.strip()]
+    if not rules:
+        return True
+    masks = {0}
+    for rule in rules:
+        candidates = [1 << i for i, line in enumerate(lines)
+                      if not is_complete_opt(line) or evaluate_ocr_lines(
+                          [line], [rule], 1, cfg.ignore_diacritics).is_match]
+        assigned = {mask | bit for mask in masks for bit in candidates if not mask & bit}
+        masks = assigned if rule.required else masks | assigned
+        if not masks:
+            return False
+    target = min(max(1, cfg.min_matched_rules), len(rules))
+    return any(mask.bit_count() >= target for mask in masks)
+
+
 def evaluate_weapon_reading(cfg: AppConfig, reading: WeaponReading) -> WeaponEvaluation:
-    opts = evaluate_ocr_lines(reading.lines[:OPT_COUNT], cfg.rules if cfg.weapon_use_opts and not reading.issue else [],
+    lines = [normalize_opt(line) for line in reading.lines[:OPT_COUNT]]
+    unclear = reading.issue == UNCLEAR_OPT and len(lines) == OPT_COUNT and reading.skill is not None
+    opts = evaluate_ocr_lines(lines, cfg.rules if cfg.weapon_use_opts and not reading.issue else [],
                               cfg.min_matched_rules, ignore_diacritics=cfg.ignore_diacritics)
     rule = cfg.weapon_skill_filter
     skill = reading.skill
-    issue = reading.issue or skill_filter_error(rule)
+    issue = skill_filter_error(rule) if unclear else reading.issue or skill_filter_error(rule)
     skill_summary = "Lọc kỹ năng: tắt"
     skill_matches = False
     if rule.enabled:
@@ -239,6 +269,16 @@ def evaluate_weapon_reading(cfg: AppConfig, reading: WeaponReading) -> WeaponEva
             else:
                 skill_matches = True
                 skill_summary = f"Lọc kỹ năng: đạt {skill.name} +{skill.level}"
+    if unclear:
+        if not issue and rule.enabled and not skill_matches and (
+                skill.level < rule.min_level or (sect and wanted_sect and observed_sect != wanted_sect)
+                or recognize_weapon_skill(skill.name, sect)):
+            reason = "sai kỹ năng, phái hoặc cấp"
+        elif not skill_filter_error(rule) and cfg.weapon_use_opts and not could_match_opts(cfg, lines):
+            reason = "không thể đủ OPT yêu cầu"
+        else:
+            return WeaponEvaluation(opts, skill_summary, UNCLEAR_OPT, False, UNCLEAR_OPT)
+        return WeaponEvaluation(opts, skill_summary, f"Bỏ qua OPT mờ vì {reason} | {skill_summary}", False)
     summaries = ([opts.summary] if cfg.weapon_use_opts else []) + ([skill_summary] if rule.enabled else [])
     is_match = ((cfg.weapon_use_opts or rule.enabled) and (opts.is_match or not cfg.weapon_use_opts)
                 and (skill_matches or not rule.enabled) and not issue)
@@ -277,7 +317,7 @@ def decode_tooltip(first, raw, recognize, *, upscale, invert) -> WeaponReading:
         return WeaponReading(raw, processed, [], None, issue="Tooltip chưa ổn định. Giữ cửa sổ game đứng yên rồi Test OCR.")
     lines, elapsed = recognize(processed)
     skill = parse_weapon_skill(lines[-1]) if len(lines) == OPT_COUNT + 1 else None
-    opts = lines[:-1] if skill else lines
+    opts = [normalize_opt(line) for line in lines[:-1]] if skill else lines
     if not lines:
         issue = "Không đọc được chữ trong ảnh quét. Mở ảnh gốc để kiểm tra bảng thuộc tính vũ khí."
     elif skill is None:
@@ -326,7 +366,7 @@ def inspect_weapon_hover_frames(baseline, first, scene, selection, recognize, *,
 def read_weapon_tooltip(hover, capture, wait, recognize, *, upscale, invert, previous=None,
                         capture_neighbor=None, selection: Rect | None = None, hover_context=None,
                         baseline: Image.Image | None = None, change_timeout=DEFAULT_WEAPON_CHANGE_TIMEOUT,
-                        report_poll=None):
+                        report_poll=None, cfg: AppConfig | None = None):
     """Read a stable tooltip, polling for a new result after a refine click."""
     prior_ink = green_ink(previous.raw) if previous is not None else None
 
@@ -389,6 +429,7 @@ def read_weapon_tooltip(hover, capture, wait, recognize, *, upscale, invert, pre
     started = monotonic()
     attempt = 0
     reading = None
+    unclear_attempts = 0
     capture_error = None
     while not wait(0):
         attempt += 1
@@ -404,19 +445,30 @@ def read_weapon_tooltip(hover, capture, wait, recognize, *, upscale, invert, pre
             if result is None:
                 return None
             reading = result
-            if not reading.issue and baseline is not None:
+            usable = not reading.issue or reading.issue == UNCLEAR_OPT
+            if usable and baseline is not None:
                 bounds = reading.detected or selection
                 before = crop_rect(baseline, bounds) if bounds is not None else baseline
                 if not _has_new_tooltip_ink(before, reading.raw):
                     return replace(reading, issue="WGC đọc được thuộc tính nhưng chưa xác nhận tooltip xuất hiện sau khi rê. "
                                    "Đóng tooltip đang hiện rồi chạy lại Test OCR.")
-            if not reading.issue and prior_ink is not None:
+            if usable and prior_ink is not None:
                 same_ink = same_green_ink(prior_ink, green_ink(reading.raw), tolerance=0.01)
                 same_text = (reading.lines, reading.skill) == (previous.lines, previous.skill)
-                if same_ink and same_text:
+                if same_ink and same_text and not reading.issue:
                     reading = replace(reading, issue="Thuộc tính vẫn giống kết quả trước khi bấm.", unchanged=True)
                 elif same_ink or same_text:
                     reading = replace(reading, issue="Ảnh và OCR chưa cùng xác nhận thuộc tính đã đổi sau khi bấm.")
+
+        if reading is not None and reading.issue == UNCLEAR_OPT and cfg is not None:
+            if not evaluate_weapon_reading(cfg, reading).issue or unclear_attempts >= 3:
+                break
+            unclear_attempts += 1
+            if report_poll is not None:
+                report_poll(monotonic() - started, attempt, f"OPT mờ, đọc lại {unclear_attempts}/3")
+            if wait(0.3):
+                return None
+            continue
 
         if previous is None:
             if (result is not None and not result.issue) or attempt >= 3:
