@@ -9,3 +9,4 @@ bat_lai_database.bat
 setup_in_sandbox.bat
 logs/
 game_target.json
+.venv-tngh/
