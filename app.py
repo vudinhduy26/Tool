@@ -43,7 +43,8 @@ from weapon_scan import (
 )
 from weapon_skill_catalog import weapon_skill_catalog
 from game_target import GameTarget, list_game_processes, window_pid
-from wgc_capture import open_wgc_window
+from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_rect, tooltip_scale
+from wgc_capture import WindowGeometryChanged, open_wgc_window
 from win_input import (
     ForegroundHoverWatch,
     auto_detect_tngh_game_hwnd,
@@ -98,6 +99,7 @@ VIRTUAL_HOVER_WARNING = (
 LABEL_TO_WEAPON_HOVER = {label: mode for mode, label in WEAPON_HOVER_LABELS.items()}
 WEAPON_CAPTURE_LABELS = {"screen": "Màn hình (tiền cảnh)", "wgc": "Windows Graphics Capture (HWND)"}
 LABEL_TO_WEAPON_CAPTURE = {label: mode for mode, label in WEAPON_CAPTURE_LABELS.items()}
+WEAPON_MAX_RETARGETS = 10
 
 
 class AutoTayLuyenApp:
@@ -1051,6 +1053,8 @@ class AutoTayLuyenApp:
                 if not problem:
                     source = "WGC" if wgc else "màn hình"
                     self.root.after(0, self._log, f"Đã xác minh game HWND={hwnd}, quét {source} vùng {region}, điểm rê {hover}.")
+                    self.root.after(0, self._log, f"{describe_game_dpi(hwnd, _client)} | "
+                                    f"{describe_tooltip_image(region[2:], tooltip_scale(hwnd))}.")
                     return target
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1079,7 +1083,8 @@ class AutoTayLuyenApp:
     def _check_weapon_view(hwnd, client, bounds, *, require_foreground=True) -> None:
         live = get_client_screen_rect(hwnd) if is_tngh_game_window(hwnd) else None
         if live != client:
-            raise ValueError(f"Cửa sổ game đã thay đổi (client {client} → {live}). Hãy chạy lại Test OCR.")
+            error = WindowGeometryChanged if live is not None else ValueError
+            raise error(f"Cửa sổ game đã thay đổi (client {client} → {live}). Hãy chạy lại Test OCR.")
         if require_foreground:
             problem = foreground_region_problem(hwnd, bounds)
             if problem:
@@ -1109,6 +1114,8 @@ class AutoTayLuyenApp:
     def _scan_weapon(self, cfg: AppConfig, target, stop: threading.Event, previous=None, *, wgc=None):
         hwnd, client, region, hover = target
         nearby = weapon_search_region(region, client)
+        # Ảnh chụp được đưa về cỡ như khi game ở màn chính; mọi ngưỡng pixel phía sau giữ nguyên.
+        scale = tooltip_scale(hwnd)
         mode = cfg.effective_weapon_hover_mode
         background_hover = mode == "background"
         virtual_hover = mode == "virtual"
@@ -1180,7 +1187,7 @@ class AutoTayLuyenApp:
                 quick_cursor[1]()
             if raw.size != bounds[2:]:
                 raise WeaponFrameUnavailable(f"Ảnh màn hình {raw.size} không đủ vùng yêu cầu {bounds[2:]}.")
-            return raw
+            return scale_image(raw, scale)
 
         def recognize(processed) -> tuple[list[str], float]:
             lines, _proc, elapsed = self.ocr.recognize_image(processed, upscale=1, min_confidence=0.72)
@@ -1192,7 +1199,7 @@ class AutoTayLuyenApp:
                                   f"Đã chờ {elapsed:.2f}/{cfg.weapon_change_timeout:.2f}s, "
                                   f"đọc lại {attempt} lần. {status}")
 
-        selection = region[0] - nearby[0], region[1] - nearby[1], *region[2:]
+        selection = scale_rect((region[0] - nearby[0], region[1] - nearby[1], *region[2:]), scale)
         baseline = capture(nearby) if wgc is not None and background_hover and previous is None and not stop.is_set() else None
         reading = read_weapon_tooltip(
             hover_weapon, lambda: capture(region), stop.wait, recognize,
@@ -1209,10 +1216,10 @@ class AutoTayLuyenApp:
         if reading is not None and not reading.issue and wgc is not None and background_hover:
             self.root.after(0, self._log, f"WGC xác nhận 5 OPT và kỹ năng sau lần rê ngầm {hover_attempt}.")
         if reading is not None and reading.detected is not None:
-            x, y, w, h = reading.detected
+            x, y, w, h = scale_rect(reading.detected, 1 / scale)
             result = reading.issue or "đã xác nhận đủ 5 OPT và kỹ năng"
             self.root.after(0, self._log, f"Dò quanh vùng {region}: {(nearby[0] + x, nearby[1] + y, w, h)} · {result}.")
-        return reading
+        return reading if reading is None or reading.scale == scale else replace(reading, scale=scale)
 
     def _log_from_thread(self, msg: str) -> None:
         try:
@@ -1283,7 +1290,11 @@ class AutoTayLuyenApp:
         whole = wgc.geometry.client
         ox, oy, _, _ = whole
         hx, hy = hover
-        selection = region[0] - ox, region[1] - oy, *region[2:]
+        scale = tooltip_scale(hwnd)
+        selection = scale_rect((region[0] - ox, region[1] - oy, *region[2:]), scale)
+
+        def grab_whole() -> Image.Image:
+            return scale_image(wgc.grab(whole, stop), scale)
         logical, pixels, mapped, dpi, child = weapon_hover_geometry(hwnd, hover)
         log = self._log
         label = "[Test OCR tiền cảnh]" if foreground else "[Test OCR]"
@@ -1327,7 +1338,7 @@ class AutoTayLuyenApp:
             self.root.after(0, log, f"{label} Rê ngầm {index}: {method}, client {coords}, "
                             f"đích cuối HWND={receivers[-1]}, đường màn hình={path}.")
             if foreground:
-                before = wgc.grab(whole, stop)
+                before = grab_whole()
                 stop.check()
                 _, before_bands, _ = filter_green_text(crop_rect(before, selection))
                 before_boxes = nearby_tooltip_candidates(before)
@@ -1353,16 +1364,16 @@ class AutoTayLuyenApp:
                 if step == 0:
                     if stop.wait(0.45):
                         return None
-                    baseline = wgc.grab(whole, stop)
+                    baseline = grab_whole()
                 elif step < len(path) - 1 and stop.wait(0.07):
                     return None
             self.root.after(0, log, f"{label} Rê ngầm {index}: đã gửi (HWND, client) {sent}; giữ 1,35 giây.")
             if stop.wait(1.35):
                 return None
-            first = wgc.grab(whole, stop)
+            first = grab_whole()
             if stop.wait(0.22):
                 return None
-            scene = wgc.grab(whole, stop)
+            scene = grab_whole()
             if foreground and stop.is_set():
                 return None
             reading, bands, boxes, new_boxes = inspect_weapon_hover_frames(
@@ -1370,8 +1381,9 @@ class AutoTayLuyenApp:
             )
             if stop.is_set():
                 return None
-            screen_boxes = [(ox + x, oy + y, w, h) for x, y, w, h in boxes]
-            fresh_boxes = [(ox + x, oy + y, w, h) for x, y, w, h in new_boxes]
+            reading = replace(reading, scale=scale)
+            screen_boxes = [(ox + x, oy + y, w, h) for x, y, w, h in (scale_rect(box, 1 / scale) for box in boxes)]
+            fresh_boxes = [(ox + x, oy + y, w, h) for x, y, w, h in (scale_rect(box, 1 / scale) for box in new_boxes)]
             result = reading.issue or "đọc đủ 5 OPT và kỹ năng"
             self.root.after(0, log, f"{label} Rê ngầm {index}: {bands}/6 dải xanh trong vùng OCR, "
                             f"cụm trên toàn client {screen_boxes}, cụm mới ổn định {fresh_boxes}. {result}")
@@ -1600,10 +1612,23 @@ class AutoTayLuyenApp:
                 if virtual and not self._attach_virtual_hover(hwnd, "[F9]"):
                     self._post_weapon_run(stop, self.stop_auto, "Gắn Rê ảo thất bại, đã trả về kiểu rê cũ.")
                     return
+                moves = 0
                 target = self._wait_for_weapon_game(cfg, hwnd, stop)
-                if target is not None:
-                    with self._weapon_capture_session(cfg, target) as wgc:
-                        self._auto_loop(cfg, target, stop, wgc=wgc)
+                while target is not None:
+                    try:
+                        with self._weapon_capture_session(cfg, target) as wgc:
+                            self._auto_loop(cfg, target, stop, wgc=wgc)
+                        break
+                    except WindowGeometryChanged as exc:
+                        # Chưa bấm gì với tọa độ cũ: đo lại khung game (kể cả khi sang màn hình khác DPI) rồi đọc lại.
+                        moves += 1
+                        if moves > WEAPON_MAX_RETARGETS:
+                            raise ValueError(f"{exc} Game đổi vị trí quá {WEAPON_MAX_RETARGETS} lần trong một lượt chạy.") from exc
+                        self._post_weapon_run(stop, self._log, f"Cửa sổ game đã đổi vị trí/màn hình ({exc}). "
+                                              "Chờ game đứng yên rồi đo lại vùng quét, điểm rê, điểm bấm.")
+                        if not self._wait_weapon_window_settled(hwnd, stop):
+                            return
+                        target = self._wait_for_weapon_game(cfg, hwnd, stop)
             except Exception as exc:
                 self._post_weapon_run(stop, self.stop_auto, f"Lỗi: {exc}")
             finally:
@@ -1634,9 +1659,8 @@ class AutoTayLuyenApp:
         hwnd, client, region, hover = target
         bounds = region
         if reading.detected is not None:
-            nx, ny, _, _ = weapon_search_region(region, client)
-            dx, dy, dw, dh = reading.detected
-            bounds = nx + dx, ny + dy, dw, dh
+            # Chụp lại cả vùng quanh rồi cắt trên ảnh đã chuẩn hóa, đúng như lúc OCR, để không lệch pixel khi đổi DPI.
+            bounds = weapon_search_region(region, client)
 
         # Quick restore may dismiss the tooltip as soon as OCR releases the cursor.
         if cfg.effective_weapon_hover_mode == "quick_restore":
@@ -1652,6 +1676,9 @@ class AutoTayLuyenApp:
         else:
             raw = wgc.grab(bounds, stop)
 
+        raw = scale_image(raw, reading.scale)
+        if reading.detected is not None:
+            raw = crop_rect(raw, reading.detected)
         ink, bands, clipped = filter_green_text(raw)
         accepted_ink, _, _ = filter_green_text(reading.raw)
         if bands != OPT_COUNT + 1 or clipped or not same_green_ink(accepted_ink, ink, tolerance=0.01):
@@ -1731,8 +1758,31 @@ class AutoTayLuyenApp:
                     previous = reading
                 if stop.wait(cfg.delay_after_click):
                     return
+        except WindowGeometryChanged:
+            if stop.is_set():
+                return
+            raise
         except Exception as exc:
             self._post_weapon_run(stop, self.stop_auto, f"Lỗi: {exc}")
+
+    @staticmethod
+    def _wait_weapon_window_settled(hwnd: int, stop: threading.Event) -> bool:
+        """Chờ khung client đứng yên 0,6 giây (người dùng thả chuột sau khi kéo cửa sổ)."""
+        deadline = time.monotonic() + 20.0
+        last, since = None, time.monotonic()
+        while not stop.is_set():
+            if not is_tngh_game_window(hwnd):
+                raise ValueError(f"Mất cửa sổ game HWND={hwnd} sau khi đổi vị trí.")
+            live = get_client_screen_rect(hwnd)
+            now = time.monotonic()
+            if live != last:
+                last, since = live, now
+            elif live is not None and now - since >= 0.6:
+                return True
+            if now >= deadline:
+                raise ValueError("Cửa sổ game chưa đứng yên sau 20 giây. Đã dừng.")
+            stop.wait(0.1)
+        return False
 
     def _on_iteration_ui(self, reading: WeaponReading, ev: WeaponEvaluation, count: int) -> None:
         if not self._running or self._stop_event.is_set():

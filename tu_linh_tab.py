@@ -29,6 +29,7 @@ from matcher import EvaluationResult, evaluate_ocr_lines, normalize_text
 from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
 from virtual_hover import VirtualHoverHook, frida_problem
+from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, tooltip_scale
 from wgc_capture import WgcCaptureError, open_wgc_window
 from win_input import (
     bring_window_to_front,
@@ -250,6 +251,7 @@ class TuLinhTab(ttk.Frame):
     _hook: Optional[VirtualHoverHook] = None
     _cursorless = None
     _wgc = None
+    _dpi_note = None
     _game_client: Optional[Tuple[int, int, int, int]] = None
 
     def __init__(
@@ -1171,6 +1173,7 @@ class TuLinhTab(ttk.Frame):
             return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
 
         t0 = time.perf_counter()
+        scale = self._tooltip_scale(reg)
         raw_img = Image.new("RGB", (60, 40), (15, 23, 42))
         ocr_img = raw_img
         hovering = do_hover and c.hover_after_click and prof.slot_point is not None
@@ -1184,7 +1187,7 @@ class TuLinhTab(ttk.Frame):
                 self._move(*rest)
                 if self._stop_event.wait(0.15):
                     return [], raw_img, 0.0
-                before = np.array(self._capture(reg).convert("RGB"), dtype=np.int16)
+                before = np.array(scale_image(self._capture(reg), scale).convert("RGB"), dtype=np.int16)
 
         attempts = 3 if hovering else 1
         changed = before is None
@@ -1206,7 +1209,7 @@ class TuLinhTab(ttk.Frame):
                 if self._stop_event.wait(wait_s):
                     return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
 
-            raw_img = self._capture(reg)
+            raw_img = scale_image(self._capture(reg), scale)
             if no_mouse and hovering and self._real_cursor_on_game():
                 # Game nhận cả chuột thật: ảnh vừa chụp có thể là tooltip theo chuột thật → chờ rồi rê lại.
                 if self._wait_real_cursor_off_game():
@@ -1236,6 +1239,17 @@ class TuLinhTab(ttk.Frame):
         lines = self._filter_set_bonus_lines(lines)
         elapsed = time.perf_counter() - t0
         return lines, ocr_img, elapsed
+
+    def _tooltip_scale(self, reg: Tuple[int, int, int, int]) -> float:
+        """Hệ số đưa ảnh tooltip về cỡ màn chính; ghi log DPI khi game sang màn khác hoặc vùng quét đổi."""
+        hwnd = self._find_game_hwnd()
+        scale = tooltip_scale(hwnd)
+        note = (hwnd, scale, tuple(reg[2:]))
+        if note != self._dpi_note:
+            self._dpi_note = note
+            self._log_from_thread(f"[Tứ Linh] {describe_game_dpi(hwnd, get_physical_client_rect(hwnd))} | "
+                                  f"vùng quét {tuple(reg)} px, {describe_tooltip_image(reg[2:], scale)}.")
+        return scale
 
     @staticmethod
     def _tooltip_diff(before: np.ndarray, image: Image.Image) -> float:

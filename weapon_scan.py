@@ -171,6 +171,8 @@ class WeaponReading:
     detected: Rect | None = None
     tooltip_missing: bool = False
     unchanged: bool = False
+    # Hệ số chuẩn hóa DPI đã áp cho raw/scene; detected và selection tính theo ảnh đã chuẩn hóa.
+    scale: float = 1.0
 
 
 @dataclass(frozen=True)

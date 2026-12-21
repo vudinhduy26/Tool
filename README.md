@@ -16,6 +16,14 @@ Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & ch�
 - Trong **Mua & lọc Túi B**, chọn **Tọa độ mua và thử nhập số lượng**. **Thử nhập SL • Không mua** chỉ thử nhập và đọc lại số lượng. **Mua thật…** hỏi xác nhận trước khi thực hiện giao dịch với món có dấu ▶.
 - **F7 chạy thật**, có thể hủy đồ và tự mua khi bật **Tự mua thật**. Hộp xác nhận ở nút mua thủ công không áp dụng cho F7. Kiểm tra PID, số lượng, điều kiện giữ đồ và tọa độ trước khi chạy. Dừng bằng F8 hoặc Esc.
 
+## Nhiều màn hình, mỗi màn một mức Scale
+
+- Game không hỗ trợ DPI cao nên Windows phóng to cả cửa sổ game theo mức **Scale** (Display settings) của màn hình đang chứa game. Ví dụ màn chính 150%, màn phụ 100%: cùng một game nhưng trên màn phụ chữ tooltip nhỏ hơn 1,5 lần.
+- Tool đưa ảnh tooltip của cả 3 tab về đúng cỡ như khi game nằm trên **màn chính** trước khi tách dòng và OCR (hệ số = DPI màn chính / DPI màn chứa game). Tab Túi B đổi luôn **Rộng/Cao tooltip** và các lề cố định theo hệ số đó. Trên màn chính hệ số luôn là ×1.00, không đổi gì.
+- Nhật ký có dòng `[DPI] màn chứa game=… DPI=… | màn chính DPI=… | game không hỗ trợ DPI, DPI cửa sổ=96 | client=… | hệ số chuẩn hóa tooltip=×…` và `ảnh tooltip W×H px → chuẩn hóa … px`. Nếu vẫn đọc sai, gửi lại các dòng này cùng mức Scale và độ phân giải của từng màn hình.
+- Tab Vũ Khí (F9): kéo game sang màn khác khi đang chạy thì tool không bấm theo tọa độ cũ, chờ game đứng yên 0,6 giây rồi đo lại vùng quét, điểm rê, điểm bấm và đọc lại từ đầu. Tab Túi B và Tứ Linh: khi chạy với chế độ Không chiếm chuột (WGC) hoặc khi Túi B đã khóa vị trí game, tool dừng và báo đổi vị trí; bấm chạy lại sau khi kéo xong.
+- Nên chọn vùng và điểm (Test OCR, lưới Túi B…) khi game đang ở **màn chính**.
+
 ## 1. Cài đặt lần đầu (cho máy mới)
 
 1. Dùng Windows 10 x64 từ build 19041 hoặc Windows 11 x64 có Internet. Giải nén đầy đủ vào thư mục có quyền ghi. Nếu dùng bản main cũ tại bac1c4e, chỉ cần thêm hai file mới `CaiDat.bat` và `ChayTool.bat` bên cạnh `app.py`.
