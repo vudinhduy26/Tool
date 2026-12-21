@@ -35,7 +35,7 @@ from matcher import (
     match_skill_name, split_skill_name,
 )
 from bag_tooltip import tooltip_regions
-from bag_cursorless import CLICK_STYLE_LABELS, CLICK_STYLES, LOG_PREFIX, NO_MOUSE_LABEL, CursorlessInput, wgc_problem
+from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, CursorlessInput, wgc_problem
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
@@ -88,6 +88,11 @@ class GameWindowError(ValueError):
 
 # Game khựng (đổi cảnh, lag) thì WGC chờ frame mới thêm bấy nhiêu lần (~0.85s mỗi lần) trước khi dừng.
 WGC_STALL_RETRIES = 4
+# Sau một click Sắp xếp ngầm, đọc lại lưới tối đa bấy nhiêu giây (mỗi lần cách nhau SORT_CONFIRM_POLL).
+SORT_CONFIRM_SECONDS = 2.0
+SORT_CONFIRM_POLL = 0.25
+# Một ô lưới coi là đổi khi chênh lệch màu trung bình của ô vượt ngưỡng này (món dời chỗ / ô trống được lấp).
+GRID_CELL_CHANGE = 12.0
 # Thời gian ghi vết khi người dùng bấm Sắp xếp bằng chuột thật (nút 'Ghi chuột thật').
 REAL_MOUSE_RECORD_SECONDS = 5.0
 # Bỏ qua tối đa bấy nhiêu ô liên tiếp mà rê ảo không làm tooltip đổi rồi dừng hẳn.
@@ -2126,53 +2131,60 @@ class BagFilterTab(ttk.Frame):
             _, client = self._game_geometry()
             self._check_coordinates(client, ["bag_grid_region", "sort_btn_point"])
             bag_reg = self._reg(c.bag_grid_region)
-            # Thử lần lượt từ cách ít can thiệp nhất (PostMessage thường, giống bấm tay nhất), dừng ở cách đầu tiên
-            # làm lưới đổi và lưu cách đó.
-            styles = list(CLICK_STYLES)
-            for n, style in enumerate(styles, 1):
-                self._cursorless.style = style
-                self._virtual_hook().trace_start()
-                stats_before = self._virtual_hook().stats()
-                before_usage = self._read_bag_usage(bag_reg)
-                before_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-                before = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
-                self._do_click(*self._pt(c.sort_btn_point))
-                if self._stop_event.wait(0.65):
+            style = self._cursorless.style
+            hook = self._virtual_hook()
+            before_usage = self._read_bag_usage(bag_reg)
+            before_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+            before = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
+            hook.trace_start()
+            stats_before = hook.stats()
+            # Đúng MỘT cú click ngầm; sau đó chỉ đọc lại lưới, không bao giờ bấm lại.
+            self._do_click(*self._pt(c.sort_btn_point))
+            changed_cells, after_filled, waited = 0, before_filled, 0.0
+            deadline = time.perf_counter() + SORT_CONFIRM_SECONDS
+            while True:
+                if self._stop_event.wait(SORT_CONFIRM_POLL):
+                    hook.trace_stop()
                     return
+                waited += SORT_CONFIRM_POLL
                 after = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
-                after_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-                after_usage = self._read_bag_usage(bag_reg)
-                stats_after = self._virtual_hook().stats()
-                trace = self._virtual_hook().trace_stop()
-                diff = float(np.mean(np.abs(after - before)))
-                changed = diff >= 3.0 or after_filled != before_filled
-                seen = describe_messages(message_delta(stats_before.get("msgs"), stats_after.get("msgs")))
-                if style == "send":
-                    seen += " (SendMessage đi thẳng vào game, không qua PeekMessage nên không được đếm)"
-                asked = stats_after.get("buttonQueries", 0) - stats_before.get("buttonQueries", 0)
-                asked_async = stats_after.get("asyncQueries", 0) - stats_before.get("asyncQueries", 0)
-                pressed_seen = stats_after.get("keyHits", 0) - stats_before.get("keyHits", 0)
-                self._log_from_thread(
-                    f"{label} Cách {n}/{len(styles)} '{CLICK_STYLE_LABELS[style]}': ô có đồ {before_filled} → "
-                    f"{after_filled}, Dùng: {before_usage} → {after_usage}, chênh lệch ảnh={diff:.1f} → "
-                    f"{'lưới ĐÃ đổi → game NHẬN click' if changed else 'lưới KHÔNG đổi'}. Game nhận thông điệp: "
-                    f"{seen or 'không thấy thông điệp nào'}; game hỏi nút chuột {asked} lần (GetAsyncKeyState "
-                    f"{asked_async}, GetKeyState {asked - asked_async}), thấy nút giả đang nhấn {pressed_seen} lần."
-                )
-                self._log_trace(f"{label} Cách {n}", f"click_ngam_{style}", trace)
-                if changed:
-                    c.no_mouse_click_style = style
-                    self.root.after(0, c.save)
-                    self._log_from_thread(f"{label} Đã lưu cách click ngầm '{CLICK_STYLE_LABELS[style]}' cho chạy F7, "
-                                          "Test chuyển ô ngầm và Test Mua.")
-                    return
+                changed_cells = self._grid_changed_cells(before, after, c.bag_rows, c.bag_cols)
+                if changed_cells or time.perf_counter() >= deadline:
+                    break
+            after_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+            after_usage = self._read_bag_usage(bag_reg)
+            stats_after = hook.stats()
+            trace = hook.trace_stop()
+            seen = describe_messages(message_delta(stats_before.get("msgs"), stats_after.get("msgs")))
+            if style == "send":
+                seen += " (SendMessage đi thẳng vào game, không qua PeekMessage nên không được đếm)"
+            changed = changed_cells > 0 or after_filled != before_filled
+            verdict = (f"lưới ĐÃ đổi ({changed_cells} ô đổi) → game NHẬN click ngầm" if changed else
+                       f"CHƯA xác nhận: lưới chưa đổi sau {waited:.2f}s (túi có thể đã gọn sẵn hoặc game phản hồi "
+                       "chậm). Tool KHÔNG bấm lại; hãy để trống vài ô xen giữa các món rồi bấm Test một lần nữa")
             self._log_from_thread(
-                f"{label} Cả {len(styles)} cách đều không làm lưới đổi. Nếu túi đã gọn sẵn, hãy để trống vài ô đầu (xen "
-                "giữa các món) rồi thử lại. Nếu túi chưa gọn: gửi các dòng trên (phần 'Game nhận thông điệp') để "
-                "xem game có lấy ra WM_LBUTTONDOWN/UP không."
+                f"{label} Một click '{CLICK_STYLE_LABELS[style]}': ô có đồ {before_filled} → {after_filled}, Dùng: "
+                f"{before_usage} → {after_usage} → {verdict}. Game nhận thông điệp: {seen or 'không thấy'}."
             )
+            self._log_trace(f"{label}", f"click_ngam_{style}", trace)
 
         self._start_no_mouse_test(label, sort)
+
+    @staticmethod
+    def _grid_changed_cells(before: np.ndarray, after: np.ndarray, rows: int, cols: int) -> int:
+        """Số ô lưới đổi hình. Sắp xếp chỉ dời vài món (số món giữ nguyên) nên chênh lệch trung bình cả lưới rất
+        nhỏ (21/12: 2.9 dù đã sắp xếp); so từng ô mới thấy."""
+        if before.shape != after.shape or rows <= 0 or cols <= 0:
+            return rows * cols
+        h, w = before.shape[:2]
+        diff = np.abs(after.astype(np.int16) - before.astype(np.int16))
+        changed = 0
+        for r in range(rows):
+            for col in range(cols):
+                cell = diff[r * h // rows:(r + 1) * h // rows, col * w // cols:(col + 1) * w // cols]
+                if cell.size and float(cell.mean()) >= GRID_CELL_CHANGE:
+                    changed += 1
+        return changed
 
     def _save_trace(self, name: str, trace: dict) -> Path:
         LOGS_DIR.mkdir(parents=True, exist_ok=True)

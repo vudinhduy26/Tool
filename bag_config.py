@@ -186,6 +186,9 @@ class BagFilterConfig:
     no_mouse_mode: bool = False
     # Cách gửi click ngầm đã ăn trong game ('activate', 'send', 'plain'); 'Test click ngầm Sắp xếp' tự dò và lưu.
     no_mouse_click_style: str = "plain"
+    # 2: cách click đã được người dùng chọn/xác nhận. Không có (cấu hình cũ) thì dùng 'plain', cách đã chạy trong game
+    # 21/12; 'activate' trong cấu hình cũ chỉ là mặc định tự lưu chưa từng xác nhận.
+    no_mouse_click_style_version: int = 2
     target_window_title: str = ""
 
     # Tốc độ & OCR (tối ưu tốc độ cao: ~0.22s/OCR + bỏ qua ô trống tức thì)
@@ -313,7 +316,8 @@ class BagFilterConfig:
             background_mode=bool(raw.get("background_mode", False)),
             no_mouse_mode=bool(raw.get("no_mouse_mode", False)),
             no_mouse_click_style=(str(raw.get("no_mouse_click_style"))
-                                  if raw.get("no_mouse_click_style") in ("activate", "send", "plain") else "plain"),
+                                  if raw.get("no_mouse_click_style") in ("activate", "send", "plain")
+                                  and raw.get("no_mouse_click_style_version") == 2 else "plain"),
             target_window_title=str(raw.get("target_window_title", "")),
             hover_delay=max(0.08, float(raw.get("hover_delay", 0.35))),
             action_delay=max(0.08, float(raw.get("action_delay", 0.25))),

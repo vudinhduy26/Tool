@@ -4,6 +4,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
 from PIL import Image
 
 import bag_cursorless as bc
@@ -253,70 +254,88 @@ class ClickStyleTests(unittest.TestCase):
         from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bag.json"
-            path.write_text(json.dumps({"no_mouse_click_style": "send"}), encoding="utf-8")
+            path.write_text(json.dumps({"no_mouse_click_style": "send", "no_mouse_click_style_version": 2}),
+                            encoding="utf-8")
             self.assertEqual(BagFilterConfig.load(path).no_mouse_click_style, "send")
+            # Cấu hình cũ (chưa có version) lưu 'activate' tự động: dùng cách đã chạy trong game.
+            path.write_text(json.dumps({"no_mouse_click_style": "activate"}), encoding="utf-8")
+            self.assertEqual(BagFilterConfig.load(path).no_mouse_click_style, "plain")
             path.write_text(json.dumps({"no_mouse_click_style": "xyz"}), encoding="utf-8")
             self.assertEqual(BagFilterConfig.load(path).no_mouse_click_style, "plain")
 
 
-class SortStyleProbeTests(unittest.TestCase):
-    def run_probe(self, works_with):
+class SingleSortClickTests(unittest.TestCase):
+    """Test Sắp xếp chỉ gửi MỘT click ngầm rồi đọc lại lưới; không bao giờ bấm lại (21/12 bấm 3 phát)."""
+
+    def run_test(self, *, change_after_polls, style="plain"):
         tab = make_tab(BagFilterConfig(no_mouse_mode=True, bag_grid_region=(0.1, 0.1, 0.2, 0.2),
-                                       sort_btn_point=(0.5, 0.5)))
+                                       sort_btn_point=(0.5, 0.5), bag_rows=7, bag_cols=5, no_mouse_click_style=style))
         tab._confirm_no_mouse = Mock(return_value=True)
         tab._game_geometry = Mock(return_value=(HWND, (0, 0, 1000, 800)))
         tab._check_coordinates = Mock()
-        tab._reg = Mock(return_value=(100, 80, 200, 160))
+        tab._reg = Mock(return_value=(100, 80, 200, 280))
+        tab._pt = Mock(return_value=(1709, 913))
         tab._read_bag_usage = Mock(return_value=(15, 130))
-        tab._cursorless = Mock(style="activate")
-        state = {"sorted": False, "msgs": {}}
+        tab._count_filled_visible_slots = Mock(return_value=15)  # Sắp xếp không đổi số món.
+        tab._cursorless = Mock(style=style)
         hook = Mock()
-        hook.stats.side_effect = lambda: {"msgs": dict(state["msgs"]), "buttonQueries": 0}
-        hook.trace_stop.return_value = {"events": [[5, "peek", 513, {"message": 513, "hwnd": HWND, "wParam": 1,
-                                                                     "lParam": 0, "pt": [1, 2]}]], "calls": {}}
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.logs_dir = tmp.name
-        logs_patch = patch("bag_filter_tab.LOGS_DIR", Path(tmp.name))
-        logs_patch.start()
-        self.addCleanup(logs_patch.stop)
+        hook.stats.return_value = {"msgs": {}}
+        hook.trace_stop.return_value = {"events": [], "calls": {}}
         tab._virtual_hook = Mock(return_value=hook)
+        before = Image.new("RGB", (200, 280), "#101010")
+        sorted_grid = before.copy()
+        sorted_grid.paste(Image.new("RGB", (40, 40), "#a0a0a0"), (40, 0))  # Một món dồn vào ô trống thứ 2.
+        grabs = {"n": 0}
 
-        def click(x, y):
-            state["msgs"]["peek:513"] = state["msgs"].get("peek:513", 0) + 1
-            if tab._cursorless.style == works_with:
-                state["sorted"] = True
+        def grab(reg):
+            grabs["n"] += 1
+            polls = grabs["n"] - 1  # Lần đầu là ảnh trước khi bấm.
+            return sorted_grid if change_after_polls is not None and polls >= change_after_polls else before
 
-        tab._do_click = Mock(side_effect=click)
-        dark, bright = Image.new("RGB", (20, 20), "#101010"), Image.new("RGB", (20, 20), "#80c080")
-        tab._grab_region = Mock(side_effect=lambda reg: bright if state["sorted"] else dark)
-        tab._count_filled_visible_slots = Mock(side_effect=lambda *a: 14 if state["sorted"] else 15)
+        tab._grab_region = Mock(side_effect=grab)
+        tab._do_click = Mock()
         tab._start_no_mouse_test = Mock(side_effect=lambda label, body: body())
         tab.sync_ui_to_config = Mock()
         tab.config.save = Mock()
-        tab._test_no_mouse_sort()
-        return tab, [c.args[0] for c in tab._log.call_args_list]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with patch("bag_filter_tab.LOGS_DIR", Path(tmp.name)), patch("bag_filter_tab.SORT_CONFIRM_SECONDS", 0.3), \
+                patch("bag_filter_tab.SORT_CONFIRM_POLL", 0.02):
+            tab._test_no_mouse_sort()
+        logs = [c.args[0] for c in tab._log.call_args_list]
+        return tab, logs, grabs["n"]
 
-    def test_tries_styles_in_order_and_saves_the_first_that_sorts(self):
-        tab, logs = self.run_probe("activate")
-        tried = [line for line in logs if "Cách " in line and "chênh lệch" in line]
-        self.assertEqual(len(tried), 2)
-        self.assertIn("'PostMessage thường'", tried[0])  # Cách ít can thiệp nhất thử trước.
-        self.assertIn("KHÔNG đổi", tried[0])
-        self.assertIn("peek WM_LBUTTONDOWN×1", tried[0])
-        self.assertIn("NHẬN click", tried[1])
-        self.assertEqual(tab.config.no_mouse_click_style, "activate")
-        tab.config.save.assert_called_once()
+    def test_one_click_confirmed_when_grid_changes_at_once(self):
+        tab, logs, _ = self.run_test(change_after_polls=1)
+        tab._do_click.assert_called_once_with(1709, 913)
+        self.assertTrue(any("lưới ĐÃ đổi (1 ô đổi)" in line for line in logs))
 
-    def test_reports_when_no_style_works(self):
-        tab, logs = self.run_probe("none")
-        self.assertEqual(len([line for line in logs if "Cách " in line and "chênh lệch" in line]), 3)
-        self.assertEqual(len([line for line in logs if "Ghi vết:" in line]), 3)
-        self.assertTrue(any("peek WM_LBUTTONDOWN" in line for line in logs))
-        self.assertEqual(len(list(Path(self.logs_dir).glob("trace_click_ngam_*.json"))), 3)
-        self.assertIn("Cả 3 cách đều không", logs[-1])
-        self.assertEqual(tab.config.no_mouse_click_style, "plain")
+    def test_slow_game_is_waited_for_without_clicking_again(self):
+        tab, logs, grabs = self.run_test(change_after_polls=4)
+        tab._do_click.assert_called_once()
+        self.assertGreaterEqual(grabs, 5)
+        self.assertTrue(any("lưới ĐÃ đổi" in line for line in logs))
+
+    def test_unchanged_grid_reports_unconfirmed_and_never_clicks_again(self):
+        tab, logs, grabs = self.run_test(change_after_polls=None)
+        tab._do_click.assert_called_once()
+        self.assertGreater(grabs, 3)  # Đã đọc lại nhiều lần trong thời gian chờ.
+        self.assertTrue(any("CHƯA xác nhận" in line and "KHÔNG bấm lại" in line for line in logs))
         tab.config.save.assert_not_called()
+
+    def test_configured_style_is_used_as_is_without_cycling(self):
+        tab, logs, _ = self.run_test(change_after_polls=None, style="activate")
+        tab._do_click.assert_called_once()
+        self.assertEqual(tab._cursorless.style, "activate")
+        self.assertTrue(any("'giả kích hoạt game + PostMessage'" in line for line in logs))
+        self.assertFalse(any("'PostMessage thường'" in line for line in logs))
+
+    def test_small_sort_is_detected_per_cell(self):
+        before = np.zeros((280, 200, 3), dtype=np.int16)
+        after = before.copy()
+        after[0:40, 40:80] = 160  # Một ô đổi: chênh lệch trung bình cả lưới chỉ ~4.6 nhưng 1 ô đổi rõ.
+        self.assertEqual(BagFilterTab._grid_changed_cells(before, after, 7, 5), 1)
+        self.assertEqual(BagFilterTab._grid_changed_cells(before, before + 5, 7, 5), 0)  # Nhiễu nhẹ không tính.
 
 
 class TraceTests(unittest.TestCase):
