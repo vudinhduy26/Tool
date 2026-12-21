@@ -16,7 +16,9 @@ APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 MATCHES_DIR = APP_DIR / "matches"
 SCAN_REGION_KEYS = ("scan_region", "scan_reference_client")
-WEAPON_HOVER_MODES = ("background", "foreground", "quick_restore")
+WEAPON_HOVER_MODES = ("background", "foreground", "quick_restore", "virtual")
+# Kiểu rê không chiếm chuột thật nên không cần game ở tiền cảnh khi chụp bằng WGC.
+CURSORLESS_HOVER_MODES = ("background", "virtual")
 WEAPON_CAPTURE_MODES = ("screen", "wgc")
 WEAPON_CHANGE_POLL_INTERVAL = 0.3
 DEFAULT_WEAPON_CHANGE_TIMEOUT = 3.0
