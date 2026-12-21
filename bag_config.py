@@ -182,6 +182,8 @@ class BagFilterConfig:
 
     # Chế độ chạy ngầm (mặc định tắt vì TNGH cần chuột thật để hiện tooltip)
     background_mode: bool = False
+    # Không chiếm chuột: rê ảo bằng hook + click/phím ngầm + chụp WGC (thử nghiệm, mặc định tắt)
+    no_mouse_mode: bool = False
     target_window_title: str = ""
 
     # Tốc độ & OCR (tối ưu tốc độ cao: ~0.22s/OCR + bỏ qua ô trống tức thì)
@@ -307,6 +309,7 @@ class BagFilterConfig:
             yield_to_user_mouse=bool(raw.get("yield_to_user_mouse", True)),
             yield_idle_sec=max(0.5, float(raw.get("yield_idle_sec", 3.0))),
             background_mode=bool(raw.get("background_mode", False)),
+            no_mouse_mode=bool(raw.get("no_mouse_mode", False)),
             target_window_title=str(raw.get("target_window_title", "")),
             hover_delay=max(0.08, float(raw.get("hover_delay", 0.35))),
             action_delay=max(0.08, float(raw.get("action_delay", 0.25))),
