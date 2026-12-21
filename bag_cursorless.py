@@ -60,6 +60,8 @@ CLICK_HOLD = 0.10   # Giữ nút chuột giả.
 RELEASE = 0.06      # Sau khi nhả, giữ chuột giả tại chỗ để game xử lý lượt nhả.
 DRAG_STEP = 0.035
 KEY_HOLD = 0.05
+# Số lần Backspace và Delete để xóa sạch ô số lượng trước khi gõ (ô số lượng Thương Thành nhận tối đa vài chữ số).
+CLEAR_KEYS = 8
 KEY_GAP = 0.06
 
 MESSAGE_NAMES = {
@@ -355,10 +357,10 @@ class CursorlessInput:
         scan = self._scan_code(vk)
         self._set_key(vk, True)
         try:
+            # Chỉ WM_KEYDOWN/WM_KEYUP như bàn phím thật: vòng thông điệp của game gọi TranslateMessage và tự sinh
+            # WM_CHAR. Gửi thêm WM_CHAR thì mỗi ký tự vào hai lần (21/12 16:00: 13 WM_KEYDOWN, 16 WM_CHAR, gõ '100'
+            # thành '1100').
             self._send(WM_KEYDOWN, vk, key_lparam(scan, up=False))
-            char = key_char(vk)
-            if char is not None:
-                self._send(WM_CHAR, ord(char), key_lparam(scan, up=False))
             self._sleep(hold)
         finally:
             self._set_key(vk, False)
@@ -371,15 +373,25 @@ class CursorlessInput:
         return self._report(f"key{vk}", f"Phím VK=0x{int(vk):02X} (WM_KEYDOWN/WM_CHAR/WM_KEYUP) HWND={self.hwnd}, "
                                         f"{self._where(focus_point, client, fake, lp)}")
 
-    def type_number(self, text: str, focus_point) -> str:
+    def clear_number(self, focus_point) -> str:
+        """Xóa sạch ô số (kể cả số 1 mặc định) bằng Backspace + Delete; KHÔNG gõ gì thêm."""
         self._aim(focus_point)
-        for _ in range(5):
+        for _ in range(CLEAR_KEYS):
             self._key(VK_BACK)
             self._sleep(KEY_GAP)
             self._key(VK_DELETE)
             self._sleep(KEY_GAP)
+        return self._report("clear", f"Xóa ô số ({CLEAR_KEYS} Backspace + {CLEAR_KEYS} Delete) HWND={self.hwnd}")
+
+    def type_digits(self, text: str, focus_point) -> str:
+        """Gõ các chữ số (mỗi số một lần nhấn phím). Gọi sau khi đã xóa và xác nhận ô trống."""
+        self._aim(focus_point)
         digits = "".join(ch for ch in str(text) if ch.isdigit())
         for ch in digits:
             self._key(ord(ch))
             self._sleep(KEY_GAP)
         return self._report("type", f"Gõ số '{digits}' bằng phím ngầm vào HWND={self.hwnd}")
+
+    def type_number(self, text: str, focus_point) -> str:
+        self.clear_number(focus_point)
+        return self.type_digits(text, focus_point)

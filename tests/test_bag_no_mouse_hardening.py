@@ -174,8 +174,12 @@ class FakeButtonStateTests(unittest.TestCase):
         cursorless, order = self.record()
         cursorless.type_number("100", (300, 200))
         digit_one = order.index(("key", ord("1"), True))
-        self.assertEqual(order[digit_one + 1:digit_one + 6],
-                         [bc.WM_KEYDOWN, bc.WM_CHAR, ("sleep", bc.KEY_HOLD), ("key", ord("1"), False), bc.WM_KEYUP])
+        self.assertEqual(order[digit_one + 1:digit_one + 5],
+                         [bc.WM_KEYDOWN, ("sleep", bc.KEY_HOLD), ("key", ord("1"), False), bc.WM_KEYUP])
+        self.assertNotIn(bc.WM_CHAR, order)
+        # Xóa hết trước, rồi mới gõ.
+        last_clear = max(i for i, item in enumerate(order) if item in (("key", bc.VK_BACK, True), ("key", bc.VK_DELETE, True)))
+        self.assertLess(last_clear, digit_one)
         self.assertEqual(order.count(("key", ord("0"), True)), 2)
 
     def test_button_is_released_even_if_posting_fails(self):

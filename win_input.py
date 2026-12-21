@@ -1155,6 +1155,48 @@ def press_vk(vk_code: int, hold_sec: float = 0.03) -> None:
     win32api.keybd_event(int(vk_code), 0, win32con.KEYEVENTF_KEYUP, 0)
 
 
+def clear_number_field() -> None:
+    """Xóa sạch ô số đang được chọn bằng phím thật: Ctrl+A rồi Backspace/Delete nhiều lần."""
+    win32api.keybd_event(win32con.VK_CONTROL, 0, 0, 0)
+    time.sleep(0.02)
+    press_vk(ord("A"), 0.02)
+    win32api.keybd_event(win32con.VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
+    time.sleep(0.03)
+    for _ in range(8):
+        press_vk(win32con.VK_BACK, 0.02)
+        time.sleep(0.02)
+        press_vk(win32con.VK_DELETE, 0.02)
+        time.sleep(0.02)
+
+
+def type_digits(num_str: str) -> None:
+    for ch in str(num_str).strip():
+        if ch.isdigit():
+            press_vk(ord(ch), 0.02)
+            time.sleep(0.02)
+
+
+def background_clear_number(hwnd: int) -> bool:
+    if not is_valid_window(hwnd):
+        return False
+    for _ in range(8):
+        background_press_vk(hwnd, win32con.VK_BACK, 0.015)
+        time.sleep(0.015)
+        background_press_vk(hwnd, win32con.VK_DELETE, 0.015)
+        time.sleep(0.015)
+    return True
+
+
+def background_type_digits(hwnd: int, num_str: str) -> bool:
+    if not is_valid_window(hwnd):
+        return False
+    for ch in str(num_str).strip():
+        if ch.isdigit():
+            win32gui.PostMessage(hwnd, win32con.WM_CHAR, ord(ch), 0)
+            time.sleep(0.025)
+    return True
+
+
 def select_all_and_type_number(num_str: str) -> None:
     """Bôi đen (Ctrl+A), xóa rồi gõ số lượng vào ô nhập trên Thương Thành."""
     # Ctrl + A

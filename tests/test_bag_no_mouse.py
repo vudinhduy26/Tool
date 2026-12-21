@@ -169,19 +169,19 @@ class MessageOrderTests(unittest.TestCase):
         cursorless, posts, _, hook = recorder()
         cursorless.key(bc.VK_RETURN, (300, 200))
         hook.point.assert_called_once_with(HWND, (300, 200))
-        self.assertEqual(posts, [(HWND, bc.WM_KEYDOWN, bc.VK_RETURN, 0x001C0001), (HWND, bc.WM_CHAR, 13, 0x001C0001),
+        # Không tự gửi WM_CHAR: game gọi TranslateMessage và tự sinh ký tự (gửi thêm thì gõ lặp, 21/12 16:00).
+        self.assertEqual(posts, [(HWND, bc.WM_KEYDOWN, bc.VK_RETURN, 0x001C0001),
                                  (HWND, bc.WM_KEYUP, bc.VK_RETURN, 0xC01C0001)])
         posts.clear()
         cursorless.key(ord("B"), (300, 200))
-        self.assertEqual([(m, w) for _h, m, w, _l in posts],
-                         [(bc.WM_KEYDOWN, ord("B")), (bc.WM_CHAR, ord("b")), (bc.WM_KEYUP, ord("B"))])
+        self.assertEqual([(m, w) for _h, m, w, _l in posts], [(bc.WM_KEYDOWN, ord("B")), (bc.WM_KEYUP, ord("B"))])
 
     def test_type_number_clears_then_types_digits(self):
         cursorless, posts, _, _ = recorder()
         cursorless.type_number("120", (300, 200))
-        chars = [w for _h, m, w, _l in posts if m == bc.WM_CHAR]
-        self.assertEqual(chars, [8] * 5 + [ord("1"), ord("2"), ord("0")])
-        self.assertEqual(sum(1 for _h, m, w, _l in posts if m == bc.WM_KEYDOWN and w == bc.VK_DELETE), 5)
+        downs = [w for _h, m, w, _l in posts if m == bc.WM_KEYDOWN]
+        self.assertEqual(downs, [bc.VK_BACK, bc.VK_DELETE] * bc.CLEAR_KEYS + [ord("1"), ord("2"), ord("0")])
+        self.assertFalse([m for _h, m, _w, _l in posts if m == bc.WM_CHAR])  # Mỗi số đúng một lần nhấn phím.
 
     def test_run_logs_first_of_each_kind_and_tests_log_every_step(self):
         cursorless, _, log, _ = recorder()
@@ -455,18 +455,84 @@ class BuyQuantityTests(unittest.TestCase):
         tab.ocr.recognize_image.return_value = (["SL: 100"], None, 0)
         tab._verify_buy_qty(500, 400, 100)
 
-    def test_perform_buy_checks_quantity_before_clicking_buy(self):
-        tab = make_tab(BagFilterConfig(buy_qty_point=(0.5, 0.5), buy_confirm_point=(0.6, 0.6), buy_qty_value=100))
+    def buy_tab(self, readings, qty=100, *, qty_point=(0.5, 0.5)):
+        """readings: lần lượt các dòng OCR ô SL (sau khi xóa, rồi 2 lần sau khi gõ)."""
+        tab = make_tab(BagFilterConfig(buy_qty_point=qty_point, buy_confirm_point=(0.6, 0.6), buy_qty_value=qty))
         tab._cursorless = Mock()
-        tab._get_current_buy_point = Mock(return_value=None)
+        tab._get_current_buy_point = Mock(return_value=(0.3, 0.1))
         tab._pt = Mock(side_effect=lambda p: (int(p[0] * 1000), int(p[1] * 1000)))
-        clicks = []
-        tab._do_click = Mock(side_effect=lambda x, y: clicks.append((x, y)))
-        tab._do_type_number = Mock()
-        tab._verify_buy_qty = Mock(side_effect=ValueError("sai số lượng"))
-        with patch("bag_filter_tab.time.sleep"), self.assertRaises(ValueError):
-            tab._perform_buy_batch()
-        self.assertEqual(clicks, [(500, 500)])
+        tab._game_geometry = Mock(return_value=(HWND, (0, 0, 1000, 800)))
+        tab._grab_region = Mock(return_value=Image.new("RGB", (120, 28)))
+        tab.ocr = Mock()
+        tab.ocr.recognize_image.side_effect = [(lines, None, 0) for lines in readings]
+        order = []
+        tab._do_click = Mock(side_effect=lambda x, y: order.append(("click", (x, y))))
+        tab._do_clear_number = Mock(side_effect=lambda: order.append(("clear",)))
+        tab._do_type_digits = Mock(side_effect=lambda text: order.append(("type", text)))
+        tab._do_type_number = Mock(side_effect=AssertionError("không được gõ nối không xóa"))
+        return tab, order
+
+    def run_buy(self, tab, **kwargs):
+        with patch("bag_filter_tab.time.sleep"):
+            tab._perform_buy_batch(**kwargs)
+
+    def test_default_1_is_cleared_before_typing_100_and_buy_only_after_exact_reads(self):
+        tab, order = self.buy_tab([[""], ["100"], ["SL: 100"]])
+        self.run_buy(tab)
+        self.assertEqual(order, [("click", (300, 100)), ("click", (500, 500)), ("clear",), ("type", "100"),
+                                 ("click", (600, 600))])
+
+    def test_quantity_one_is_also_cleared_then_typed(self):
+        tab, order = self.buy_tab([[""], ["1"], ["1"]], qty=1)
+        self.run_buy(tab)
+        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
+        self.assertEqual(order[3], ("type", "1"))
+
+    def test_value_left_after_clearing_stops_before_typing(self):
+        # Xóa không được hoặc game tự điền lại '1': không gõ thêm (tránh '1100'), không bấm Mua.
+        tab, order = self.buy_tab([["1"]])
+        with self.assertRaisesRegex(ValueError, "vẫn đọc được \\['1'\\].*Không gõ thêm.*chưa bấm Mua"):
+            self.run_buy(tab)
+        self.assertEqual([o[0] for o in order], ["click", "click", "clear"])
+
+    def test_wrong_or_unclear_quantity_never_clicks_buy(self):
+        cases = {"1100 (gõ lặp)": [[""], ["1100"]], "1 (chưa nhận phím)": [[""], ["1"]],
+                 "OCR không có số": [[""], ["SL:"]], "OCR rác": [[""], ["l0O"]],
+                 "hai số": [[""], ["100 1100"]], "lần 2 khác": [[""], ["100"], ["1100"]]}
+        for name, readings in cases.items():
+            with self.subTest(name):
+                tab, order = self.buy_tab(readings)
+                with self.assertRaisesRegex(ValueError, "Chưa bấm Mua"):
+                    self.run_buy(tab)
+                self.assertNotIn(("click", (600, 600)), order)
+
+    def test_quantity_1100_is_bought_only_when_it_is_the_wanted_amount(self):
+        tab, order = self.buy_tab([[""], ["1100"], ["1100"]], qty=1100)
+        self.run_buy(tab)
+        self.assertEqual(order[-1], ("click", (600, 600)))
+
+    def test_trial_entry_never_clicks_buy(self):
+        tab, order = self.buy_tab([[""], ["100"], ["100"]])
+        self.run_buy(tab, confirm=False)
+        self.assertNotIn(("click", (600, 600)), order)
+        self.assertTrue(any("KHÔNG bấm Mua" in c.args[0] for c in tab._log.call_args_list))
+
+    def test_no_quantity_box_means_no_purchase(self):
+        tab, order = self.buy_tab([], qty_point=None)
+        with self.assertRaisesRegex(ValueError, "KHÔNG mua"):
+            self.run_buy(tab)
+        self.assertEqual(order, [])
+
+    def test_f7_buys_once_and_does_not_buy_again_when_items_are_late(self):
+        tab = make_tab(BagFilterConfig())
+        tab._exit_destroy_mode = Mock()
+        tab._perform_buy_batch = Mock()
+        tab._count_filled_visible_slots = Mock(return_value=0)  # Đồ chưa về.
+        tab._stop_event.wait = Mock(return_value=False)
+        with patch("bag_filter_tab.time.perf_counter", side_effect=[0.0] + [100.0] * 10):
+            self.assertEqual(tab._buy_and_wait_for_items((0, 0, 10, 10), 0), 0)
+        tab._perform_buy_batch.assert_called_once_with()
+        self.assertTrue(any("KHÔNG tự mua lại" in c.args[0] for c in tab._log.call_args_list))
 
 
 if __name__ == "__main__":

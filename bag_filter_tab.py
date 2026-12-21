@@ -48,6 +48,10 @@ from win_input import (
     background_press_vk,
     background_right_click_screen_point,
     background_type_number,
+    background_clear_number,
+    background_type_digits,
+    clear_number_field,
+    type_digits,
     bring_window_to_front,
     capture_window_screen_region,
     click_at,
@@ -401,6 +405,8 @@ class BagFilterTab(ttk.Frame):
         q_btns1.grid(row=0, column=1, sticky="ew")
         ttk.Button(q_btns1, text="+ Thêm món (túi xanh)", command=self._add_shop_item).pack(side=tk.LEFT, padx=1)
         ttk.Button(q_btns1, text="Test Mua", command=self._test_buy).pack(side=tk.LEFT, padx=1)
+        ttk.Button(q_btns1, text="Test nhập SL (không mua)",
+                   command=lambda: self._test_buy(confirm=False)).pack(side=tk.LEFT, padx=1)
         q_btns2 = ttk.Frame(q_frame)
         q_btns2.grid(row=1, column=1, sticky="ew", pady=(2, 0))
         ttk.Button(q_btns2, text="Xóa món", command=self._delete_shop_item).pack(side=tk.LEFT, padx=1)
@@ -1749,6 +1755,26 @@ class BagFilterTab(ttk.Frame):
         else:
             select_all_and_type_number(num_str)
 
+    def _do_clear_number(self) -> None:
+        if self._cursorless is not None:
+            self._cursorless.clear_number(self._focus_point())
+            return
+        hwnd = self._input_window()
+        if hwnd:
+            background_clear_number(hwnd)
+        else:
+            clear_number_field()
+
+    def _do_type_digits(self, num_str: str) -> None:
+        if self._cursorless is not None:
+            self._cursorless.type_digits(num_str, self._focus_point())
+            return
+        hwnd = self._input_window()
+        if hwnd:
+            background_type_digits(hwnd, num_str)
+        else:
+            type_digits(num_str)
+
     def _do_scroll(self, x: int, y: int, notches: int) -> None:
         self._input_window((x, y))
         if self._cursorless is not None:
@@ -2030,11 +2056,16 @@ class BagFilterTab(ttk.Frame):
         else:
             self._start_test_worker(scan, restore_window=not bg)
 
-    def _test_buy(self) -> None:
+    def _test_buy(self, confirm: bool = True) -> None:
         self.sync_ui_to_config()
         if not self._get_current_buy_point():
             messagebox.showwarning("Chưa có món để mua", "Hãy bấm '+ Thêm món (túi xanh)' để chọn ít nhất 1 món trên Thương Thành.")
             return
+        if not self.config.buy_qty_point:
+            messagebox.showwarning("Chưa chọn Ô Số lượng", "Hãy chọn 'Ô Số lượng (popup)': tool chỉ mua khi đọc lại đúng "
+                                                           "số lượng.")
+            return
+        name = "Test Mua" if confirm else "Test nhập SL"
         bg = self.config.background_mode
         try:
             _, client = self._game_geometry()
@@ -2044,10 +2075,10 @@ class BagFilterTab(ttk.Frame):
             return
         if self.config.no_mouse_mode:
             def buy() -> None:
-                self._perform_buy_batch()
-                self._log_from_thread("Đã thực hiện xong Test Mua (không chiếm chuột).")
+                self._perform_buy_batch(confirm=confirm)
+                self._log_from_thread(f"Đã thực hiện xong {name} (không chiếm chuột).")
 
-            self._start_no_mouse_test("[Test Mua]", buy)
+            self._start_no_mouse_test(f"[{name}]", buy)
             return
         if bg:
             self._log("Đang test MUA NGẦM (không chiếm chuột)...")
@@ -2058,8 +2089,8 @@ class BagFilterTab(ttk.Frame):
         def worker() -> None:
             if not bg:
                 time.sleep(0.35)
-            self._perform_buy_batch()
-            self.root.after(0, lambda: ((None if bg else self.root.deiconify()), self._log("Đã thực hiện xong Test Mua.")))
+            self._perform_buy_batch(confirm=confirm)
+            self.root.after(0, lambda: ((None if bg else self.root.deiconify()), self._log(f"Đã thực hiện xong {name}.")))
 
         self._start_test_worker(worker, restore_window=not bg)
 
@@ -2313,8 +2344,18 @@ class BagFilterTab(ttk.Frame):
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _perform_buy_batch(self) -> None:
+    def _perform_buy_batch(self, *, confirm: bool = True) -> None:
+        """Mở món, nhập SL rồi bấm Mua. Chỉ bấm Mua khi đọc lại ô SL đúng TOÀN BỘ số; sai/không rõ thì dừng.
+
+        confirm=False: chỉ nhập và đọc lại SL, KHÔNG bấm Mua (để thử an toàn, không tiêu tiền).
+        """
         c = self.config
+        if not c.buy_qty_point:
+            raise ValueError("Chưa chọn 'Ô Số lượng (popup)': tool không kiểm được số lượng nên KHÔNG mua. "
+                             "Hãy chọn Ô Số lượng rồi chạy lại.")
+        qty = int(c.buy_qty_value)
+        if qty < 1:
+            raise ValueError(f"SL mua {qty} không hợp lệ; KHÔNG mua.")
         buy_pt = self._get_current_buy_point()
         if c.buy_toggle_j:
             self._do_press_vk(ord("J"))
@@ -2323,14 +2364,20 @@ class BagFilterTab(ttk.Frame):
             bpx, bpy = self._pt(buy_pt)
             self._do_click(bpx, bpy)
             time.sleep(0.35)
-        if c.buy_qty_point:
-            qx, qy = self._pt(c.buy_qty_point)
-            self._do_click(qx, qy)
-            time.sleep(0.15)
-            self._do_type_number(str(c.buy_qty_value))
-            time.sleep(0.15)
-            if self._cursorless is not None:
-                self._verify_buy_qty(qx, qy, c.buy_qty_value)
+        qx, qy = self._pt(c.buy_qty_point)
+        self._do_click(qx, qy)
+        time.sleep(0.15)
+        # 1) Xóa sạch giá trị cũ (game điền sẵn 1), 2) đọc lại phải TRỐNG, 3) mới gõ SL, 4) đọc lại đúng toàn bộ SL.
+        self._do_clear_number()
+        time.sleep(0.2)
+        self._verify_qty_empty(qx, qy)
+        self._do_type_digits(str(qty))
+        time.sleep(0.15)
+        self._verify_buy_qty(qx, qy, qty)
+        if not confirm:
+            self._log_from_thread(f"[Test nhập SL] Ô số lượng đọc lại đúng {qty}. KHÔNG bấm Mua; hãy tự đóng hộp mua "
+                                  "trong game (nút X/Hủy).")
+            return
         if c.buy_confirm_point:
             cfx, cfy = self._pt(c.buy_confirm_point)
             self._do_click(cfx, cfy)
@@ -2340,21 +2387,69 @@ class BagFilterTab(ttk.Frame):
             self._do_press_vk(ord("J"))
             time.sleep(0.50)
 
-    def _verify_buy_qty(self, qx: int, qy: int, qty: int) -> None:
-        """Phím ngầm có thể không vào ô số lượng: chỉ bấm Mua khi đọc lại đúng số."""
+    @staticmethod
+    def _qty_reading_ok(lines: list[str], qty: int) -> tuple[bool, list[str]]:
+        """Ô SL chỉ được có đúng một số và số đó phải bằng qty (không chấp nhận '1100' hay '100 1100')."""
+        numbers = re.findall(r"\d+", " ".join(lines))
+        return numbers == [str(int(qty))], numbers
+
+    def _qty_box_numbers(self, qx: int, qy: int) -> list[str]:
         _, (cx, cy, cw, ch) = self._game_geometry()
         w, h = min(120, cw), min(28, ch)
         x = max(cx, min(cx + cw - w, qx - w // 2))
         y = max(cy, min(cy + ch - h, qy - h // 2))
         lines, _proc, _t = self.ocr.recognize_image(self._grab_region((x, y, w, h)), upscale=2.5, invert=True)
-        numbers = re.findall(r"\d+", " ".join(lines))
-        if str(qty) not in numbers:
+        return re.findall(r"\d+", " ".join(lines))
+
+    def _verify_qty_empty(self, qx: int, qy: int) -> None:
+        """Sau khi xóa, ô SL phải trống. Còn số (xóa không được hoặc game tự điền lại) thì dừng, không gõ nối thêm."""
+        numbers = self._qty_box_numbers(qx, qy)
+        if numbers:
             raise ValueError(
-                f"{LOG_PREFIX} Ô số lượng đọc được {numbers or 'không có số'} thay vì {qty}: game có thể không nhận "
-                "phím ngầm. Chưa bấm Mua, đã dừng. Nếu chỉ là OCR đọc sai ô này, bấm 'Bỏ' ở Ô Số lượng để mua theo "
-                "số mặc định của game."
+                f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Đã xóa ô số lượng nhưng vẫn đọc được "
+                f"{numbers} (xóa không được hoặc game tự điền lại). Không gõ thêm để tránh nối số, chưa bấm Mua, đã "
+                "dừng. Hãy đóng hộp mua trong game rồi bấm 'Test nhập SL (không mua)' để thử lại."
             )
-        self._log_from_thread(f"{LOG_PREFIX} Ô số lượng đọc lại đúng {qty}.")
+
+    def _buy_and_wait_for_items(self, bag_reg, prev_filled: int, timeout: float = 15.0) -> Optional[int]:
+        """Mua MỘT đợt và chờ đồ về túi. Không tự mua lại: chưa thấy đồ về thì trả số ô hiện có để vòng ngoài dừng."""
+        c = self.config
+        self._exit_destroy_mode()
+        self._perform_buy_batch()
+        deadline = time.perf_counter() + timeout
+        # Đợi ít nhất 0.8s trước khi bắt đầu kiểm tra
+        if self._stop_event.wait(0.8):
+            return None
+        while time.perf_counter() < deadline:
+            if self._stop_event.is_set():
+                return None
+            filled_after = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+            if filled_after > prev_filled:
+                # Đợi thêm 0.4s để các ô còn lại load xong hẳn
+                if self._stop_event.wait(0.4):
+                    return None
+                return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+            if self._stop_event.wait(0.5):
+                return None
+        self.root.after(0, lambda: self._log(
+            f"⚠ Chưa thấy đồ về túi sau {timeout:g}s. KHÔNG tự mua lại vì chưa rõ lần mua vừa rồi có thành công "
+            "không; hãy kiểm tra túi/KNB trong game."))
+        return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+
+    def _verify_buy_qty(self, qx: int, qy: int, qty: int) -> None:
+        """Chỉ cho bấm Mua khi HAI lần đọc ô số lượng (hai khung hình riêng) đều đúng toàn bộ số."""
+        for attempt in (1, 2):
+            ok, numbers = self._qty_reading_ok([" ".join(self._qty_box_numbers(qx, qy))], qty)
+            if not ok:
+                raise ValueError(
+                    f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lần {attempt} được "
+                    f"{numbers or 'không có số'} thay vì đúng {qty}. Chưa bấm Mua, đã dừng. Hãy đóng hộp mua trong "
+                    "game, kiểm tra Ô Số lượng rồi bấm 'Test nhập SL (không mua)' để thử lại."
+                )
+            if attempt == 1:
+                time.sleep(0.2)
+        self._log_from_thread(f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lại đúng "
+                              f"{qty} (2 lần).")
 
     def _exit_destroy_mode(self, force: bool = False) -> None:
         """
@@ -2698,28 +2793,7 @@ class BagFilterTab(ttk.Frame):
             total_visible = len(bag_slots)  # 35 ô (7x5)
 
             def buy_and_wait_for_items(prev_filled: int) -> Optional[int]:
-                """Mua đợt mới và chờ đồ về túi (tối đa 15s nếu server lag; nếu lag rớt click sẽ tự thử mua lại 1 lần)."""
-                for attempt in (1, 2):
-                    self._exit_destroy_mode()
-                    self._perform_buy_batch()
-                    deadline = time.perf_counter() + 15.0
-                    # Đợi ít nhất 0.8s trước khi bắt đầu kiểm tra
-                    if self._stop_event.wait(0.8):
-                        return None
-                    while time.perf_counter() < deadline:
-                        if self._stop_event.is_set():
-                            return None
-                        filled_after = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-                        if filled_after > prev_filled:
-                            # Đợi thêm 0.4s để các ô còn lại load xong hẳn
-                            if self._stop_event.wait(0.4):
-                                return None
-                            return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-                        if self._stop_event.wait(0.5):
-                            return None
-                    if attempt == 1:
-                        self.root.after(0, lambda: self._log("⚠ Server lag chưa thấy đồ về túi sau 15s → Thử bấm mua lại 1 lần..."))
-                return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+                return self._buy_and_wait_for_items(bag_reg, prev_filled)
 
             while not self._stop_event.is_set():
                 # 1. Đọc số ô đang dùng 'Dùng: X/130' và đếm số ô đang hiện trên 35 ô đầu
@@ -2782,7 +2856,8 @@ class BagFilterTab(ttk.Frame):
                             self.root.after(
                                 0,
                                 lambda f=filled_after: self.stop_auto(
-                                    f"Đã chờ server & thử mua lại nhưng không thêm được đồ ({f}/{total_visible} ô). Kiểm tra lại KNB/nút Mua!"
+                                    f"Đã bấm Mua nhưng sau 15s chưa thấy đồ về ({f}/{total_visible} ô). KHÔNG mua lại; "
+                                    "hãy kiểm tra túi/KNB trong game rồi chạy lại."
                                 ),
                             )
                             return
@@ -2806,7 +2881,8 @@ class BagFilterTab(ttk.Frame):
                         if filled_after is None:
                             return
                         if filled_after <= filled_now:
-                            self.root.after(0, lambda: self.stop_auto("Đã chờ server & thử mua lại nhưng không thêm được đồ. Kiểm tra lại KNB/nút Mua!"))
+                            self.root.after(0, lambda: self.stop_auto("Đã bấm Mua nhưng sau 15s chưa thấy đồ về. KHÔNG "
+                                                                      "mua lại; hãy kiểm tra túi/KNB rồi chạy lại."))
                             return
                         continue
 

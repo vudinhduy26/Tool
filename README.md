@@ -94,7 +94,8 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
   - Rê ảo mà tooltip không đổi thì tool **không đọc, không hủy** ô đó. Sau 3 ô liên tiếp như vậy, tool dừng.
   - Chuột thật nằm trên cửa sổ game thì tool tạm không rê/đọc/hủy cho tới khi chuột rời đi, vì game nhận cả chuột thật.
   - Chuyển đồ ngon lỗi thì tool dừng khẩn cấp ngay, không bấm thử lại. Nếu game hiện hộp xác nhận Hủy, bấm **Hủy/Không**.
-  - Bấm phím B/J hay kéo bảng không ăn thì tool dừng trước khi bấm vào lưới. Ô số lượng đọc lại không đúng thì tool không bấm Mua.
+  - Bấm phím B/J hay kéo bảng không ăn thì tool dừng trước khi bấm vào lưới.
+- **Mua (F7, `Test Mua`, `Test nhập SL (không mua)`)**: tool click món, click Ô Số lượng, **xóa sạch** giá trị cũ (kể cả số 1 game điền sẵn), đọc lại ô phải **trống**, rồi mới gõ SL, sau đó đọc lại **hai lần** và chỉ bấm Mua khi cả hai lần ô chỉ có đúng một số bằng SL. Xóa không được (game tự điền lại), đọc ra số khác (ví dụ `1100` khi SL 100), hai số, hoặc không đọc được số thì tool dừng, **không bấm Mua**. Chưa chọn Ô Số lượng thì tool không mua. Phím ngầm chỉ gửi `WM_KEYDOWN`/`WM_KEYUP` như bàn phím thật; game tự sinh ký tự (trước đây gửi thêm `WM_CHAR` nên mỗi số vào hai lần: `100` thành `1100`). F7 bấm Mua một lần mỗi đợt; nếu 15 giây chưa thấy đồ về thì dừng và báo, **không tự mua lại**. `Test nhập SL (không mua)` làm đủ các bước trên trừ bấm Mua, để thử an toàn không tiêu tiền; xong hãy tự đóng hộp mua trong game.
   - Sắp xếp không ăn thì tool dừng như khi Túi B bị kẹt.
   - Game khựng/lag không vẽ frame mới thì tool chờ thêm tới khoảng 4 giây rồi chụp lại, quá lâu mới dừng. Game bị che kín hoặc thu nhỏ có thể ngừng vẽ: để game hiện ít nhất một phần trên màn hình.
   - Hook mất kết nối với game giữa chừng thì tool tự gắn lại (tối đa 2 lần mỗi lượt) rồi làm lại đúng thao tác đó; gắn lại không được thì dừng, không thao tác tiếp.
