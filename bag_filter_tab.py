@@ -2401,10 +2401,13 @@ class BagFilterTab(ttk.Frame):
         for attempt in (1, 2):
             ok, numbers = self._qty_reading_ok([" ".join(self._qty_box_numbers(qx, qy))], qty)
             if not ok:
+                # Game không cho gõ số khi không đủ tiền tệ để mua: ô số lượng để trống dù đã nhận phím.
+                hint = ("" if numbers else " Ô vẫn trống sau khi gõ thường là do hết Nguyên Bảo/KNB (game không cho "
+                        "nhập số lượng khi không đủ tiền): xem dòng 'Nguyên Bảo' trong hộp mua.")
                 raise ValueError(
                     f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lần {attempt} được "
-                    f"{numbers or 'không có số'} thay vì đúng {qty}. Chưa bấm Mua, đã dừng. Hãy đóng hộp mua trong "
-                    "game, kiểm tra Ô Số lượng rồi bấm 'Thử nhập SL • Không mua' để thử lại."
+                    f"{numbers or 'không có số'} thay vì đúng {qty}. Chưa bấm Mua, đã dừng.{hint} Hãy đóng hộp mua "
+                    "trong game, kiểm tra Ô Số lượng rồi bấm 'Thử nhập SL • Không mua' để thử lại."
                 )
             if attempt == 1:
                 time.sleep(0.2)

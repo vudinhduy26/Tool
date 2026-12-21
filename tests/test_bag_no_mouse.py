@@ -508,6 +508,17 @@ class BuyQuantityTests(unittest.TestCase):
                     self.run_buy(tab)
                 self.assertNotIn(("click", (600, 600)), order)
 
+    def test_empty_box_after_typing_points_to_missing_currency(self):
+        # Hết Nguyên Bảo: game không nhận số, ô trống sau khi gõ. Dừng, không bấm Mua và nói rõ nguyên nhân hay gặp.
+        tab, order = self.buy_tab([[""], [""]])
+        with self.assertRaisesRegex(ValueError, "không có số thay vì đúng 100. Chưa bấm Mua.*hết Nguyên Bảo"):
+            self.run_buy(tab)
+        self.assertNotIn(("click", (600, 600)), order)
+        tab, _ = self.buy_tab([[""], ["1100"]])
+        with self.assertRaises(ValueError) as caught:
+            self.run_buy(tab)
+        self.assertNotIn("Nguyên Bảo", str(caught.exception))
+
     def test_quantity_1100_is_bought_only_when_it_is_the_wanted_amount(self):
         tab, order = self.buy_tab([[""], ["1100"], ["1100"]], qty=1100)
         self.run_buy(tab)
