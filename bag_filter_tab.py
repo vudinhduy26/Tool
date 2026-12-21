@@ -2136,11 +2136,14 @@ class BagFilterTab(ttk.Frame):
                 if style == "send":
                     seen += " (SendMessage đi thẳng vào game, không qua PeekMessage nên không được đếm)"
                 asked = stats_after.get("buttonQueries", 0) - stats_before.get("buttonQueries", 0)
+                asked_async = stats_after.get("asyncQueries", 0) - stats_before.get("asyncQueries", 0)
+                pressed_seen = stats_after.get("keyHits", 0) - stats_before.get("keyHits", 0)
                 self._log_from_thread(
                     f"{label} Cách {n}/{len(styles)} '{CLICK_STYLE_LABELS[style]}': ô có đồ {before_filled} → "
                     f"{after_filled}, Dùng: {before_usage} → {after_usage}, chênh lệch ảnh={diff:.1f} → "
                     f"{'lưới ĐÃ đổi → game NHẬN click' if changed else 'lưới KHÔNG đổi'}. Game nhận thông điệp: "
-                    f"{seen or 'không thấy thông điệp nào'}; game hỏi nút chuột {asked} lần."
+                    f"{seen or 'không thấy thông điệp nào'}; game hỏi nút chuột {asked} lần (GetAsyncKeyState "
+                    f"{asked_async}, GetKeyState {asked - asked_async}), thấy nút giả đang nhấn {pressed_seen} lần."
                 )
                 if changed:
                     c.no_mouse_click_style = style

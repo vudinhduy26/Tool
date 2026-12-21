@@ -34,11 +34,22 @@ const abi = Process.arch === 'ia32' ? 'stdcall' : 'default';
 const clientToScreen = new NativeFunction(user32.getExportByName('ClientToScreen'), 'int', ['pointer', 'pointer'], abi);
 const point = Memory.alloc(8);
 const state = { enabled: false, hwnd: 0, x: 0, y: 0, expires: 0, hits: 0, focusHits: 0,
-                last: null, errors: 0, lastError: '', expired: 0, down: {}, keyHits: 0, captureHits: 0,
-                buttonQueries: 0, msgs: {} };
+                last: null, errors: 0, lastError: '', expired: 0, down: {}, pressed: {}, keyHits: 0,
+                captureHits: 0, buttonQueries: 0, asyncQueries: 0, stateQueries: 0, msgs: {} };
 // Phím/nút đang nhấn giả: PostMessage không đổi trạng thái phím mà GetAsyncKeyState/GetKeyState trả về.
 const MOUSE_BUTTONS = { 1: true, 2: true, 4: true, 5: true, 6: true };
-const KEY_DOWN = Process.pointerSize === 4 ? ptr('0xffff8000') : ptr('0xffffffffffff8000');
+// Giá trị SHORT như Windows trả, mở rộng dấu theo cỡ thanh ghi.
+function shortPtr(v) {
+  if (!(v & 0x8000)) return ptr(v);
+  const low = ((v | 0xffff0000) >>> 0).toString(16);
+  return Process.pointerSize === 4 ? ptr('0x' + low) : ptr('0xffffffff' + low);
+}
+// GetAsyncKeyState: bit 15 = đang nhấn, bit 0 = đã nhấn kể từ lần hỏi trước.
+// GetKeyState: đang nhấn trả 0xFF80 (game có thể thử '& 0x8000', '< 0' hoặc '& 0x80').
+const ASYNC_DOWN = shortPtr(0x8000);
+const ASYNC_DOWN_NEW = shortPtr(0x8001);
+const ASYNC_PRESSED = shortPtr(0x0001);
+const STATE_DOWN = shortPtr(0xff80);
 
 function active() {
   if (!state.enabled) return false;
@@ -90,11 +101,24 @@ for (const name of ['GetActiveWindow', 'GetFocus']) {
   });
 }
 
-function fakeKeyState(retval, vk) {
+function fakeKeyState(retval, vk, isAsync) {
   if (!active()) return;
-  if (MOUSE_BUTTONS[vk]) state.buttonQueries++;
+  if (MOUSE_BUTTONS[vk]) {
+    state.buttonQueries++;
+    if (isAsync) state.asyncQueries++; else state.stateQueries++;
+  }
   if (state.down[vk]) {
-    retval.replace(KEY_DOWN);
+    if (isAsync) {
+      retval.replace(state.pressed[vk] ? ASYNC_DOWN_NEW : ASYNC_DOWN);
+      delete state.pressed[vk];
+    } else {
+      retval.replace(STATE_DOWN);
+    }
+    state.keyHits++;
+  } else if (isAsync && state.pressed[vk]) {
+    // Nhấn rồi nhả xong giữa hai lần game hỏi: như Windows, chỉ còn bit 'đã nhấn'.
+    retval.replace(ASYNC_PRESSED);
+    delete state.pressed[vk];
     state.keyHits++;
   } else if (MOUSE_BUTTONS[vk]) {
     retval.replace(ptr(0));  // Nút chuột thật của người dùng (ở cửa sổ khác) không lọt vào game.
@@ -102,10 +126,11 @@ function fakeKeyState(retval, vk) {
 }
 
 for (const name of ['GetAsyncKeyState', 'GetKeyState']) {
+  const isAsync = name === 'GetAsyncKeyState';
   Interceptor.attach(user32.getExportByName(name), {
     onEnter(args) { this.vk = args[0].toInt32() & 0xff; },
     onLeave(retval) {
-      try { fakeKeyState(retval, this.vk); } catch (error) { fail(error); }
+      try { fakeKeyState(retval, this.vk, isAsync); } catch (error) { fail(error); }
     }
   });
 }
@@ -152,14 +177,20 @@ rpc.exports = {
     return screen;
   },
   setKey(vk, down) {
-    if (down) state.down[vk & 0xff] = true; else delete state.down[vk & 0xff];
+    if (down) {
+      state.down[vk & 0xff] = true;
+      state.pressed[vk & 0xff] = true;
+    } else {
+      delete state.down[vk & 0xff];
+    }
     return true;
   },
-  clear() { state.enabled = false; state.down = {}; return true; },
+  clear() { state.enabled = false; state.down = {}; state.pressed = {}; return true; },
   stats() {
     return { enabled: active(), hits: state.hits, focusHits: state.focusHits, last: state.last,
              errors: state.errors, lastError: state.lastError, expired: state.expired,
              keyHits: state.keyHits, captureHits: state.captureHits, buttonQueries: state.buttonQueries,
+             asyncQueries: state.asyncQueries, stateQueries: state.stateQueries,
              msgs: state.msgs };
   }
 };
@@ -383,7 +414,8 @@ class VirtualHoverHook:
         hook_error = stats.get("lastError")
         message = (f"Rê ảo: đã gỡ hook khỏi PID={pid}{why}; GetCursorPos giả {stats.get('hits', 0)} lần, "
                    f"lần cuối={stats.get('last')}, phím/nút giả {stats.get('keyHits', 0)} lần "
-                   f"(game hỏi nút chuột {stats.get('buttonQueries', 0)} lần), "
+                   f"(game hỏi nút chuột {stats.get('buttonQueries', 0)} lần: GetAsyncKeyState "
+                   f"{stats.get('asyncQueries', 0)}, GetKeyState {stats.get('stateQueries', 0)}), "
                    f"GetCapture giả {stats.get('captureHits', 0)} lần, "
                    f"thông điệp game nhận: {describe_messages(stats.get('msgs')) or 'không có'}, "
                    f"lỗi trong hook={stats.get('errors', 0)}"
