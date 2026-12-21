@@ -31,6 +31,26 @@ VK_RETURN = 0x0D
 VK_DELETE = 0x2E
 # Hook mất kết nối giữa chừng (Frida tách phiên) thì gắn lại tối đa bấy nhiêu lần trong một phiên.
 MAX_REATTACH = 2
+WM_ACTIVATE = 0x0006
+WM_SETFOCUS = 0x0007
+WM_KILLFOCUS = 0x0008
+WM_ACTIVATEAPP = 0x001C
+WM_SETCURSOR = 0x0020
+WM_MOUSEACTIVATE = 0x0021
+WM_NCACTIVATE = 0x0086
+HTCLIENT = 1
+WA_ACTIVE = 1
+WA_INACTIVE = 0
+# Cách gửi click/phím ngầm. Game có thể bỏ click khi tự cho là không active (đã nhận WM_ACTIVATEAPP=0 lúc
+# người dùng bấm sang cửa sổ khác) dù rê ảo vẫn ăn. Nút 'Test click ngầm Sắp xếp' thử lần lượt và lưu cách ăn.
+CLICK_STYLES = ("activate", "send", "plain")
+CLICK_STYLE_LABELS = {
+    "activate": "giả kích hoạt game + PostMessage",
+    "send": "giả kích hoạt game + SendMessage",
+    "plain": "PostMessage thường",
+}
+# Gửi lại chuỗi kích hoạt giả trước thao tác nếu lần trước đã quá bấy nhiêu giây.
+REACTIVATE_AFTER = 1.0
 VK_LBUTTON = 0x01
 VK_RBUTTON = 0x02
 # Game đọc chuột/phím theo từng frame (GetAsyncKeyState/GetKeyState), kể cả khi chạy nền và vẽ chậm:
@@ -45,7 +65,9 @@ KEY_GAP = 0.06
 MESSAGE_NAMES = {
     WM_KEYDOWN: "WM_KEYDOWN", WM_KEYUP: "WM_KEYUP", WM_CHAR: "WM_CHAR", WM_MOUSEMOVE: "WM_MOUSEMOVE",
     WM_LBUTTONDOWN: "WM_LBUTTONDOWN", WM_LBUTTONUP: "WM_LBUTTONUP", WM_RBUTTONDOWN: "WM_RBUTTONDOWN",
-    WM_RBUTTONUP: "WM_RBUTTONUP", WM_MOUSEWHEEL: "WM_MOUSEWHEEL",
+    WM_RBUTTONUP: "WM_RBUTTONUP", WM_MOUSEWHEEL: "WM_MOUSEWHEEL", WM_ACTIVATE: "WM_ACTIVATE",
+    WM_SETFOCUS: "WM_SETFOCUS", WM_KILLFOCUS: "WM_KILLFOCUS", WM_ACTIVATEAPP: "WM_ACTIVATEAPP",
+    WM_SETCURSOR: "WM_SETCURSOR", WM_MOUSEACTIVATE: "WM_MOUSEACTIVATE", WM_NCACTIVATE: "WM_NCACTIVATE",
 }
 
 
@@ -112,14 +134,41 @@ def default_post(hwnd: int, message: int, wparam: int, lparam: int) -> None:
         )
 
 
+def default_send(hwnd: int, message: int, wparam: int, lparam: int) -> None:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    send = user32.SendMessageTimeoutW
+    send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                     wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    send.restype = wintypes.LPARAM
+    result = ctypes.c_size_t()
+    ctypes.set_last_error(0)
+    # SMTO_ABORTIFHUNG: game treo thì báo lỗi thay vì treo tool.
+    if not send(int(hwnd), int(message), int(wparam), int(lparam), 0x0002, 400, ctypes.byref(result)):
+        code = ctypes.get_last_error()
+        raise CursorlessStepError(
+            f"SendMessage {MESSAGE_NAMES.get(message, hex(message))} tới HWND={hwnd} thất bại: Win32 {code}."
+        )
+
+
+def default_foreground() -> int:
+    return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+
+
 class CursorlessInput:
     """Chuột/phím ngầm cho một HWND game, dùng chung vị trí giả của VirtualHoverHook đã gắn."""
 
     def __init__(self, hook, hwnd: int, log: Callable[[str], None], *, verbose: bool = False,
                  post: Callable[[int, int, int, int], None] = default_post,
                  sleep: Callable[[float], None] = time.sleep,
-                 scan_code: Callable[[int], int] = default_scan_code):
+                 scan_code: Callable[[int], int] = default_scan_code,
+                 style: str = "plain", send: Callable[[int, int, int, int], None] = default_send,
+                 clock: Callable[[], float] = time.monotonic, foreground: Callable[[], int] = default_foreground):
         self.hook = hook
+        self.style = style if style in CLICK_STYLES else "plain"
+        self._send_sync = send
+        self._clock = clock
+        self._foreground = foreground
+        self._activated_at: Optional[float] = None
         self.hwnd = int(hwnd)
         self._log = log
         self.verbose = verbose
@@ -154,7 +203,43 @@ class CursorlessInput:
         return tuple(client), tuple(fake), lparam_xy(*client)
 
     def _send(self, message: int, wparam: int, lparam: int) -> None:
-        self._post(self.hwnd, message, wparam, lparam)
+        if self.style == "send":
+            self._send_sync(self.hwnd, message, wparam, lparam)
+        else:
+            self._post(self.hwnd, message, wparam, lparam)
+
+    def _activate(self) -> None:
+        """Cho game tin mình đang là cửa sổ active (như khi người dùng vừa bấm vào game) trước khi click/phím."""
+        if self.style == "plain":
+            return
+        now = self._clock()
+        if self._activated_at is not None and now - self._activated_at < REACTIVATE_AFTER:
+            return
+        self._send(WM_ACTIVATEAPP, 1, 0)
+        self._send(WM_NCACTIVATE, 1, 0)
+        self._send(WM_ACTIVATE, WA_ACTIVE, 0)
+        self._send(WM_SETFOCUS, 0, 0)
+        self._activated_at = now
+        self._report("activate", f"Giả kích hoạt game HWND={self.hwnd} (WM_ACTIVATEAPP/WM_NCACTIVATE/WM_ACTIVATE/"
+                                 f"WM_SETFOCUS) theo cách '{CLICK_STYLE_LABELS[self.style]}'.")
+
+    def _mouse_activate(self, down_message: int) -> None:
+        # Windows gửi hai thông điệp này trước khi nhấn chuột thật vào cửa sổ; một số game chờ chúng.
+        if self.style == "plain":
+            return
+        hit = (down_message << 16) | HTCLIENT
+        self._send(WM_MOUSEACTIVATE, self.hwnd, hit)
+        self._send(WM_SETCURSOR, self.hwnd, hit)
+
+    def deactivate(self) -> None:
+        """Trả game về trạng thái không active nếu tool đã giả kích hoạt và game thật sự không ở tiền cảnh."""
+        if self._activated_at is None:
+            return
+        self._activated_at = None
+        if self._foreground() == self.hwnd:
+            return
+        for message, wparam in ((WM_KILLFOCUS, 0), (WM_ACTIVATE, WA_INACTIVE), (WM_NCACTIVATE, 0), (WM_ACTIVATEAPP, 0)):
+            self._post(self.hwnd, message, wparam, 0)
 
     def _set_key(self, vk: int, down: bool) -> None:
         # PostMessage không đổi trạng thái phím của Windows; hook trả game đúng nút/phím đang nhấn giả.
@@ -163,14 +248,20 @@ class CursorlessInput:
             set_key(vk, down)
 
     def _press(self, vk: int, down_message: int, up_message: int, wparam: int, lp: int, hold: float) -> None:
+        self._activate()
+        self._mouse_activate(down_message)
         self._set_key(vk, True)
         try:
             self._send(down_message, wparam, lp)
-            self._sleep(hold)
-            self._send(up_message, 0, lp)
-            self._sleep(RELEASE)
+            self._sleep(hold / 2)
+            # Như chuột thật đang giữ nút: thêm một lần rê tại chỗ có cờ nút đang nhấn.
+            self._send(WM_MOUSEMOVE, wparam, lp)
+            self._sleep(hold / 2)
         finally:
+            # Như chuột thật: lúc game xử lý lượt nhả, nút đã ở trạng thái nhả.
             self._set_key(vk, False)
+        self._send(up_message, 0, lp)
+        self._sleep(RELEASE)
 
     def _report(self, kind: str, text: str) -> str:
         # Khi chạy cả vòng chỉ ghi lần đầu mỗi loại thao tác để log gọn; nút thử ghi mọi bước.
@@ -211,6 +302,8 @@ class CursorlessInput:
         lp = lp1
         client2 = fake2 = None
         # Nút trái giả giữ suốt quãng kéo để game thấy đang kéo ở mọi frame, nhả ở điểm đích.
+        self._activate()
+        self._mouse_activate(WM_LBUTTONDOWN)
         self._set_key(VK_LBUTTON, True)
         try:
             self._send(WM_LBUTTONDOWN, MK_LBUTTON, lp1)
@@ -223,10 +316,10 @@ class CursorlessInput:
                 self._send(WM_MOUSEMOVE, MK_LBUTTON, lp)
                 self._sleep(DRAG_STEP)
             self._sleep(hold)
-            self._send(WM_LBUTTONUP, 0, lp)
-            self._sleep(RELEASE)
         finally:
             self._set_key(VK_LBUTTON, False)
+        self._send(WM_LBUTTONUP, 0, lp)
+        self._sleep(RELEASE)
         return self._report("drag", f"Kéo HWND={self.hwnd} từ {self._where(start, client1, fake1, lp1)} "
                                     f"đến {self._where(end, client2, fake2, lp)}")
 
@@ -244,6 +337,7 @@ class CursorlessInput:
                                      f"WM_MOUSEWHEEL lParam=0x{wheel_lp:08X}")
 
     def _key(self, vk: int, hold: float = KEY_HOLD) -> None:
+        self._activate()
         scan = self._scan_code(vk)
         self._set_key(vk, True)
         try:
@@ -252,9 +346,9 @@ class CursorlessInput:
             if char is not None:
                 self._send(WM_CHAR, ord(char), key_lparam(scan, up=False))
             self._sleep(hold)
-            self._send(WM_KEYUP, vk, key_lparam(scan, up=True))
         finally:
             self._set_key(vk, False)
+        self._send(WM_KEYUP, vk, key_lparam(scan, up=True))
 
     def key(self, vk: int, focus_point, hold: float = KEY_HOLD) -> str:
         # Bật vị trí giả để hook trả game là cửa sổ đang hoạt động (GetActiveWindow/GetFocus) khi xử lý phím.

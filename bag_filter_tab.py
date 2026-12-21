@@ -33,8 +33,8 @@ from matcher import (
     match_skill_name, split_skill_name,
 )
 from bag_tooltip import tooltip_regions
-from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, CursorlessInput, wgc_problem
-from virtual_hover import VirtualHoverHook, frida_problem
+from bag_cursorless import CLICK_STYLE_LABELS, CLICK_STYLES, LOG_PREFIX, NO_MOUSE_LABEL, CursorlessInput, wgc_problem
+from virtual_hover import VirtualHoverHook, describe_messages, frida_problem, message_delta
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
 from ocr_engine import VietnameseOCREngine
@@ -1453,13 +1453,20 @@ class BagFilterTab(ttk.Frame):
                 raise ValueError(f"{label} Gắn rê ảo thất bại, chưa thao tác gì trong game. {exc}") from exc
             with open_wgc_window(hwnd, client) as wgc:
                 self._wgc = wgc
-                self._cursorless = CursorlessInput(hook, hwnd, self._log_from_thread, verbose=verbose)
+                self._cursorless = CursorlessInput(hook, hwnd, self._log_from_thread, verbose=verbose,
+                                                   style=self.config.no_mouse_click_style)
                 self._log_from_thread(
-                    f"{LOG_PREFIX} {label} HWND={hwnd} client={client} px: rê ảo bằng hook, click/phím bằng "
-                    "PostMessage, chụp WGC. Không đụng chuột thật, không cần game ở tiền cảnh."
+                    f"{LOG_PREFIX} {label} HWND={hwnd} client={client} px: rê ảo bằng hook, click/phím "
+                    f"'{CLICK_STYLE_LABELS[self._cursorless.style]}', chụp WGC. Không đụng chuột thật, không cần "
+                    "game ở tiền cảnh."
                 )
                 yield self._cursorless
         finally:
+            if self._cursorless is not None:
+                try:
+                    self._cursorless.deactivate()
+                except Exception as exc:
+                    self._log_from_thread(f"{LOG_PREFIX} Trả trạng thái không active cho game lỗi: {exc}")
             self._cursorless = None
             self._wgc = None
             if hook is not None:
@@ -2108,21 +2115,44 @@ class BagFilterTab(ttk.Frame):
             _, client = self._game_geometry()
             self._check_coordinates(client, ["bag_grid_region", "sort_btn_point"])
             bag_reg = self._reg(c.bag_grid_region)
-            before_usage = self._read_bag_usage(bag_reg)
-            before_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-            before = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
-            self._do_click(*self._pt(c.sort_btn_point))
-            if self._stop_event.wait(0.65):
-                return
-            after = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
-            after_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-            after_usage = self._read_bag_usage(bag_reg)
-            diff = float(np.mean(np.abs(after - before)))
-            verdict = ("lưới Túi B ĐÃ đổi → game nhận click ngầm" if diff >= 3.0 or after_filled != before_filled
-                       else "lưới KHÔNG đổi → túi đã gọn sẵn hoặc game chưa nhận click ngầm; hãy để trống vài ô đầu "
-                            "(xen giữa các món) rồi thử lại")
-            self._log_from_thread(f"{label} Ô có đồ trong lưới {before_filled} → {after_filled}, Dùng: {before_usage} → "
-                                  f"{after_usage}, chênh lệch ảnh={diff:.1f} → {verdict}.")
+            # Thử lần lượt từng cách click ngầm (cách đã lưu trước), dừng ở cách đầu tiên làm lưới đổi.
+            styles = [c.no_mouse_click_style] + [s for s in CLICK_STYLES if s != c.no_mouse_click_style]
+            for n, style in enumerate(styles, 1):
+                self._cursorless.style = style
+                stats_before = self._virtual_hook().stats()
+                before_usage = self._read_bag_usage(bag_reg)
+                before_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+                before = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
+                self._do_click(*self._pt(c.sort_btn_point))
+                if self._stop_event.wait(0.65):
+                    return
+                after = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
+                after_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+                after_usage = self._read_bag_usage(bag_reg)
+                stats_after = self._virtual_hook().stats()
+                diff = float(np.mean(np.abs(after - before)))
+                changed = diff >= 3.0 or after_filled != before_filled
+                seen = describe_messages(message_delta(stats_before.get("msgs"), stats_after.get("msgs")))
+                if style == "send":
+                    seen += " (SendMessage đi thẳng vào game, không qua PeekMessage nên không được đếm)"
+                asked = stats_after.get("buttonQueries", 0) - stats_before.get("buttonQueries", 0)
+                self._log_from_thread(
+                    f"{label} Cách {n}/{len(styles)} '{CLICK_STYLE_LABELS[style]}': ô có đồ {before_filled} → "
+                    f"{after_filled}, Dùng: {before_usage} → {after_usage}, chênh lệch ảnh={diff:.1f} → "
+                    f"{'lưới ĐÃ đổi → game NHẬN click' if changed else 'lưới KHÔNG đổi'}. Game nhận thông điệp: "
+                    f"{seen or 'không thấy thông điệp nào'}; game hỏi nút chuột {asked} lần."
+                )
+                if changed:
+                    c.no_mouse_click_style = style
+                    self.root.after(0, c.save)
+                    self._log_from_thread(f"{label} Đã lưu cách click ngầm '{CLICK_STYLE_LABELS[style]}' cho chạy F7, "
+                                          "Test chuyển ô ngầm và Test Mua.")
+                    return
+            self._log_from_thread(
+                f"{label} Cả {len(styles)} cách đều không làm lưới đổi. Nếu túi đã gọn sẵn, hãy để trống vài ô đầu (xen "
+                "giữa các món) rồi thử lại. Nếu túi chưa gọn: gửi các dòng trên (phần 'Game nhận thông điệp') để "
+                "xem game có lấy ra WM_LBUTTONDOWN/UP không."
+            )
 
         self._start_no_mouse_test(label, sort)
 

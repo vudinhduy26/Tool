@@ -15,7 +15,13 @@ import win32process
 
 FRIDA_INSTALL_HINT = "Cài bằng: python -m pip install -r requirements-hook.txt (Frida của Python 64-bit gắn được game 32-bit)."
 HOOKED_FUNCTIONS = ("user32!GetCursorPos", "user32!GetActiveWindow", "user32!GetFocus",
-                    "user32!GetAsyncKeyState", "user32!GetKeyState", "user32!GetCapture")
+                    "user32!GetAsyncKeyState", "user32!GetKeyState", "user32!GetCapture",
+                    "user32!PeekMessageW (đếm)", "user32!DispatchMessageW (đếm)")
+# Thông điệp chuột/kích hoạt được đếm khi game lấy ra (PeekMessageW) và dispatch tới cửa sổ game.
+WATCHED_MESSAGES = {0x0006: "WM_ACTIVATE", 0x0007: "WM_SETFOCUS", 0x0008: "WM_KILLFOCUS", 0x001C: "WM_ACTIVATEAPP",
+                    0x0020: "WM_SETCURSOR", 0x0021: "WM_MOUSEACTIVATE", 0x0086: "WM_NCACTIVATE",
+                    0x0201: "WM_LBUTTONDOWN", 0x0202: "WM_LBUTTONUP", 0x0204: "WM_RBUTTONDOWN",
+                    0x0205: "WM_RBUTTONUP", 0x020A: "WM_MOUSEWHEEL", 0x0100: "WM_KEYDOWN", 0x0102: "WM_CHAR"}
 # Vị trí giả tự hết hạn nếu tool treo giữa chừng; mỗi lần rê ảo gia hạn lại.
 DEFAULT_TTL_MS = 15000
 
@@ -28,7 +34,8 @@ const abi = Process.arch === 'ia32' ? 'stdcall' : 'default';
 const clientToScreen = new NativeFunction(user32.getExportByName('ClientToScreen'), 'int', ['pointer', 'pointer'], abi);
 const point = Memory.alloc(8);
 const state = { enabled: false, hwnd: 0, x: 0, y: 0, expires: 0, hits: 0, focusHits: 0,
-                last: null, errors: 0, lastError: '', expired: 0, down: {}, keyHits: 0, captureHits: 0 };
+                last: null, errors: 0, lastError: '', expired: 0, down: {}, keyHits: 0, captureHits: 0,
+                buttonQueries: 0, msgs: {} };
 // Phím/nút đang nhấn giả: PostMessage không đổi trạng thái phím mà GetAsyncKeyState/GetKeyState trả về.
 const MOUSE_BUTTONS = { 1: true, 2: true, 4: true, 5: true, 6: true };
 const KEY_DOWN = Process.pointerSize === 4 ? ptr('0xffff8000') : ptr('0xffffffffffff8000');
@@ -85,6 +92,7 @@ for (const name of ['GetActiveWindow', 'GetFocus']) {
 
 function fakeKeyState(retval, vk) {
   if (!active()) return;
+  if (MOUSE_BUTTONS[vk]) state.buttonQueries++;
   if (state.down[vk]) {
     retval.replace(KEY_DOWN);
     state.keyHits++;
@@ -113,6 +121,27 @@ Interceptor.attach(user32.getExportByName('GetCapture'), {
   }
 });
 
+// Chẩn đoán: game có thật sự lấy ra / dispatch thông điệp tool gửi không (chỉ đếm, không sửa gì).
+const WATCHED = { %WATCHED% };
+const MSG_OFFSET = Process.pointerSize;  // MSG { HWND hwnd; UINT message; ... }
+function countMessage(kind, msgPtr) {
+  if (msgPtr.isNull() || state.hwnd === 0) return;
+  if (msgPtr.readPointer().toInt32() !== state.hwnd) return;
+  const message = msgPtr.add(MSG_OFFSET).readU32();
+  if (!WATCHED[message]) return;
+  const key = kind + ':' + message;
+  state.msgs[key] = (state.msgs[key] || 0) + 1;
+}
+Interceptor.attach(user32.getExportByName('PeekMessageW'), {
+  onEnter(args) { this.msg = args[0]; this.remove = args[4].toInt32() & 1; },
+  onLeave(retval) {
+    try { if (retval.toInt32() !== 0 && this.remove) countMessage('peek', this.msg); } catch (error) { fail(error); }
+  }
+});
+Interceptor.attach(user32.getExportByName('DispatchMessageW'), {
+  onEnter(args) { try { countMessage('dispatch', args[0]); } catch (error) { fail(error); } }
+});
+
 rpc.exports = {
   setFake(hwnd, x, y, ttl) {
     state.hwnd = hwnd; state.x = x; state.y = y;
@@ -130,10 +159,29 @@ rpc.exports = {
   stats() {
     return { enabled: active(), hits: state.hits, focusHits: state.focusHits, last: state.last,
              errors: state.errors, lastError: state.lastError, expired: state.expired,
-             keyHits: state.keyHits, captureHits: state.captureHits };
+             keyHits: state.keyHits, captureHits: state.captureHits, buttonQueries: state.buttonQueries,
+             msgs: state.msgs };
   }
 };
 """
+
+
+AGENT_SOURCE = AGENT_SOURCE.replace("%WATCHED%", ", ".join(f"{code}: true" for code in WATCHED_MESSAGES))
+
+
+def describe_messages(msgs: dict | None) -> str:
+    """'peek WM_LBUTTONDOWN×1, dispatch WM_LBUTTONDOWN×1' từ bộ đếm của hook; rỗng nếu chưa có."""
+    parts = []
+    for key, count in sorted((msgs or {}).items()):
+        kind, _, code = str(key).partition(":")
+        name = WATCHED_MESSAGES.get(int(code), hex(int(code))) if code.isdigit() else key
+        parts.append(f"{kind} {name}×{count}")
+    return ", ".join(parts)
+
+
+def message_delta(before: dict | None, after: dict | None) -> dict:
+    before = before or {}
+    return {k: v - before.get(k, 0) for k, v in (after or {}).items() if v - before.get(k, 0) > 0}
 
 
 class VirtualHoverError(RuntimeError):
@@ -334,8 +382,11 @@ class VirtualHoverHook:
         why = f" ({reason})" if reason else ""
         hook_error = stats.get("lastError")
         message = (f"Rê ảo: đã gỡ hook khỏi PID={pid}{why}; GetCursorPos giả {stats.get('hits', 0)} lần, "
-                   f"lần cuối={stats.get('last')}, phím/nút giả {stats.get('keyHits', 0)} lần, "
-                   f"GetCapture giả {stats.get('captureHits', 0)} lần, lỗi trong hook={stats.get('errors', 0)}"
+                   f"lần cuối={stats.get('last')}, phím/nút giả {stats.get('keyHits', 0)} lần "
+                   f"(game hỏi nút chuột {stats.get('buttonQueries', 0)} lần), "
+                   f"GetCapture giả {stats.get('captureHits', 0)} lần, "
+                   f"thông điệp game nhận: {describe_messages(stats.get('msgs')) or 'không có'}, "
+                   f"lỗi trong hook={stats.get('errors', 0)}"
                    + (f" ({hook_error})" if hook_error else "") + ".")
         if problems:
             # Frida tự hoàn tác hook khi phiên kết thúc; chỉ báo lại cho rõ.

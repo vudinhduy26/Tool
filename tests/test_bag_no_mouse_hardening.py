@@ -134,13 +134,14 @@ class FakeButtonStateTests(unittest.TestCase):
         cursorless, order = self.record()
         cursorless.click((300, 200))
         self.assertEqual(order, [bc.WM_MOUSEMOVE, ("sleep", bc.SETTLE), ("key", bc.VK_LBUTTON, True),
-                                 bc.WM_LBUTTONDOWN, ("sleep", bc.CLICK_HOLD), bc.WM_LBUTTONUP,
-                                 ("sleep", bc.RELEASE), ("key", bc.VK_LBUTTON, False)])
+                                 bc.WM_LBUTTONDOWN, ("sleep", bc.CLICK_HOLD / 2), bc.WM_MOUSEMOVE,
+                                 ("sleep", bc.CLICK_HOLD / 2), ("key", bc.VK_LBUTTON, False), bc.WM_LBUTTONUP,
+                                 ("sleep", bc.RELEASE)])
         cursorless, order = self.record()
         cursorless.right_click((300, 200))
         self.assertIn(("key", bc.VK_RBUTTON, True), order)
         self.assertLess(order.index(("key", bc.VK_RBUTTON, True)), order.index(bc.WM_RBUTTONDOWN))
-        self.assertGreater(order.index(("key", bc.VK_RBUTTON, False)), order.index(bc.WM_RBUTTONUP))
+        self.assertEqual(order.index(("key", bc.VK_RBUTTON, False)) + 1, order.index(bc.WM_RBUTTONUP))
 
     def test_drag_keeps_left_button_down_for_every_move(self):
         cursorless, order = self.record()
@@ -149,15 +150,14 @@ class FakeButtonStateTests(unittest.TestCase):
         moves = [i for i, item in enumerate(order) if item == bc.WM_MOUSEMOVE]
         self.assertLess(moves[0], down)  # Rê tới ô nguồn trước khi nhấn.
         self.assertTrue(all(down < i < up for i in moves[1:]))
-        self.assertLess(order.index(bc.WM_LBUTTONUP), up)
+        self.assertEqual(order.index(bc.WM_LBUTTONUP), up + 1)  # Nhả nút giả rồi mới gửi lượt nhả.
 
     def test_keys_are_held_and_typed_slowly_enough_for_a_frame(self):
         cursorless, order = self.record()
         cursorless.type_number("100", (300, 200))
         digit_one = order.index(("key", ord("1"), True))
-        self.assertEqual(order[digit_one + 1:digit_one + 5],
-                         [bc.WM_KEYDOWN, bc.WM_CHAR, ("sleep", bc.KEY_HOLD), bc.WM_KEYUP])
-        self.assertEqual(order[digit_one + 5], ("key", ord("1"), False))
+        self.assertEqual(order[digit_one + 1:digit_one + 6],
+                         [bc.WM_KEYDOWN, bc.WM_CHAR, ("sleep", bc.KEY_HOLD), ("key", ord("1"), False), bc.WM_KEYUP])
         self.assertEqual(order.count(("key", ord("0"), True)), 2)
 
     def test_button_is_released_even_if_posting_fails(self):
@@ -172,6 +172,122 @@ class FakeButtonStateTests(unittest.TestCase):
         with self.assertRaises(bc.CursorlessStepError):
             cursorless.click((5, 5))
         self.assertEqual(hook.set_key.call_args_list[-1].args, (bc.VK_LBUTTON, False))
+
+
+class ClickStyleTests(unittest.TestCase):
+    def make(self, style, foreground=0):
+        order = []
+        hook = Mock(attached=True)
+        hook.point.side_effect = lambda hwnd, p: ((p[0] - 100, p[1] - 50), (p[0], p[1]))
+        clock = [100.0]
+        cursorless = bc.CursorlessInput(hook, HWND, Mock(), post=lambda h, m, w, l: order.append(("post", m, w)),
+                                        send=lambda h, m, w, l: order.append(("send", m, w)),
+                                        sleep=lambda s: None, style=style, clock=lambda: clock[0],
+                                        foreground=lambda: foreground, scan_code=lambda vk: 0x30)
+        return cursorless, order, clock
+
+    def test_activate_style_fakes_activation_before_the_press(self):
+        cursorless, order, clock = self.make("activate")
+        cursorless.click((300, 200))
+        names = [m for _k, m, _w in order]
+        activation = [bc.WM_ACTIVATEAPP, bc.WM_NCACTIVATE, bc.WM_ACTIVATE, bc.WM_SETFOCUS]
+        self.assertEqual(names[1:5], activation)  # Sau lần rê tới nút, trước khi nhấn.
+        self.assertEqual(names[5:7], [bc.WM_MOUSEACTIVATE, bc.WM_SETCURSOR])
+        self.assertEqual(names[7], bc.WM_LBUTTONDOWN)
+        self.assertEqual(order[1][2], 1)  # WM_ACTIVATEAPP(TRUE)
+        self.assertEqual({k for k, _m, _w in order}, {"post"})
+        order.clear()
+        cursorless.click((300, 200))  # Vừa kích hoạt xong thì không gửi lại.
+        self.assertNotIn(bc.WM_ACTIVATEAPP, [m for _k, m, _w in order])
+        clock[0] += bc.REACTIVATE_AFTER + 0.1
+        cursorless.key(0x0D, (300, 200))
+        self.assertIn(bc.WM_ACTIVATEAPP, [m for _k, m, _w in order])
+
+    def test_send_style_uses_sendmessage_and_plain_sends_no_activation(self):
+        cursorless, order, _ = self.make("send")
+        cursorless.click((300, 200))
+        self.assertEqual({k for k, _m, _w in order}, {"send"})
+        cursorless, order, _ = self.make("plain")
+        cursorless.click((300, 200))
+        names = [m for _k, m, _w in order]
+        self.assertEqual(names, [bc.WM_MOUSEMOVE, bc.WM_LBUTTONDOWN, bc.WM_MOUSEMOVE, bc.WM_LBUTTONUP])
+
+    def test_deactivate_restores_only_when_activated_and_game_is_not_foreground(self):
+        cursorless, order, _ = self.make("activate")
+        cursorless.deactivate()
+        self.assertEqual(order, [])
+        cursorless.click((300, 200))
+        order.clear()
+        cursorless.deactivate()
+        self.assertEqual([m for _k, m, _w in order],
+                         [bc.WM_KILLFOCUS, bc.WM_ACTIVATE, bc.WM_NCACTIVATE, bc.WM_ACTIVATEAPP])
+        self.assertEqual(order[-1][2], 0)
+        cursorless, order, _ = self.make("activate", foreground=HWND)
+        cursorless.click((300, 200))
+        order.clear()
+        cursorless.deactivate()  # Game thật sự đang ở tiền cảnh: không giả mất kích hoạt.
+        self.assertEqual(order, [])
+
+    def test_unknown_style_falls_back_and_config_validates(self):
+        cursorless, _, _ = self.make("lạ")
+        self.assertEqual(cursorless.style, "plain")
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bag.json"
+            path.write_text(json.dumps({"no_mouse_click_style": "send"}), encoding="utf-8")
+            self.assertEqual(BagFilterConfig.load(path).no_mouse_click_style, "send")
+            path.write_text(json.dumps({"no_mouse_click_style": "xyz"}), encoding="utf-8")
+            self.assertEqual(BagFilterConfig.load(path).no_mouse_click_style, "activate")
+
+
+class SortStyleProbeTests(unittest.TestCase):
+    def run_probe(self, works_with):
+        tab = make_tab(BagFilterConfig(no_mouse_mode=True, bag_grid_region=(0.1, 0.1, 0.2, 0.2),
+                                       sort_btn_point=(0.5, 0.5)))
+        tab._confirm_no_mouse = Mock(return_value=True)
+        tab._game_geometry = Mock(return_value=(HWND, (0, 0, 1000, 800)))
+        tab._check_coordinates = Mock()
+        tab._reg = Mock(return_value=(100, 80, 200, 160))
+        tab._read_bag_usage = Mock(return_value=(15, 130))
+        tab._cursorless = Mock(style="activate")
+        state = {"sorted": False, "msgs": {}}
+        hook = Mock()
+        hook.stats.side_effect = lambda: {"msgs": dict(state["msgs"]), "buttonQueries": 0}
+        tab._virtual_hook = Mock(return_value=hook)
+
+        def click(x, y):
+            state["msgs"]["peek:513"] = state["msgs"].get("peek:513", 0) + 1
+            if tab._cursorless.style == works_with:
+                state["sorted"] = True
+
+        tab._do_click = Mock(side_effect=click)
+        dark, bright = Image.new("RGB", (20, 20), "#101010"), Image.new("RGB", (20, 20), "#80c080")
+        tab._grab_region = Mock(side_effect=lambda reg: bright if state["sorted"] else dark)
+        tab._count_filled_visible_slots = Mock(side_effect=lambda *a: 14 if state["sorted"] else 15)
+        tab._start_no_mouse_test = Mock(side_effect=lambda label, body: body())
+        tab.sync_ui_to_config = Mock()
+        tab.config.save = Mock()
+        tab._test_no_mouse_sort()
+        return tab, [c.args[0] for c in tab._log.call_args_list]
+
+    def test_tries_styles_in_order_and_saves_the_first_that_sorts(self):
+        tab, logs = self.run_probe("send")
+        tried = [line for line in logs if "Cách " in line]
+        self.assertEqual(len(tried), 2)
+        self.assertIn("KHÔNG đổi", tried[0])
+        self.assertIn("peek WM_LBUTTONDOWN×1", tried[0])
+        self.assertIn("NHẬN click", tried[1])
+        self.assertEqual(tab.config.no_mouse_click_style, "send")
+        tab.config.save.assert_called_once()
+
+    def test_reports_when_no_style_works(self):
+        tab, logs = self.run_probe("none")
+        self.assertEqual(len([line for line in logs if "Cách " in line]), 3)
+        self.assertIn("Cả 3 cách đều không", logs[-1])
+        self.assertEqual(tab.config.no_mouse_click_style, "activate")
+        tab.config.save.assert_not_called()
 
 
 if __name__ == "__main__":

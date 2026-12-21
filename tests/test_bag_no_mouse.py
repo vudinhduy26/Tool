@@ -93,7 +93,7 @@ class ClientCoordinateTests(unittest.TestCase):
                 self.assertEqual(api.calls, [("set_fake", HWND, *client, vh.DEFAULT_TTL_MS),
                                              ("set_key", 1, True), ("set_key", 1, False)])
                 self.assertEqual(posts, [(HWND, bc.WM_MOUSEMOVE, 0, lp), (HWND, bc.WM_LBUTTONDOWN, bc.MK_LBUTTON, lp),
-                                         (HWND, bc.WM_LBUTTONUP, 0, lp)])
+                                         (HWND, bc.WM_MOUSEMOVE, bc.MK_LBUTTON, lp), (HWND, bc.WM_LBUTTONUP, 0, lp)])
                 fake = (1000 + client[0], 2000 + client[1])
                 self.assertIn(f"tool={target[scale]} client={client} GetCursorPos giả={fake} lParam=0x{lp:08X}",
                               log.call_args.args[0])
@@ -119,14 +119,15 @@ class MessageOrderTests(unittest.TestCase):
         hook.point.side_effect = lambda hwnd, p: order.append(("fake", p)) or ((p[0] - 100, p[1] - 50), (1, 2))
         cursorless._post = lambda *args: order.append(args[1])
         cursorless.right_click((300, 200))
-        self.assertEqual(order, [("fake", (300, 200)), bc.WM_MOUSEMOVE, bc.WM_RBUTTONDOWN, bc.WM_RBUTTONUP])
+        self.assertEqual(order, [("fake", (300, 200)), bc.WM_MOUSEMOVE, bc.WM_RBUTTONDOWN, bc.WM_MOUSEMOVE,
+                                 bc.WM_RBUTTONUP])
 
     def test_right_click_carries_mk_rbutton(self):
         cursorless, posts, _, _ = recorder()
         cursorless.right_click((300, 200))
         lp = bc.lparam_xy(200, 150)
         self.assertEqual(posts, [(HWND, bc.WM_MOUSEMOVE, 0, lp), (HWND, bc.WM_RBUTTONDOWN, bc.MK_RBUTTON, lp),
-                                 (HWND, bc.WM_RBUTTONUP, 0, lp)])
+                                 (HWND, bc.WM_MOUSEMOVE, bc.MK_RBUTTON, lp), (HWND, bc.WM_RBUTTONUP, 0, lp)])
 
     def test_drag_moves_fake_cursor_along_and_releases_at_destination(self):
         cursorless, posts, _, hook = recorder()
