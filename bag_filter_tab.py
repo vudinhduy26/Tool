@@ -1969,10 +1969,9 @@ class BagFilterTab(ttk.Frame):
             empty_batches = 0
             warned_small_bag = False
 
-            def fast_clear_remaining_bag(announce: bool = True) -> None:
+            def fast_clear_remaining_bag() -> None:
                 """Hủy nhanh đồ thừa của món cũ (không cần OCR) cho tới khi đủ chỗ trống mua món tiếp theo."""
-                if announce:
-                    self.root.after(0, lambda: self._log("⚡ Đã đủ đồ ngon món này → Hủy nhanh đồ thừa trong Túi B để chuyển món tiếp theo..."))
+                self.root.after(0, lambda: self._log("⚡ Đã đủ đồ ngon món này → Hủy nhanh đồ thừa trong Túi B để chuyển món tiếp theo..."))
                 for clear_round in range(1, 6):
                     if self._stop_event.is_set():
                         return
@@ -2000,7 +1999,7 @@ class BagFilterTab(ttk.Frame):
                         if self._stop_event.wait(0.65):
                             return
 
-            def scan_visible_page(page_label: str) -> int:
+            def scan_visible_page(page_label: str, destroy_attempts=None) -> int:
                 nonlocal good_for_current, switch_to_next_item
                 items_found = 0
                 idx = 0
@@ -2099,6 +2098,8 @@ class BagFilterTab(ttk.Frame):
                             return items_found
                     else:
                         self._perform_destroy_slot(sx, sy)
+                        if destroy_attempts is not None:
+                            destroy_attempts.append((sx, sy))
                         self._destroyed_count += 1
                         self.root.after(
                             0,
@@ -2241,44 +2242,57 @@ class BagFilterTab(ttk.Frame):
                 self.root.after(0, lambda b=self._batch_count, f=filled_now: self._log(f"--- Bắt đầu đợt #{b} (đã đủ {f}/{total_visible} ô) ---"))
 
                 if c.page_mode == "sort" and c.sort_btn_point:
-                    # Quét 35 ô -> bấm Sắp xếp dồn đồ lên -> nếu còn đủ 35 ô thì lọc tiếp, dưới 35 ô thì chuyển sang mua mới
-                    prev_filled_chk = None
-                    stuck_rounds = 0
-                    for sort_round in range(1, 13):
+                    def usage_text(value):
+                        return f"{value[0]}/{value[1]}" if value is not None else "không đọc được"
+
+                    # Sau khi dồn đồ, lưới có thể vẫn đầy dù đã lọc hết một trang.
+                    before = usage
+                    max_rounds = 24
+                    for sort_round in range(1, max_rounds + 1):
                         if self._stop_event.is_set():
                             return
-                        filled_check = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-                        if filled_check == 0:
-                            break
-                        # Không giảm sau 2 lượt liên tiếp → dừng quét (tránh lặp vô hạn), để bước dọn bên dưới xử lý
-                        if prev_filled_chk is not None and filled_check >= prev_filled_chk:
-                            stuck_rounds += 1
-                            if stuck_rounds >= 2:
-                                break
-                        else:
-                            stuck_rounds = 0
-                        prev_filled_chk = filled_check
-                        scan_visible_page(f"Đợt {self._batch_count}-Lượt {sort_round}")
+                        label = f"Đợt {self._batch_count}-Lượt {sort_round}"
+                        attempts = []
+                        scanned = scan_visible_page(label, attempts)
                         if self._stop_event.is_set():
                             return
-                        if switch_to_next_item:
-                            break
                         self._exit_destroy_mode()
-                        self.root.after(0, lambda sr=sort_round: self._log(f"Đã lọc xong lượt {sr}, bấm Sắp xếp để dồn đồ lên đầu..."))
-                        self._do_click(*self._pt(c.sort_btn_point))
-                        if self._stop_event.wait(0.65):
+                        # Bộ đếm Hủy chỉ ghi nhận lệnh. Kiểm tra ô trước khi Sắp xếp đổi vị trí.
+                        removed = any(self._is_slot_empty_fast(x, y) for x, y in attempts)
+                        if self._stop_event.is_set():
                             return
-                    # CHỐNG DỒN: nếu còn sót đồ làm túi không đủ chỗ cho đợt mua sau → hủy nốt phần sót (trừ chế độ giữ lại trong Túi B)
-                    if not switch_to_next_item and c.keep_move_mode != "leave":
-                        usage_end = self._read_bag_usage(bag_reg)
-                        if usage_end is not None and usage_end[0] > 0 and (usage_end[1] - usage_end[0]) < c.buy_qty_value:
-                            self.root.after(
-                                0,
-                                lambda u=usage_end[0], tc=usage_end[1]: self._log(
-                                    f"⚠ Còn sót đồ ({u}/{tc}) sau khi lọc → Dọn nốt để không dồn sang đợt mua sau..."
-                                ),
-                            )
-                            fast_clear_remaining_bag(announce=False)
+                        if not switch_to_next_item:
+                            self._do_click(*self._pt(c.sort_btn_point))
+                            if self._stop_event.wait(0.65):
+                                return
+                        after = self._read_bag_usage(bag_reg)
+                        kept = scanned - len(attempts)
+                        summary = (f"[{label}] Dùng: {usage_text(before)} → {usage_text(after)}"
+                                   f" | Quét {scanned}, lệnh Hủy {len(attempts)}, Giữ {kept}")
+                        self.root.after(0, lambda msg=summary: self._log(msg))
+                        if switch_to_next_item:
+                            self.root.after(0, lambda: self._log("Dừng lọc vì đã đủ đồ ngon, chuyển món."))
+                            break
+
+                        visible = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+                        if not visible and (after is None or after[0] == 0):
+                            self.root.after(0, lambda: self._log("Dừng lọc vì lưới Túi B đã trống."))
+                            break
+                        if before is not None and after is not None:
+                            progress = after[0] < before[0] or removed
+                        else:
+                            progress = removed or (kept > 0 and c.keep_move_mode != "leave")
+                        if not progress:
+                            reason = (f"{label}: Túi B bị kẹt, số món không giảm hoặc không đọc được "
+                                      "và không xác nhận được tiến triển. Dừng để bảo toàn đồ còn lại.")
+                            self.root.after(0, lambda msg=reason: self.stop_auto(msg))
+                            return
+                        before = after
+                    else:
+                        self.root.after(0, lambda: self.stop_auto(
+                            f"Túi B vẫn còn đồ sau {max_rounds} lượt. Dừng để bảo toàn đồ còn lại."
+                        ))
+                        return
                 elif c.page_mode == "scroll":
                     for p in range(1, c.scroll_pages + 1):
                         if self._stop_event.is_set():
