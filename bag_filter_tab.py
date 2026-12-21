@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import datetime
+import json
+from pathlib import Path
 import re
 import threading
 import time
@@ -33,8 +35,8 @@ from matcher import (
     match_skill_name, split_skill_name,
 )
 from bag_tooltip import tooltip_regions
-from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, CursorlessInput, wgc_problem
-from virtual_hover import VirtualHoverHook, frida_problem
+from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, CursorlessInput, wgc_problem
+from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
 from ocr_engine import VietnameseOCREngine
@@ -46,6 +48,10 @@ from win_input import (
     background_press_vk,
     background_right_click_screen_point,
     background_type_number,
+    background_clear_number,
+    background_type_digits,
+    clear_number_field,
+    type_digits,
     bring_window_to_front,
     capture_window_screen_region,
     click_at,
@@ -84,6 +90,15 @@ class GameWindowError(ValueError):
     """Game mất cửa sổ, bị thu nhỏ hoặc không chụp được: phải dừng, không đoán tiếp."""
 
 
+# Game khựng (đổi cảnh, lag) thì WGC chờ frame mới thêm bấy nhiêu lần (~0.85s mỗi lần) trước khi dừng.
+WGC_STALL_RETRIES = 4
+# Sau một click Sắp xếp ngầm, đọc lại lưới tối đa bấy nhiêu giây (mỗi lần cách nhau SORT_CONFIRM_POLL).
+SORT_CONFIRM_SECONDS = 2.0
+SORT_CONFIRM_POLL = 0.25
+# Một ô lưới coi là đổi khi chênh lệch màu trung bình của ô vượt ngưỡng này (món dời chỗ / ô trống được lấp).
+GRID_CELL_CHANGE = 12.0
+# Thời gian ghi vết khi người dùng bấm Sắp xếp bằng chuột thật (nút 'Ghi chuột thật').
+REAL_MOUSE_RECORD_SECONDS = 5.0
 # Bỏ qua tối đa bấy nhiêu ô liên tiếp mà rê ảo không làm tooltip đổi rồi dừng hẳn.
 NO_MOUSE_MAX_UNCONFIRMED = 3
 NO_MOUSE_DIALOG_HINT = (" Nếu game đang hiện hộp xác nhận Hủy, hãy bấm Hủy/Không (KHÔNG bấm Đồng ý hay Enter)"
@@ -138,11 +153,16 @@ class BagFilterTab(ttk.Frame):
         root: tk.Tk,
         ocr: VietnameseOCREngine,
         on_before_start: Optional[Callable[[], None]] = None,
+        game_target=None,
     ) -> None:
         super().__init__(parent, padding=8)
         self.root = root
         self.ocr = ocr
         self._on_before_start = on_before_start
+        # Game tab này điều khiển (PID/HWND + khóa phiên hook); None = game mặc định của tool.
+        self.game_target = game_target
+        if game_target is not None:
+            self._session_lock = game_target.session_lock
         self.config = BagFilterConfig.load()
         self.config.migrate_coordinates(load_ref_client_rect())
 
@@ -385,6 +405,8 @@ class BagFilterTab(ttk.Frame):
         q_btns1.grid(row=0, column=1, sticky="ew")
         ttk.Button(q_btns1, text="+ Thêm món (túi xanh)", command=self._add_shop_item).pack(side=tk.LEFT, padx=1)
         ttk.Button(q_btns1, text="Test Mua", command=self._test_buy).pack(side=tk.LEFT, padx=1)
+        ttk.Button(q_btns1, text="Test nhập SL (không mua)",
+                   command=lambda: self._test_buy(confirm=False)).pack(side=tk.LEFT, padx=1)
         q_btns2 = ttk.Frame(q_frame)
         q_btns2.grid(row=1, column=1, sticky="ew", pady=(2, 0))
         ttk.Button(q_btns2, text="Xóa món", command=self._delete_shop_item).pack(side=tk.LEFT, padx=1)
@@ -564,6 +586,7 @@ class BagFilterTab(ttk.Frame):
                    command=lambda: self._test_first_slot(no_mouse=True)).pack(side=tk.LEFT, padx=(0, 3))
         ttk.Button(nm_tests, text="Test click ngầm Sắp xếp", command=self._test_no_mouse_sort).pack(side=tk.LEFT, padx=3)
         ttk.Button(nm_tests, text="Test chuyển ô ngầm", command=self._test_no_mouse_move).pack(side=tk.LEFT, padx=3)
+        ttk.Button(nm_tests, text="Ghi chuột thật (5s)", command=self._record_real_mouse).pack(side=tk.LEFT, padx=3)
 
         s3 = ttk.Frame(spd)
         s3.pack(fill=tk.X, pady=(3, 0))
@@ -1402,7 +1425,8 @@ class BagFilterTab(ttk.Frame):
     # ---------------- Background / Foreground Unified Input ----------------
 
     def _resolve_game_hwnd(self) -> Optional[int]:
-        return find_tngh_game_hwnd()
+        target = getattr(self, "game_target", None)
+        return target.resolve_hwnd() if target is not None else find_tngh_game_hwnd()
 
     def _use_bg(self) -> Optional[int]:
         if not self.config.background_mode:
@@ -1451,13 +1475,20 @@ class BagFilterTab(ttk.Frame):
                 raise ValueError(f"{label} Gắn rê ảo thất bại, chưa thao tác gì trong game. {exc}") from exc
             with open_wgc_window(hwnd, client) as wgc:
                 self._wgc = wgc
-                self._cursorless = CursorlessInput(hook, hwnd, self._log_from_thread, verbose=verbose)
+                self._cursorless = CursorlessInput(hook, hwnd, self._log_from_thread, verbose=verbose,
+                                                   style=self.config.no_mouse_click_style)
                 self._log_from_thread(
-                    f"{LOG_PREFIX} {label} HWND={hwnd} client={client} px: rê ảo bằng hook, click/phím bằng "
-                    "PostMessage, chụp WGC. Không đụng chuột thật, không cần game ở tiền cảnh."
+                    f"{LOG_PREFIX} {label} HWND={hwnd} client={client} px: rê ảo bằng hook, click/phím "
+                    f"'{CLICK_STYLE_LABELS[self._cursorless.style]}', chụp WGC. Không đụng chuột thật, không cần "
+                    "game ở tiền cảnh."
                 )
                 yield self._cursorless
         finally:
+            if self._cursorless is not None:
+                try:
+                    self._cursorless.deactivate()
+                except Exception as exc:
+                    self._log_from_thread(f"{LOG_PREFIX} Trả trạng thái không active cho game lỗi: {exc}")
             self._cursorless = None
             self._wgc = None
             if hook is not None:
@@ -1466,16 +1497,21 @@ class BagFilterTab(ttk.Frame):
 
     def _grab_wgc(self, reg: Tuple[int, int, int, int]) -> Image.Image:
         bounds = tuple(int(v) for v in reg)
-        for attempt in (1, 2):
+        for attempt in range(1, WGC_STALL_RETRIES + 2):
             try:
                 return self._wgc.grab(bounds, self._stop_event)
             except WgcCaptureError as exc:
                 if self._stop_event.is_set():
                     raise
                 self._check_game_window(self._cursorless.hwnd)
-                # Game có thể chậm một frame; lỗi khác (đổi vị trí, đóng, vùng ngoài client) thì dừng ngay.
-                if attempt == 2 or "hết thời gian" not in str(exc):
-                    raise GameWindowError(f"Chụp WGC vùng {bounds} lỗi: {exc} Đã dừng để không đọc nhầm.") from exc
+                # Game có thể khựng vài frame; lỗi khác (đổi vị trí, đóng, vùng ngoài client) thì dừng ngay.
+                if attempt > WGC_STALL_RETRIES or "hết thời gian" not in str(exc):
+                    raise GameWindowError(
+                        f"Chụp WGC vùng {bounds} lỗi: {exc} Đã dừng để không đọc nhầm. Nếu game bị che hoặc thu nhỏ "
+                        "thì game có thể ngừng vẽ: để game hiện một phần trên màn hình rồi chạy lại."
+                    ) from exc
+                if attempt == 1:
+                    self._log_from_thread(f"{LOG_PREFIX} Game chưa vẽ frame mới (khựng/lag), chờ thêm rồi chụp lại.")
         raise AssertionError("unreachable")
 
     def _real_cursor_on_game(self) -> bool:
@@ -1521,6 +1557,9 @@ class BagFilterTab(ttk.Frame):
         return self.ocr.capture_region(reg)
 
     def _input_window(self, *points: tuple[int, int]) -> int | None:
+        if self._cursorless is None and self.config.no_mouse_mode:
+            # Không bao giờ rơi về chuột/phím thật khi đang bật Không chiếm chuột.
+            raise GameWindowError("Chế độ Không chiếm chuột chỉ thao tác trong phiên hook (lúc chạy F7 hoặc bấm nút thử).")
         hwnd, client = self._game_geometry()
         for point in points:
             region = pixel_region(point)
@@ -1715,6 +1754,26 @@ class BagFilterTab(ttk.Frame):
             background_type_number(hwnd, num_str)
         else:
             select_all_and_type_number(num_str)
+
+    def _do_clear_number(self) -> None:
+        if self._cursorless is not None:
+            self._cursorless.clear_number(self._focus_point())
+            return
+        hwnd = self._input_window()
+        if hwnd:
+            background_clear_number(hwnd)
+        else:
+            clear_number_field()
+
+    def _do_type_digits(self, num_str: str) -> None:
+        if self._cursorless is not None:
+            self._cursorless.type_digits(num_str, self._focus_point())
+            return
+        hwnd = self._input_window()
+        if hwnd:
+            background_type_digits(hwnd, num_str)
+        else:
+            type_digits(num_str)
 
     def _do_scroll(self, x: int, y: int, notches: int) -> None:
         self._input_window((x, y))
@@ -1997,11 +2056,16 @@ class BagFilterTab(ttk.Frame):
         else:
             self._start_test_worker(scan, restore_window=not bg)
 
-    def _test_buy(self) -> None:
+    def _test_buy(self, confirm: bool = True) -> None:
         self.sync_ui_to_config()
         if not self._get_current_buy_point():
             messagebox.showwarning("Chưa có món để mua", "Hãy bấm '+ Thêm món (túi xanh)' để chọn ít nhất 1 món trên Thương Thành.")
             return
+        if not self.config.buy_qty_point:
+            messagebox.showwarning("Chưa chọn Ô Số lượng", "Hãy chọn 'Ô Số lượng (popup)': tool chỉ mua khi đọc lại đúng "
+                                                           "số lượng.")
+            return
+        name = "Test Mua" if confirm else "Test nhập SL"
         bg = self.config.background_mode
         try:
             _, client = self._game_geometry()
@@ -2011,10 +2075,10 @@ class BagFilterTab(ttk.Frame):
             return
         if self.config.no_mouse_mode:
             def buy() -> None:
-                self._perform_buy_batch()
-                self._log_from_thread("Đã thực hiện xong Test Mua (không chiếm chuột).")
+                self._perform_buy_batch(confirm=confirm)
+                self._log_from_thread(f"Đã thực hiện xong {name} (không chiếm chuột).")
 
-            self._start_no_mouse_test("[Test Mua]", buy)
+            self._start_no_mouse_test(f"[{name}]", buy)
             return
         if bg:
             self._log("Đang test MUA NGẦM (không chiếm chuột)...")
@@ -2025,8 +2089,8 @@ class BagFilterTab(ttk.Frame):
         def worker() -> None:
             if not bg:
                 time.sleep(0.35)
-            self._perform_buy_batch()
-            self.root.after(0, lambda: ((None if bg else self.root.deiconify()), self._log("Đã thực hiện xong Test Mua.")))
+            self._perform_buy_batch(confirm=confirm)
+            self.root.after(0, lambda: ((None if bg else self.root.deiconify()), self._log(f"Đã thực hiện xong {name}.")))
 
         self._start_test_worker(worker, restore_window=not bg)
 
@@ -2098,23 +2162,125 @@ class BagFilterTab(ttk.Frame):
             _, client = self._game_geometry()
             self._check_coordinates(client, ["bag_grid_region", "sort_btn_point"])
             bag_reg = self._reg(c.bag_grid_region)
+            style = self._cursorless.style
+            hook = self._virtual_hook()
             before_usage = self._read_bag_usage(bag_reg)
             before_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
             before = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
+            hook.trace_start()
+            stats_before = hook.stats()
+            # Đúng MỘT cú click ngầm; sau đó chỉ đọc lại lưới, không bao giờ bấm lại.
             self._do_click(*self._pt(c.sort_btn_point))
-            if self._stop_event.wait(0.65):
-                return
-            after = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
+            changed_cells, after_filled, waited = 0, before_filled, 0.0
+            deadline = time.perf_counter() + SORT_CONFIRM_SECONDS
+            while True:
+                if self._stop_event.wait(SORT_CONFIRM_POLL):
+                    hook.trace_stop()
+                    return
+                waited += SORT_CONFIRM_POLL
+                after = np.array(self._grab_region(bag_reg).convert("RGB"), dtype=np.int16)
+                changed_cells = self._grid_changed_cells(before, after, c.bag_rows, c.bag_cols)
+                if changed_cells or time.perf_counter() >= deadline:
+                    break
             after_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
             after_usage = self._read_bag_usage(bag_reg)
-            diff = float(np.mean(np.abs(after - before)))
-            verdict = ("lưới Túi B ĐÃ đổi → game nhận click ngầm" if diff >= 3.0 or after_filled != before_filled
-                       else "lưới KHÔNG đổi → túi đã gọn sẵn hoặc game chưa nhận click ngầm; hãy để trống vài ô đầu "
-                            "(xen giữa các món) rồi thử lại")
-            self._log_from_thread(f"{label} Ô có đồ trong lưới {before_filled} → {after_filled}, Dùng: {before_usage} → "
-                                  f"{after_usage}, chênh lệch ảnh={diff:.1f} → {verdict}.")
+            stats_after = hook.stats()
+            trace = hook.trace_stop()
+            seen = describe_messages(message_delta(stats_before.get("msgs"), stats_after.get("msgs")))
+            if style == "send":
+                seen += " (SendMessage đi thẳng vào game, không qua PeekMessage nên không được đếm)"
+            changed = changed_cells > 0 or after_filled != before_filled
+            verdict = (f"lưới ĐÃ đổi ({changed_cells} ô đổi) → game NHẬN click ngầm" if changed else
+                       f"CHƯA xác nhận: lưới chưa đổi sau {waited:.2f}s (túi có thể đã gọn sẵn hoặc game phản hồi "
+                       "chậm). Tool KHÔNG bấm lại; hãy để trống vài ô xen giữa các món rồi bấm Test một lần nữa")
+            self._log_from_thread(
+                f"{label} Một click '{CLICK_STYLE_LABELS[style]}': ô có đồ {before_filled} → {after_filled}, Dùng: "
+                f"{before_usage} → {after_usage} → {verdict}. Game nhận thông điệp: {seen or 'không thấy'}."
+            )
+            self._log_trace(f"{label}", f"click_ngam_{style}", trace)
 
         self._start_no_mouse_test(label, sort)
+
+    @staticmethod
+    def _grid_changed_cells(before: np.ndarray, after: np.ndarray, rows: int, cols: int) -> int:
+        """Số ô lưới đổi hình. Sắp xếp chỉ dời vài món (số món giữ nguyên) nên chênh lệch trung bình cả lưới rất
+        nhỏ (21/12: 2.9 dù đã sắp xếp); so từng ô mới thấy."""
+        if before.shape != after.shape or rows <= 0 or cols <= 0:
+            return rows * cols
+        h, w = before.shape[:2]
+        diff = np.abs(after.astype(np.int16) - before.astype(np.int16))
+        changed = 0
+        for r in range(rows):
+            for col in range(cols):
+                cell = diff[r * h // rows:(r + 1) * h // rows, col * w // cols:(col + 1) * w // cols]
+                if cell.size and float(cell.mean()) >= GRID_CELL_CHANGE:
+                    changed += 1
+        return changed
+
+    def _save_trace(self, name: str, trace: dict) -> Path:
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        path = LOGS_DIR / f"trace_{name}_{datetime.datetime.now():%Y%m%d_%H%M%S}.json"
+        path.write_text(json.dumps(trace, ensure_ascii=False, indent=1), encoding="utf-8")
+        return path
+
+    def _log_trace(self, label: str, name: str, trace: dict) -> None:
+        """Ghi tóm tắt ghi vết vào nhật ký và bản đầy đủ vào logs/ để so chuột thật với click ngầm."""
+        try:
+            path = self._save_trace(name, trace)
+        except OSError as exc:
+            path = f"(không lưu được: {exc})"
+        lines = format_trace(trace)
+        self._log_from_thread(f"{label} {lines[0]} → {path}")
+        for line in lines[1:]:
+            self._log_from_thread(f"{label}{line}")
+
+    def _record_real_mouse(self) -> None:
+        """Ghi lại game nhận gì khi người dùng bấm Sắp xếp bằng chuột THẬT, để so với click ngầm."""
+        self.sync_ui_to_config()
+        c = self.config
+        if self._running:
+            messagebox.showwarning(NO_MOUSE_LABEL, "Hãy dừng lọc Túi B trước khi ghi.", parent=self.root)
+            return
+        if not self._confirm_no_mouse():
+            return
+        label = "[Ghi chuột thật]"
+        self._stop_event.clear()
+        target = ""
+        if c.sort_btn_point:
+            try:
+                target = f" Nút Sắp xếp ở {self._pt(c.sort_btn_point)} px màn hình."
+            except ValueError:
+                target = ""
+        self._log(f"{label} Trong {REAL_MOUSE_RECORD_SECONDS:g} giây tới, hãy bấm nút Sắp xếp trong game bằng chuột "
+                  f"thật đúng 1 lần (bấm vào game trước nếu cần).{target} Hook chỉ ghi, không giả gì.")
+
+        def worker() -> None:
+            hook = None
+            locked = False
+            try:
+                hwnd, client = self._game_geometry()
+                self._check_game_window(hwnd)
+                if not self._session_lock.acquire(blocking=False):
+                    raise ValueError("Đang có một phiên Không chiếm chuột khác chạy; hãy đợi nó xong.")
+                locked = True
+                hook = self._virtual_hook()
+                hook.attach(hwnd)
+                hook.set_target(hwnd)
+                hook.trace_start()
+                self._log_from_thread(f"{label} Đang ghi HWND={hwnd} client={client} px...")
+                self._stop_event.wait(REAL_MOUSE_RECORD_SECONDS)
+                trace = hook.trace_stop()
+                self._log_trace(label, "chuot_that", trace)
+                self._log_from_thread(f"{label} Xong. Hãy bấm 'Test click ngầm Sắp xếp' để có ghi vết click ngầm so sánh.")
+            except Exception as exc:
+                self._log_from_thread(f"⚠ {label} {exc}")
+            finally:
+                if hook is not None:
+                    hook.detach(f"Xong {label}")
+                if locked:
+                    self._session_lock.release()
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _test_no_mouse_move(self) -> None:
         self.sync_ui_to_config()
@@ -2178,8 +2344,18 @@ class BagFilterTab(ttk.Frame):
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _perform_buy_batch(self) -> None:
+    def _perform_buy_batch(self, *, confirm: bool = True) -> None:
+        """Mở món, nhập SL rồi bấm Mua. Chỉ bấm Mua khi đọc lại ô SL đúng TOÀN BỘ số; sai/không rõ thì dừng.
+
+        confirm=False: chỉ nhập và đọc lại SL, KHÔNG bấm Mua (để thử an toàn, không tiêu tiền).
+        """
         c = self.config
+        if not c.buy_qty_point:
+            raise ValueError("Chưa chọn 'Ô Số lượng (popup)': tool không kiểm được số lượng nên KHÔNG mua. "
+                             "Hãy chọn Ô Số lượng rồi chạy lại.")
+        qty = int(c.buy_qty_value)
+        if qty < 1:
+            raise ValueError(f"SL mua {qty} không hợp lệ; KHÔNG mua.")
         buy_pt = self._get_current_buy_point()
         if c.buy_toggle_j:
             self._do_press_vk(ord("J"))
@@ -2188,14 +2364,20 @@ class BagFilterTab(ttk.Frame):
             bpx, bpy = self._pt(buy_pt)
             self._do_click(bpx, bpy)
             time.sleep(0.35)
-        if c.buy_qty_point:
-            qx, qy = self._pt(c.buy_qty_point)
-            self._do_click(qx, qy)
-            time.sleep(0.15)
-            self._do_type_number(str(c.buy_qty_value))
-            time.sleep(0.15)
-            if self._cursorless is not None:
-                self._verify_buy_qty(qx, qy, c.buy_qty_value)
+        qx, qy = self._pt(c.buy_qty_point)
+        self._do_click(qx, qy)
+        time.sleep(0.15)
+        # 1) Xóa sạch giá trị cũ (game điền sẵn 1), 2) đọc lại phải TRỐNG, 3) mới gõ SL, 4) đọc lại đúng toàn bộ SL.
+        self._do_clear_number()
+        time.sleep(0.2)
+        self._verify_qty_empty(qx, qy)
+        self._do_type_digits(str(qty))
+        time.sleep(0.15)
+        self._verify_buy_qty(qx, qy, qty)
+        if not confirm:
+            self._log_from_thread(f"[Test nhập SL] Ô số lượng đọc lại đúng {qty}. KHÔNG bấm Mua; hãy tự đóng hộp mua "
+                                  "trong game (nút X/Hủy).")
+            return
         if c.buy_confirm_point:
             cfx, cfy = self._pt(c.buy_confirm_point)
             self._do_click(cfx, cfy)
@@ -2205,21 +2387,69 @@ class BagFilterTab(ttk.Frame):
             self._do_press_vk(ord("J"))
             time.sleep(0.50)
 
-    def _verify_buy_qty(self, qx: int, qy: int, qty: int) -> None:
-        """Phím ngầm có thể không vào ô số lượng: chỉ bấm Mua khi đọc lại đúng số."""
+    @staticmethod
+    def _qty_reading_ok(lines: list[str], qty: int) -> tuple[bool, list[str]]:
+        """Ô SL chỉ được có đúng một số và số đó phải bằng qty (không chấp nhận '1100' hay '100 1100')."""
+        numbers = re.findall(r"\d+", " ".join(lines))
+        return numbers == [str(int(qty))], numbers
+
+    def _qty_box_numbers(self, qx: int, qy: int) -> list[str]:
         _, (cx, cy, cw, ch) = self._game_geometry()
         w, h = min(120, cw), min(28, ch)
         x = max(cx, min(cx + cw - w, qx - w // 2))
         y = max(cy, min(cy + ch - h, qy - h // 2))
         lines, _proc, _t = self.ocr.recognize_image(self._grab_region((x, y, w, h)), upscale=2.5, invert=True)
-        numbers = re.findall(r"\d+", " ".join(lines))
-        if str(qty) not in numbers:
+        return re.findall(r"\d+", " ".join(lines))
+
+    def _verify_qty_empty(self, qx: int, qy: int) -> None:
+        """Sau khi xóa, ô SL phải trống. Còn số (xóa không được hoặc game tự điền lại) thì dừng, không gõ nối thêm."""
+        numbers = self._qty_box_numbers(qx, qy)
+        if numbers:
             raise ValueError(
-                f"{LOG_PREFIX} Ô số lượng đọc được {numbers or 'không có số'} thay vì {qty}: game có thể không nhận "
-                "phím ngầm. Chưa bấm Mua, đã dừng. Nếu chỉ là OCR đọc sai ô này, bấm 'Bỏ' ở Ô Số lượng để mua theo "
-                "số mặc định của game."
+                f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Đã xóa ô số lượng nhưng vẫn đọc được "
+                f"{numbers} (xóa không được hoặc game tự điền lại). Không gõ thêm để tránh nối số, chưa bấm Mua, đã "
+                "dừng. Hãy đóng hộp mua trong game rồi bấm 'Test nhập SL (không mua)' để thử lại."
             )
-        self._log_from_thread(f"{LOG_PREFIX} Ô số lượng đọc lại đúng {qty}.")
+
+    def _buy_and_wait_for_items(self, bag_reg, prev_filled: int, timeout: float = 15.0) -> Optional[int]:
+        """Mua MỘT đợt và chờ đồ về túi. Không tự mua lại: chưa thấy đồ về thì trả số ô hiện có để vòng ngoài dừng."""
+        c = self.config
+        self._exit_destroy_mode()
+        self._perform_buy_batch()
+        deadline = time.perf_counter() + timeout
+        # Đợi ít nhất 0.8s trước khi bắt đầu kiểm tra
+        if self._stop_event.wait(0.8):
+            return None
+        while time.perf_counter() < deadline:
+            if self._stop_event.is_set():
+                return None
+            filled_after = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+            if filled_after > prev_filled:
+                # Đợi thêm 0.4s để các ô còn lại load xong hẳn
+                if self._stop_event.wait(0.4):
+                    return None
+                return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+            if self._stop_event.wait(0.5):
+                return None
+        self.root.after(0, lambda: self._log(
+            f"⚠ Chưa thấy đồ về túi sau {timeout:g}s. KHÔNG tự mua lại vì chưa rõ lần mua vừa rồi có thành công "
+            "không; hãy kiểm tra túi/KNB trong game."))
+        return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+
+    def _verify_buy_qty(self, qx: int, qy: int, qty: int) -> None:
+        """Chỉ cho bấm Mua khi HAI lần đọc ô số lượng (hai khung hình riêng) đều đúng toàn bộ số."""
+        for attempt in (1, 2):
+            ok, numbers = self._qty_reading_ok([" ".join(self._qty_box_numbers(qx, qy))], qty)
+            if not ok:
+                raise ValueError(
+                    f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lần {attempt} được "
+                    f"{numbers or 'không có số'} thay vì đúng {qty}. Chưa bấm Mua, đã dừng. Hãy đóng hộp mua trong "
+                    "game, kiểm tra Ô Số lượng rồi bấm 'Test nhập SL (không mua)' để thử lại."
+                )
+            if attempt == 1:
+                time.sleep(0.2)
+        self._log_from_thread(f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lại đúng "
+                              f"{qty} (2 lần).")
 
     def _exit_destroy_mode(self, force: bool = False) -> None:
         """
@@ -2563,28 +2793,7 @@ class BagFilterTab(ttk.Frame):
             total_visible = len(bag_slots)  # 35 ô (7x5)
 
             def buy_and_wait_for_items(prev_filled: int) -> Optional[int]:
-                """Mua đợt mới và chờ đồ về túi (tối đa 15s nếu server lag; nếu lag rớt click sẽ tự thử mua lại 1 lần)."""
-                for attempt in (1, 2):
-                    self._exit_destroy_mode()
-                    self._perform_buy_batch()
-                    deadline = time.perf_counter() + 15.0
-                    # Đợi ít nhất 0.8s trước khi bắt đầu kiểm tra
-                    if self._stop_event.wait(0.8):
-                        return None
-                    while time.perf_counter() < deadline:
-                        if self._stop_event.is_set():
-                            return None
-                        filled_after = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-                        if filled_after > prev_filled:
-                            # Đợi thêm 0.4s để các ô còn lại load xong hẳn
-                            if self._stop_event.wait(0.4):
-                                return None
-                            return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
-                        if self._stop_event.wait(0.5):
-                            return None
-                    if attempt == 1:
-                        self.root.after(0, lambda: self._log("⚠ Server lag chưa thấy đồ về túi sau 15s → Thử bấm mua lại 1 lần..."))
-                return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+                return self._buy_and_wait_for_items(bag_reg, prev_filled)
 
             while not self._stop_event.is_set():
                 # 1. Đọc số ô đang dùng 'Dùng: X/130' và đếm số ô đang hiện trên 35 ô đầu
@@ -2647,7 +2856,8 @@ class BagFilterTab(ttk.Frame):
                             self.root.after(
                                 0,
                                 lambda f=filled_after: self.stop_auto(
-                                    f"Đã chờ server & thử mua lại nhưng không thêm được đồ ({f}/{total_visible} ô). Kiểm tra lại KNB/nút Mua!"
+                                    f"Đã bấm Mua nhưng sau 15s chưa thấy đồ về ({f}/{total_visible} ô). KHÔNG mua lại; "
+                                    "hãy kiểm tra túi/KNB trong game rồi chạy lại."
                                 ),
                             )
                             return
@@ -2671,7 +2881,8 @@ class BagFilterTab(ttk.Frame):
                         if filled_after is None:
                             return
                         if filled_after <= filled_now:
-                            self.root.after(0, lambda: self.stop_auto("Đã chờ server & thử mua lại nhưng không thêm được đồ. Kiểm tra lại KNB/nút Mua!"))
+                            self.root.after(0, lambda: self.stop_auto("Đã bấm Mua nhưng sau 15s chưa thấy đồ về. KHÔNG "
+                                                                      "mua lại; hãy kiểm tra túi/KNB rồi chạy lại."))
                             return
                         continue
 

@@ -13,6 +13,7 @@ from copy import deepcopy
 from dataclasses import replace
 from tkinter import messagebox, scrolledtext, ttk
 from typing import Optional
+import win32api
 import win32con
 import win32gui
 import winsound
@@ -40,9 +41,12 @@ from weapon_scan import (
     skill_filter_error, weapon_search_region, weapon_skill_rule_warning,
 )
 from weapon_skill_catalog import weapon_skill_catalog
+from game_target import GameTarget, list_game_processes, window_pid
 from wgc_capture import open_wgc_window
 from win_input import (
     ForegroundHoverWatch,
+    auto_detect_tngh_game_hwnd,
+    set_default_game_target,
     weapon_background_click,
     send_weapon_hover,
     bring_window_to_front,
@@ -121,6 +125,9 @@ class AutoTayLuyenApp:
         self._window_map: dict[str, int] = {}
         self._virtual_hover = VirtualHoverHook(self._log_from_thread)
         self._hover_mode_before_virtual = "background"
+        # Game cả 3 tab điều khiển (chọn PID ở nút 🎮 trên cùng; trống = tự dò như cũ).
+        self.game_target = GameTarget.load(auto_detect=auto_detect_tngh_game_hwnd)
+        set_default_game_target(self.game_target)
 
         self._build_styles()
         self._build_ui()
@@ -197,6 +204,21 @@ class AutoTayLuyenApp:
         )
         self.btn_snap_game.pack(side=tk.RIGHT, padx=(0, 6))
 
+        self.btn_game_target = tk.Button(
+            top,
+            bg="#7c3aed",
+            fg="#ffffff",
+            activebackground="#6d28d9",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief=tk.FLAT,
+            padx=8,
+            pady=3,
+            command=self._open_game_chooser,
+        )
+        self.btn_game_target.pack(side=tk.RIGHT, padx=(0, 6))
+        self._refresh_game_target_button()
+
         self.btn_save_game_pos = tk.Button(
             top,
             text=save_txt,
@@ -217,12 +239,14 @@ class AutoTayLuyenApp:
         notebook.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
 
         self.bag_tab = BagFilterTab(
-            notebook, self.root, self.ocr, on_before_start=lambda: self._stop_other_tabs("bag")
+            notebook, self.root, self.ocr, on_before_start=lambda: self._stop_other_tabs("bag"),
+            game_target=self.game_target,
         )
         notebook.add(self.bag_tab, text="  Mua Thương Thành & Lọc Túi B  ")
 
         self.tulinh_tab = TuLinhTab(
-            notebook, self.root, self.ocr, on_before_start=lambda: self._stop_other_tabs("tulinh")
+            notebook, self.root, self.ocr, on_before_start=lambda: self._stop_other_tabs("tulinh"),
+            game_target=self.game_target,
         )
         notebook.add(self.tulinh_tab, text="  Tẩy Luyện Tứ Linh  ")
 
@@ -712,6 +736,8 @@ class AutoTayLuyenApp:
             self._log(f"Đã gắn cửa sổ game: '{label}' (HWND={self._target_hwnd})")
 
     def _resolve_target_hwnd(self) -> Optional[int]:
+        if self.game_target.selected:
+            return self.game_target.resolve_hwnd()
         if is_valid_window(self._target_hwnd):
             return self._target_hwnd
         label = self.var_window_title.get().strip()
@@ -930,7 +956,16 @@ class AutoTayLuyenApp:
         if self.config.scan_region is not None:
             self._test_ocr()
 
+    def _selected_game_hwnd(self) -> int:
+        hwnd = self.game_target.resolve_hwnd()
+        if not is_tngh_game_window(hwnd):
+            raise ValueError(f"Không thấy game đã chọn ({self.game_target.describe()}). "
+                             "Hãy mở lại game hoặc chọn lại ở nút 🎮 trên cùng.")
+        return hwnd
+
     def _weapon_hwnd(self, label: str) -> int:
+        if self.game_target.selected:
+            return self._selected_game_hwnd()
         hwnd = self._window_map.get(label)
         if not is_valid_window(hwnd):
             if label:
@@ -961,6 +996,8 @@ class AutoTayLuyenApp:
         if not contains_region((0, 0, *cfg.weapon_hover_client_size), (*cfg.weapon_hover_point, 1, 1)):
             raise ValueError("Điểm rê nằm ngoài khung game đã lưu. Hãy chọn lại điểm rê.")
         if cfg.weapon_capture_mode == "wgc":
+            if self.game_target.selected:
+                return self._selected_game_hwnd()
             hwnd = self._window_map.get(cfg.target_window_title)
             if is_tngh_game_window(hwnd):
                 return hwnd
@@ -1875,6 +1912,118 @@ class AutoTayLuyenApp:
         self._hotkey_listener = keyboard.Listener(on_press=on_press)
         self._hotkey_listener.daemon = True
         self._hotkey_listener.start()
+
+    # ---------------- Chọn game (PID) khi mở nhiều cửa sổ xajh.exe ----------------
+
+    def _any_tab_busy(self) -> bool:
+        return bool(self._running or self._weapon_testing or self.bag_tab.is_running or self.tulinh_tab.is_running)
+
+    def _refresh_game_target_button(self) -> None:
+        target = self.game_target
+        if not target.selected:
+            text = "🎮 Game: tự dò"
+        else:
+            game = target.find()
+            text = f"🎮 Game PID {game.pid}" if game else f"🎮 KHÔNG thấy game PID {target.pid or '?'}"
+        self.btn_game_target.configure(text=text, bg="#7c3aed" if text != "🎮 Game: tự dò" else "#475569")
+
+    def _apply_game_target(self, game) -> None:
+        """Chọn game cho cả 3 tab (None = tự dò như cũ)."""
+        if self._any_tab_busy():
+            messagebox.showwarning("Đang chạy", "Hãy dừng mọi tab đang chạy/thử trước khi đổi game.")
+            return
+        self.game_target.select(game)
+        self._refresh_game_target_button()
+        if game is None:
+            msg = "Đã bỏ chọn game: các tab tự dò cửa sổ xajh.exe đầu tiên như trước."
+        else:
+            msg = (f"Đã chọn game PID {game.pid} (HWND {game.hwnd}, '{game.title}', {game.exe}) cho cả 3 tab: "
+                   "hook, cửa sổ, chụp WGC và click ngầm đều dùng đúng game này.")
+            # Tab Vũ Khí cũng trỏ đúng cửa sổ của game vừa chọn.
+            self._refresh_windows()
+            label = f"{game.title}  [ID:{game.hwnd}]"
+            self._window_map[label] = game.hwnd
+            self.var_window_title.set(label)
+            self._target_hwnd = game.hwnd
+            self._sync_ui_to_config()
+        for log in (self._log, self.bag_tab._log, self.tulinh_tab._log):
+            log(msg)
+
+    def _open_game_chooser(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("Chọn game (PID xajh.exe)")
+        win.transient(self.root)
+        win.geometry("860x320")
+        tk.Label(win, text=f"Đang dùng: {self.game_target.describe()}", anchor="w",
+                 font=("Segoe UI", 9, "bold")).pack(fill=tk.X, padx=8, pady=(8, 2))
+        tree = ttk.Treeview(win, columns=("pid", "title", "size", "exe"), show="headings", height=7)
+        for col, text, width in (("pid", "PID", 70), ("title", "Tiêu đề cửa sổ", 260), ("size", "Khung", 90),
+                                 ("exe", "Đường dẫn", 420)):
+            tree.heading(col, text=text)
+            tree.column(col, width=width, anchor="w")
+        tree.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+        games: dict[str, object] = {}
+
+        def refresh() -> None:
+            tree.delete(*tree.get_children())
+            games.clear()
+            for game in list_game_processes():
+                iid = str(game.pid)
+                games[iid] = game
+                tree.insert("", tk.END, iid=iid, values=(game.pid, game.title, f"{game.size[0]}×{game.size[1]}", game.exe))
+                if game.pid == self.game_target.pid:
+                    tree.selection_set(iid)
+            if not games:
+                tree.insert("", tk.END, values=("", "Không thấy game xajh.exe nào đang mở", "", ""))
+
+        def use_selected() -> None:
+            sel = [iid for iid in tree.selection() if iid in games]
+            if not sel:
+                messagebox.showwarning("Chưa chọn", "Hãy chọn một dòng game trong danh sách.", parent=win)
+                return
+            self._apply_game_target(games[sel[0]])
+            win.destroy()
+
+        def use_typed_pid() -> None:
+            raw = var_pid.get().strip()
+            game = next((g for g in list_game_processes() if str(g.pid) == raw), None)
+            if game is None:
+                messagebox.showwarning("Không thấy PID", f"Không có game xajh.exe nào đang mở với PID '{raw}'.", parent=win)
+                return
+            self._apply_game_target(game)
+            win.destroy()
+
+        def pick_under_mouse() -> None:
+            lbl_hint.configure(text="Trong 3 giây, đưa chuột thật lên cửa sổ game muốn chọn...")
+
+            def grab() -> None:
+                hwnd, _title = get_window_at_point(*win32api.GetCursorPos())
+                pid = window_pid(hwnd) if hwnd else 0
+                game = next((g for g in list_game_processes() if g.pid == pid), None)
+                if game is None:
+                    lbl_hint.configure(text=f"Cửa sổ dưới chuột (HWND {hwnd}, PID {pid}) không phải game xajh.exe.")
+                    return
+                var_pid.set(str(game.pid))
+                refresh()
+                tree.selection_set(str(game.pid))
+                lbl_hint.configure(text=f"Đã lấy PID {game.pid} từ cửa sổ dưới chuột. Bấm 'Dùng game đã chọn'.")
+
+            win.after(3000, grab)
+
+        row = tk.Frame(win)
+        row.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Button(row, text="Làm mới", command=refresh).pack(side=tk.LEFT)
+        ttk.Button(row, text="Lấy game dưới chuột (3 giây)", command=pick_under_mouse).pack(side=tk.LEFT, padx=4)
+        tk.Label(row, text="PID:").pack(side=tk.LEFT, padx=(12, 2))
+        var_pid = tk.StringVar(value=str(self.game_target.pid or ""))
+        ttk.Entry(row, textvariable=var_pid, width=8).pack(side=tk.LEFT)
+        ttk.Button(row, text="Dùng PID này", command=use_typed_pid).pack(side=tk.LEFT, padx=4)
+        ttk.Button(row, text="Tự dò (bỏ chọn)", command=lambda: (self._apply_game_target(None), win.destroy())).pack(side=tk.RIGHT)
+        ttk.Button(row, text="Dùng game đã chọn", command=use_selected).pack(side=tk.RIGHT, padx=4)
+        lbl_hint = tk.Label(win, text="Chọn game rồi bấm 'Dùng game đã chọn'. Game mở lại (PID mới) cùng đường dẫn exe "
+                                      "sẽ được nhận lại nếu chỉ có một game như vậy.", anchor="w", fg="#475569")
+        lbl_hint.pack(fill=tk.X, padx=8, pady=(0, 8))
+        refresh()
 
     def _on_save_game_window(self) -> None:
         hwnd = find_tngh_game_hwnd()
