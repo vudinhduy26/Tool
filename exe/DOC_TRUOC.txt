@@ -1,0 +1,12 @@
+TNGH-Tool ban EXE (Windows 10/11 64-bit, khong can cai Python)
+
+1. Giai nen ca thu muc TNGH-Tool ra mot cho ghi duoc (vi du D:\TNGH-Tool). Khong chay truc tiep trong file ZIP.
+2. Mo TNGH-Tool.exe. Tool tu xin quyen Admin giong ChayTool.bat de Frida gan duoc vao game.
+   Neu khong muon Admin: chay "TNGH-Tool.exe --no-admin" (che do chuot ngam co the khong gan duoc game).
+3. config.json, bag_config.json, tu_linh_config.json, game_target.json, window_layout.json,
+   thu muc logs, matches, templates va crash.log duoc tao canh TNGH-Tool.exe.
+4. Cap nhat ban moi: thoat tool, giai nen ban moi de len thu muc cu. Goi ZIP khong chua file cau hinh
+   nen cau hinh va anh mau cua ban duoc giu nguyen.
+5. Muon dung cau hinh cu tu ban Python: chep cac file *.json va thu muc templates vao canh TNGH-Tool.exe.
+   Mau cau hinh trang nam trong thu muc cau_hinh_mac_dinh.
+6. Kiem tra nhanh khong mo game: "TNGH-Tool.exe --self-test" roi xem self_test.txt, dong cuoi phai la PASS.

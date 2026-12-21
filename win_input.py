@@ -16,6 +16,8 @@ import win32process
 import win32ui
 from PIL import Image
 
+from config import APP_DIR
+
 
 def enable_dpi_awareness() -> None:
     """Set the process default before Tk, even when Windows returns FALSE."""
@@ -265,7 +267,7 @@ def bring_window_to_front(hwnd: Optional[int]) -> bool:
         return False
 
 
-WINDOW_LAYOUT_PATH = Path(__file__).resolve().parent / "window_layout.json"
+WINDOW_LAYOUT_PATH = APP_DIR / "window_layout.json"
 DEFAULT_REF_CLIENT_RECT = (240, 131, 1440, 900)
 
 

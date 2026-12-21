@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import tempfile
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -12,7 +13,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 
-APP_DIR = Path(__file__).resolve().parent
+# Bản EXE (PyInstaller) ghi cấu hình, log và ảnh cạnh file .exe thay vì thư mục _internal.
+APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 MATCHES_DIR = APP_DIR / "matches"
 SCAN_REGION_KEYS = ("scan_region", "scan_reference_client")

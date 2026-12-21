@@ -10,3 +10,8 @@ setup_in_sandbox.bat
 logs/
 game_target.json
 .venv-tngh/
+
+.venv-exe/
+.build-exe/
+.build/
+pip.log

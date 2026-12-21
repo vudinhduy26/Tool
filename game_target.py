@@ -16,7 +16,9 @@ from typing import Callable, List, Optional
 import win32gui
 import win32process
 
-GAME_TARGET_PATH = Path(__file__).resolve().parent / "game_target.json"
+from config import APP_DIR
+
+GAME_TARGET_PATH = APP_DIR / "game_target.json"
 GAME_EXE = "xajh.exe"
 
 

@@ -1,0 +1,139 @@
+"""Điểm vào của bản EXE (PyInstaller onedir). Giữ nguyên Frida và mọi chế độ chuột của app.py."""
+import ctypes
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SELF_TEST = "--self-test" in sys.argv[1:]
+BUNDLE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+if sys.stdout is None:
+    sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
+def _elevate() -> None:
+    """Chạy lại bằng quyền Admin như ChayTool.bat để Frida gắn được vào game chạy quyền Admin."""
+    if SELF_TEST or "--no-admin" in sys.argv[1:] or ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    args = subprocess.list2cmdline(sys.argv[1:])
+    if ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, args, str(Path(sys.executable).parent), 1) > 32:
+        sys.exit(0)
+    # Người dùng từ chối UAC: vẫn mở tool, Frida sẽ tự báo lỗi nếu không gắn được game.
+
+
+def _install_defaults(app_dir: Path) -> None:
+    """Chép ảnh mẫu lần đầu; không bao giờ ghi đè file người dùng đã có cạnh exe."""
+    src = BUNDLE / "defaults" / "templates"
+    dest = app_dir / "templates"
+    dest.mkdir(exist_ok=True)
+    for f in src.glob("*.png"):
+        if not (dest / f.name).exists():
+            shutil.copy2(f, dest / f.name)
+
+
+def _block_model_download() -> None:
+    from rapidocr.utils.download_file import DownloadFile
+
+    def missing_model(*args, **kwargs):
+        raise RuntimeError("Thiếu mô hình OCR trong _internal. Hãy giải nén lại bản EXE.")
+
+    DownloadFile._make_http_request = staticmethod(missing_model)
+
+
+def _self_test(app, root, ui, report) -> None:
+    import json
+    import socket
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    def offline(*args):
+        raise RuntimeError("Unexpected network access")
+
+    socket.socket.connect = offline
+    exe_dir = Path(sys.executable).resolve().parent
+    print("exe", sys.executable, file=report)
+    print("APP_DIR", app.APP_DIR, file=report)
+    assert app.APP_DIR == exe_dir and Path.cwd() == exe_dir
+
+    import frida
+    import virtual_hover
+    print("frida", frida.__version__, file=report)
+    assert virtual_hover.frida_problem() == "", virtual_hover.frida_problem()
+    assert virtual_hover.load_frida() is frida
+    # Gắn thử Frida vào ping.exe 32-bit (game cũng 32-bit), không đụng tới game.
+    ping = subprocess.Popen([os.path.expandvars(r"%SystemRoot%\SysWOW64\PING.EXE"), "-n", "30", "127.0.0.1"],
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        session = frida.attach(ping.pid)
+        got = []
+        script = session.create_script("send(Process.arch)")
+        script.on("message", lambda message, data: got.append(message))
+        script.load()
+        for _ in range(50):
+            if got:
+                break
+            time.sleep(0.1)
+        session.detach()
+        print("frida attach", got, file=report)
+        assert got and got[0].get("payload") == "ia32", got
+    finally:
+        ping.kill()
+
+    import winrt.windows.graphics.capture.interop  # noqa: F401
+    import winrt.windows.graphics.directx.direct3d11.interop  # noqa: F401
+    import wgc_capture  # noqa: F401
+    print("winrt ok", file=report)
+
+    book = next(w for w in root.winfo_children() if isinstance(w, app.ttk.Notebook))
+    assert len(book.tabs()) == 3
+    for tab in book.tabs():
+        book.select(tab)
+        root.update()
+        print("tab", book.tab(tab, "text"), file=report)
+
+    ui._save_weapon_config()
+    assert json.loads((exe_dir / "config.json").read_text(encoding="utf-8"))
+    assert (exe_dir / "templates" / "bag_title.png").exists()
+    import weapon_skill_catalog
+    assert weapon_skill_catalog.CATALOG_PATH.exists()
+
+    ui.ocr.ensure_loaded()
+    img = Image.new("RGB", (420, 90), "white")
+    ImageDraw.Draw(img).text((15, 10), "TEST 123", font=ImageFont.truetype("arial.ttf", 46), fill="black")
+    result = ui.ocr._engine(img)
+    print("ocr", result.txts, file=report)
+    assert "123" in " ".join(result.txts)
+    print("PASS", file=report)
+
+
+def main() -> None:
+    _elevate()
+    import app
+
+    os.chdir(app.APP_DIR)
+    _install_defaults(app.APP_DIR)
+    _block_model_download()
+    app._setup_crash_logging()
+    app.enable_dpi_awareness()
+    if SELF_TEST:
+        app.AutoTayLuyenApp._start_hotkey_listener = lambda self: None
+        app.AutoTayLuyenApp._warmup_ocr_async = lambda self: None
+    root = app.tk.Tk()
+    ui = app.AutoTayLuyenApp(root)
+    if not SELF_TEST:
+        root.mainloop()
+        return
+    import traceback
+    with open(app.APP_DIR / "self_test.txt", "w", encoding="utf-8") as report:
+        try:
+            _self_test(app, root, ui, report)
+        except BaseException:
+            traceback.print_exc(file=report)
+    root.destroy()
+
+
+if __name__ == "__main__":
+    main()

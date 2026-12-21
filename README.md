@@ -31,6 +31,14 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
 - [bag_config.example.json](bag_config.example.json) dùng mặc định cho tab Túi B. Chọn lưới Túi B, các nút và vùng khác theo chế độ lọc bạn dùng.
 - [window_layout.example.json](window_layout.example.json) khởi tạo vị trí cửa sổ trống. Bấm **Lưu vị trí game** nếu cần lưu vị trí trên máy hiện tại.
 
+### Bản EXE (không cần cài Python)
+
+1. Giải nén `TNGH-Tool-<sha>.zip` vào thư mục có quyền ghi rồi mở `TNGH-Tool\TNGH-Tool.exe`. Tool tự xin quyền quản trị như **ChayTool.bat** để Frida gắn được game. Bản EXE giữ nguyên Frida, rê ảo, click ngầm và WGC.
+2. `config.json`, `bag_config.json`, `tu_linh_config.json`, `game_target.json`, `window_layout.json`, `logs\`, `matches\`, `templates\` và `crash.log` nằm cạnh `TNGH-Tool.exe`. Gói ZIP không chứa các tệp này nên giải nén bản mới đè lên thư mục cũ vẫn giữ cấu hình. Mẫu trống nằm trong `cau_hinh_mac_dinh\`. Muốn dùng cấu hình của bản Python, chép các tệp `*.json` và thư mục `templates` sang cạnh exe.
+3. `TNGH-Tool.exe --self-test` mở ba tab, nạp Frida, gắn thử vào `ping.exe` 32-bit, kiểm tra WGC và OCR ảnh tạo tại chỗ rồi ghi `self_test.txt`. Dòng cuối phải là `PASS`. Lệnh này không gắn vào game.
+
+Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual Studio 2022 Build Tools (thư mục `Microsoft.VC143.CRT` x64): chạy `.\build_exe.ps1` ở gốc repo. Script tạo `.venv-exe` theo `exe\requirements.lock`, tải hai mô hình RapidOCR có kiểm SHA-256 và dựng PyInstaller onedir tại `.build-exe\dist\TNGH-Tool` cùng `.build-exe\TNGH-Tool-<sha>.zip`. Thêm `-Setup -Compiler '<đường dẫn ISCC.exe>'` để tạo `TNGH-Tool-Setup-<sha>.exe` cài cho tài khoản hiện tại, không cần quyền quản trị.
+
 ---
 
 ## 2. Bảng phím tắt toàn cục
