@@ -1,2 +1,5 @@
 @echo off
-powershell -NoProfile -Command "Start-Process -FilePath 'cmd.exe' -ArgumentList '/k \"cd /d %~dp0 && python app.py\"' -Verb RunAs"
+setlocal DisableDelayedExpansion
+cd /d "%~dp0" || exit /b 1
+powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; Start-Process -FilePath $env:ComSpec -ArgumentList '/d /k .\run_tool.bat' -WorkingDirectory $pwd.Path -Verb RunAs"
+if errorlevel 1 pause

@@ -18,14 +18,10 @@ Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & ch�
 
 ## 1. Cài đặt lần đầu (cho máy mới)
 
-1. Cài **Python 3.10 – 3.12** (tải từ Microsoft Store hoặc [python.org](https://www.python.org/downloads/), nhớ tick **Add Python to PATH**).
-2. Mở **PowerShell** hoặc **CMD**, dán lệnh sau rồi nhấn **Enter** để cài thư viện cần thiết:
-   ```bash
-   pip install rapidocr onnxruntime mss pynput opencv-python pywin32 pillow numpy
-   ```
-3. Mở game **Tiếu Ngạo Giang Hồ** (`xajh.exe`) ở **chế độ cửa sổ** (khuyên dùng `1440×900` hoặc tỷ lệ `16:10`).
-4. Vào thư mục `auto_tay_luyen` → **nháy đúp vào `run_tool_admin.bat`** để chạy với quyền **Administrator** *(bắt buộc chạy quyền Admin thì game mới nhận click và phím tắt)*.
-   - Lần đầu mở, tool sẽ mất khoảng 5–10 giây để tải bộ nhận diện chữ tiếng Việt (offline). Khi góc phải báo **`Đang chạy quyền Admin`** và trạng thái **`Sẵn sàng`** là dùng được ngay.
+1. Dùng Windows 10 x64 từ build 19041 hoặc Windows 11 x64 có Internet. Giải nén đầy đủ vào thư mục có quyền ghi. Nếu dùng bản main cũ tại bac1c4e, chỉ cần thêm hai file mới `CaiDat.bat` và `ChayTool.bat` bên cạnh `app.py`.
+2. Nháy đúp **CaiDat.bat** bằng tài khoản thường. Tool ưu tiên Python 3.12 rồi 3.11 x64 có Tk và pip. Khi thiếu, tool tải Python 3.12.10 từ python.org, đối chiếu SHA-256 rồi cài cho tài khoản hiện tại, giữ nguyên PATH. Nếu Python 3.12 đã đăng ký nhưng hỏng, hãy dùng Modify/Repair trước.
+3. Chờ báo thành công sau khi cài ba nhóm thư viện trong `.venv-tngh`, kiểm tra pip, Frida, WGC và chạy thử OCR. Cho phép tải từ PyPI và ModelScope. Nếu lỗi DLL, kiểm tra Microsoft Visual C++ Redistributable x64. Có thể chạy lại bộ cài. Khi chuyển máy, bỏ qua thư mục `.venv-tngh` và cài lại.
+4. Nháy đúp **ChayTool.bat** và đồng ý yêu cầu quyền quản trị khi muốn dùng tool. Với bản main cũ, các shortcut cũ vẫn gọi Python hệ thống. Mở game ở chế độ cửa sổ (khuyên dùng 1440×900 hoặc tỷ lệ 16:10).
 
 ### Cấu hình trên máy mới
 
