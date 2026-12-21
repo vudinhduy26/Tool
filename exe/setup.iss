@@ -27,6 +27,9 @@ Type: filesandordirs; Name: "{app}\_internal"
 [Files]
 Source: "..\.build-exe\dist\TNGH-Tool\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
+[Tasks]
+Name: "desktopicon"; Description: "Tao bieu tuong tren Desktop"
+
 [Icons]
 Name: "{group}\TNGH-Tool"; Filename: "{app}\TNGH-Tool.exe"
-Name: "{userdesktop}\TNGH-Tool"; Filename: "{app}\TNGH-Tool.exe"
+Name: "{userdesktop}\TNGH-Tool"; Filename: "{app}\TNGH-Tool.exe"; Tasks: desktopicon
