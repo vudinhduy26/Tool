@@ -79,6 +79,23 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
 - Bấm **`BẮT ĐẦU LỌC TÚI (F7)`** để chạy.
 - Khi bật **`Tự nhường chuột, chạy lại sau(s)`**: bất cứ lúc nào bạn nhích chuột làm việc khác, tool sẽ **tạm dừng ngay lập tức** để nhường chuột; khi bạn thả chuột rảnh đủ số giây đã cài (VD: `3.0s` hoặc `5.0s`), tool tự bật lại cửa sổ game và lọc tiếp!
 
+### Bước 5 (thử nghiệm): Không chiếm chuột (rê ảo + click ngầm + WGC)
+> **Rủi ro tài khoản:** giống **Rê ảo** ở tab Vũ Khí, chế độ này gắn Frida vào `xajh.exe` (có Perfect Protector). Chỉ dùng trên game/server bạn tự quản lý. Cần cài `requirements-hook.txt` và `requirements-wgc.txt`, chạy tool cùng mức quyền Admin với game.
+
+- Tích **`Không chiếm chuột (rê ảo + click ngầm + WGC)`** (mặc định tắt). Khi bật: rê ô bằng vị trí giả của hook + `WM_MOUSEMOVE`; click, chuột phải, kéo, lăn bằng `PostMessage` với vị trí giả trùng điểm thao tác; phím Enter/B/J và số lượng bằng `WM_KEYDOWN/WM_CHAR/WM_KEYUP`; mọi ảnh chụp bằng WGC theo HWND game. Tool không ẩn mình, không đưa game lên trước, bỏ **Tự nhường chuột**. Game bị thu nhỏ hoặc đóng thì tool dừng và báo rõ.
+- Thử từng bước trước khi chạy F7, mỗi nút chỉ làm đúng một việc rồi gỡ hook:
+  1. **`Test rê ảo ô #1`**: rê ô #1, chụp, OCR. Xem dòng `chênh lệch=…, chữ xanh=… → tooltip ĐÃ hiện/đổi` và ảnh xem trước.
+  2. **`Test click ngầm Sắp xếp`**: chỉ bấm nút Sắp xếp. Để trống xen vài ô đầu trước khi bấm để thấy `lưới Túi B ĐÃ đổi`.
+  3. **`Test chuyển ô ngầm`**: chuột phải ở dòng `Dùng` rồi chuyển món ở ô #1 sang ô trống đầu tiên của Túi Đế Vương. Xem `THÀNH CÔNG` hoặc cảnh báo.
+  - `Test ô #1`, `Test lăn`, `Test căn B & J`, `Test Mua` cũng chạy ngầm khi chế độ đang bật.
+- Mỗi bước thử ghi `[Không chiếm chuột] … tool=(x, y) client=(x, y) GetCursorPos giả=(x, y) lParam=0x…`. Khi chạy F7, tool chỉ ghi lần đầu của mỗi loại thao tác. Dòng `Rê ảo: đã gỡ hook … GetCursorPos giả N lần` cho biết game có hỏi vị trí giả.
+- Khi game không nhận một bước ngầm, tool không đoán:
+  - Rê ảo mà tooltip không đổi thì tool **không đọc, không hủy** ô đó. Sau 3 ô liên tiếp như vậy, tool dừng.
+  - Chuột thật nằm trên cửa sổ game thì tool tạm không rê/đọc/hủy cho tới khi chuột rời đi, vì game nhận cả chuột thật.
+  - Chuyển đồ ngon lỗi thì tool dừng khẩn cấp ngay, không bấm thử lại. Nếu game hiện hộp xác nhận Hủy, bấm **Hủy/Không**.
+  - Bấm phím B/J hay kéo bảng không ăn thì tool dừng trước khi bấm vào lưới. Ô số lượng đọc lại không đúng thì tool không bấm Mua.
+  - Sắp xếp không ăn thì tool dừng như khi Túi B bị kẹt.
+
 ---
 
 ## 4. Hướng dẫn Tab 2: Tẩy Luyện Tứ Linh (`F5` / `F6`)
