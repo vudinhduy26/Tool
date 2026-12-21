@@ -8,6 +8,7 @@ import threading
 import time
 import tkinter as tk
 from contextlib import ExitStack, contextmanager
+import ui_layout as ui
 from tkinter import messagebox, scrolledtext, ttk
 from typing import Callable, Optional, Tuple
 import winsound
@@ -106,7 +107,7 @@ NO_MOUSE_DIALOG_HINT = (" Nếu game đang hiện hộp xác nhận Hủy, hãy 
 
 
 PAGE_MODES = [
-    ("sort", "Bấm Sắp xếp dồn đồ (Khuyên dùng)"),
+    ("sort", "Sắp xếp dồn đồ (nên dùng)"),
     ("scroll", "Lăn chuột xuống từng trang"),
     ("none", "Không cuộn (chỉ 35 ô đầu)"),
 ]
@@ -130,7 +131,7 @@ DESTROY_LABEL_TO_KEY = {lbl: k for k, lbl in DESTROY_ORDERS}
 DESTROY_KEY_TO_LABEL = {k: lbl for k, lbl in DESTROY_ORDERS}
 
 MOVE_MODES = [
-    ("drag", "Kéo thả sang Túi Đế Vương"),
+    ("drag", "Kéo sang Đế Vương"),
     ("click", "Click nhấc → Click thả"),
     ("leave", "Giữ nguyên trong Túi B"),
 ]
@@ -190,57 +191,11 @@ class BagFilterTab(ttk.Frame):
         return self._running
 
     def _build_ui(self) -> None:
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
-
-        # Khung cuộn toàn tab hỗ trợ responsive: >= 1020px chia 2 cột, < 1020px tự xếp 1 cột dọc (không bao giờ cắt nút!)
-        self._outer_canvas = tk.Canvas(self, highlightthickness=0)
-        sb = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self._outer_canvas.yview)
-        self._inner = ttk.Frame(self._outer_canvas)
-        self._inner.bind(
-            "<Configure>",
-            lambda _e: self._outer_canvas.configure(scrollregion=self._outer_canvas.bbox("all")),
-        )
-        self._inner_win_id = self._outer_canvas.create_window((0, 0), window=self._inner, anchor="nw")
-        self._outer_canvas.configure(yscrollcommand=sb.set)
-        self._outer_canvas.grid(row=0, column=0, sticky="nsew")
-        sb.grid(row=0, column=1, sticky="ns")
-
-        self._left_panel = ttk.Frame(self._inner)
-        self._left_panel.columnconfigure(0, weight=1)
-
-        self._right_panel = ttk.Frame(self._inner)
-        self._right_panel.columnconfigure(0, weight=1)
-        self._right_panel.rowconfigure(4, weight=1)
-
-        self._layout_mode: str = ""
-
-        def on_canvas_resize(event: tk.Event) -> None:
-            w = max(480, event.width)
-            self._outer_canvas.itemconfigure(self._inner_win_id, width=w)
-            new_mode = "wide" if w >= 1020 else "narrow"
-            if new_mode != self._layout_mode:
-                self._layout_mode = new_mode
-                self._apply_responsive_layout(new_mode)
-
-        self._outer_canvas.bind("<Configure>", on_canvas_resize)
-
-        # Cuộn chuột mượt bằng con lăn chuột
-        def on_mousewheel(event: tk.Event) -> None:
-            widget = event.widget
-            if isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview)):
-                return
-            self._outer_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
-
-        self._outer_canvas.bind_all("<MouseWheel>", on_mousewheel)
-
-        left = self._left_panel
-        right = self._right_panel
-        self._apply_responsive_layout("wide")
+        workspace = ui.Workspace(self)
+        left, right = workspace.main, workspace.monitor
 
         # === LEFT 1: Lưới Túi B & Tooltip ===
-        f1 = ttk.LabelFrame(left, text="1. Lưới Túi B & Vùng đọc Tooltip", style="Section.TLabelframe", padding=6)
-        f1.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        f1 = ui.fold(workspace.tools, 2, "Lưới Túi B, cửa sổ và thử thao tác")
         f1.columnconfigure(1, weight=1)
 
         ttk.Label(f1, text="Lưới Túi B:").grid(row=0, column=0, sticky="w", pady=2)
@@ -284,7 +239,7 @@ class BagFilterTab(ttk.Frame):
             textvariable=self.var_page_mode,
             values=[lbl for _, lbl in PAGE_MODES],
             state="readonly",
-            width=27,
+            width=25,
         ).pack(side=tk.LEFT, padx=4)
         ttk.Label(row_pg, text="Lăn:").pack(side=tk.LEFT, padx=(4, 1))
         self.var_scroll_notches = tk.IntVar(value=7)
@@ -293,10 +248,10 @@ class BagFilterTab(ttk.Frame):
         self.var_scroll_pages = tk.IntVar(value=4)
         ttk.Spinbox(row_pg, from_=1, to=10, width=3, textvariable=self.var_scroll_pages).pack(side=tk.LEFT)
 
-        ttk.Label(f1, text="Nút Sắp xếp (dồn đồ):").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Label(f1, text="Sắp xếp").grid(row=3, column=0, sticky="w", pady=2)
         self.lbl_sort_btn = ttk.Label(f1, text="(Chọn nếu dùng Sắp xếp)", foreground="#475569", font=("Consolas", 9))
         self.lbl_sort_btn.grid(row=3, column=1, sticky="w", padx=4)
-        ttk.Button(f1, text="Chọn nút Sắp xếp", command=self._pick_sort_btn).grid(row=3, column=2, padx=2)
+        ttk.Button(f1, text="Chọn nút", command=self._pick_sort_btn).grid(row=3, column=2, padx=2)
         ttk.Button(f1, text="Test lăn", command=self._test_scroll).grid(row=3, column=3, padx=2)
 
         # Tự động kiểm tra mở (phím B / J) & kéo Túi B + Thương Thành J về đúng vị trí cố định
@@ -305,27 +260,26 @@ class BagFilterTab(ttk.Frame):
         self.var_auto_arrange = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             arr_row1,
-            text="Tự bấm B/J & kéo Túi + Shop về đúng vị trí chuẩn khi bắt đầu",
+            text="Tự mở và căn Túi B, Shop J khi bắt đầu",
             variable=self.var_auto_arrange,
         ).pack(side=tk.LEFT)
         ttk.Button(arr_row1, text="Test căn B & J", command=self._test_arrange_windows).pack(side=tk.RIGHT, padx=2)
 
         arr_row2 = ttk.Frame(f1)
         arr_row2.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(0, 2))
-        ttk.Button(arr_row2, text="Lưu tiêu đề Túi B", command=self._save_bag_title_template).pack(side=tk.LEFT, padx=(0, 3))
+        ttk.Button(arr_row2, text="Lưu tiêu đề B", command=self._save_bag_title_template).pack(side=tk.LEFT, padx=(0, 3))
         self.lbl_bag_title = ttk.Label(arr_row2, text="(Chưa lưu)", foreground="#475569", font=("Consolas", 8))
         self.lbl_bag_title.pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(arr_row2, text="Lưu tiêu đề Shop J", command=self._save_shop_title_template).pack(side=tk.LEFT, padx=(0, 3))
+        ttk.Button(arr_row2, text="Lưu tiêu đề J", command=self._save_shop_title_template).pack(side=tk.LEFT, padx=(0, 3))
         self.lbl_shop_title = ttk.Label(arr_row2, text="(Chưa lưu)", foreground="#475569", font=("Consolas", 8))
         self.lbl_shop_title.pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(arr_row2, text="Tab Phược Hồn", command=self._pick_shop_tab_pt).pack(side=tk.RIGHT, padx=2)
 
         # === LEFT 2: Hủy đồ rác & Cất đồ ngon sang Túi Đế Vương ===
-        f2 = ttk.LabelFrame(left, text="2. Hủy đồ rác & Cất đồ ngon sang Túi Đế Vương", style="Section.TLabelframe", padding=6)
-        f2.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        f2 = ui.fold(workspace.tools, 4, "Hủy đồ và cất vào Túi Đế Vương")
         f2.columnconfigure(1, weight=1)
 
-        ttk.Label(f2, text="Nút Hủy bỏ (Túi B):").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(f2, text="Hủy bỏ").grid(row=0, column=0, sticky="w", pady=2)
         self.lbl_destroy_btn = ttk.Label(f2, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 9, "bold"))
         self.lbl_destroy_btn.grid(row=0, column=1, sticky="w", padx=4)
         ttk.Button(f2, text="Chọn điểm", command=self._pick_destroy_btn).grid(row=0, column=2, padx=2)
@@ -338,7 +292,7 @@ class BagFilterTab(ttk.Frame):
             width=21,
         ).grid(row=0, column=3, padx=2)
 
-        ttk.Label(f2, text="Nút Xác nhận hủy:").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Label(f2, text="Xác nhận").grid(row=1, column=0, sticky="w", pady=2)
         self.lbl_destroy_confirm = ttk.Label(f2, text="(Tùy chọn)", foreground="#475569", font=("Consolas", 9))
         self.lbl_destroy_confirm.grid(row=1, column=1, sticky="w", padx=4)
         ttk.Button(f2, text="Chọn điểm", command=self._pick_destroy_confirm).grid(row=1, column=2, padx=2)
@@ -348,10 +302,10 @@ class BagFilterTab(ttk.Frame):
         self.var_destroy_enter = tk.BooleanVar(value=True)
         ttk.Checkbutton(cf_right, text="Nhấn Enter", variable=self.var_destroy_enter).pack(side=tk.LEFT)
 
-        ttk.Label(f2, text="Lưới Túi Đế Vương:").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Label(f2, text="Đế Vương").grid(row=2, column=0, sticky="w", pady=2)
         self.lbl_keep_grid = ttk.Label(f2, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 9, "bold"))
         self.lbl_keep_grid.grid(row=2, column=1, sticky="w", padx=4)
-        ttk.Button(f2, text="Chọn lưới Đế Vương", command=self._pick_keep_grid).grid(row=2, column=2, padx=2)
+        ttk.Button(f2, text="Chọn lưới", command=self._pick_keep_grid).grid(row=2, column=2, padx=2)
         self.var_move_mode = tk.StringVar(value=MOVE_KEY_TO_LABEL["drag"])
         ttk.Combobox(
             f2,
@@ -363,37 +317,39 @@ class BagFilterTab(ttk.Frame):
 
         k_row = ttk.Frame(f2)
         k_row.grid(row=3, column=0, columnspan=4, sticky="ew", pady=2)
-        ttk.Label(k_row, text="Hàng Đế Vương:").pack(side=tk.LEFT)
+        ttk.Label(k_row, text="Hàng").pack(side=tk.LEFT)
         self.var_keep_rows = tk.IntVar(value=5)
         ttk.Spinbox(k_row, from_=1, to=20, width=4, textvariable=self.var_keep_rows).pack(side=tk.LEFT, padx=(3, 10))
-        ttk.Label(k_row, text="Cột Đế Vương:").pack(side=tk.LEFT)
+        ttk.Label(k_row, text="Cột").pack(side=tk.LEFT)
         self.var_keep_cols = tk.IntVar(value=6)
         ttk.Spinbox(k_row, from_=1, to=20, width=4, textvariable=self.var_keep_cols).pack(side=tk.LEFT, padx=(3, 10))
-        ttk.Label(k_row, text="Ô trống kế tiếp (từ 0):").pack(side=tk.LEFT)
+        ttk.Label(k_row, text="Ô trống (từ 0)").pack(side=tk.LEFT)
         self.var_keep_idx = tk.IntVar(value=0)
         ttk.Spinbox(k_row, from_=0, to=400, width=5, textvariable=self.var_keep_idx).pack(side=tk.LEFT, padx=3)
-        ttk.Button(k_row, text="Reset về 0", command=lambda: self.var_keep_idx.set(0)).pack(side=tk.LEFT, padx=4)
+        ttk.Button(k_row, text="Về 0", command=lambda: self.var_keep_idx.set(0)).pack(side=tk.LEFT, padx=4)
 
         # === LEFT 3: Tự động mua đợt mới (Hàng đợi nhiều món Thương Thành - treo qua đêm) ===
-        f3 = ttk.LabelFrame(left, text="3. Hàng đợi Thương Thành (Đủ đồ ngon → tự chuyển món tiếp theo)", style="Section.TLabelframe", padding=6)
+        f3 = ttk.LabelFrame(left, text="Hàng đợi Thương Thành", style="Section.TLabelframe", padding=6)
         f3.grid(row=2, column=0, sticky="ew", pady=(0, 6))
         f3.columnconfigure(1, weight=1)
 
         top_buy = ttk.Frame(f3)
         top_buy.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 4))
         self.var_auto_buy = tk.BooleanVar(value=True)
-        ttk.Checkbutton(top_buy, text="Tự mua", variable=self.var_auto_buy).pack(side=tk.LEFT)
+        ttk.Checkbutton(top_buy, text="Tự mua thật", variable=self.var_auto_buy).pack(side=tk.LEFT)
         self.var_buy_toggle_j = tk.BooleanVar(value=False)
         ttk.Checkbutton(top_buy, text="Bấm J", variable=self.var_buy_toggle_j).pack(side=tk.LEFT, padx=(6, 4))
-        ttk.Label(top_buy, text="SL:").pack(side=tk.LEFT, padx=(4, 2))
+        ttk.Label(top_buy, text="SL").pack(side=tk.LEFT, padx=(4, 2))
         self.var_buy_qty = tk.IntVar(value=100)
         ttk.Spinbox(top_buy, from_=1, to=999, width=4, textvariable=self.var_buy_qty).pack(side=tk.LEFT)
-        ttk.Label(top_buy, text="Lấy(0=∞):").pack(side=tk.LEFT, padx=(6, 2))
+        ttk.Label(top_buy, text="Giữ").pack(side=tk.LEFT, padx=(6, 2))
         self.var_target_good = tk.IntVar(value=0)
         ttk.Spinbox(top_buy, from_=0, to=99, width=3, textvariable=self.var_target_good).pack(side=tk.LEFT)
-        ttk.Label(top_buy, text="Đợt(0=∞):").pack(side=tk.LEFT, padx=(6, 2))
+        ttk.Label(top_buy, text="Đợt").pack(side=tk.LEFT, padx=(6, 2))
         self.var_max_batches = tk.IntVar(value=0)
         ttk.Spinbox(top_buy, from_=0, to=999, width=4, textvariable=self.var_max_batches).pack(side=tk.LEFT)
+
+        ttk.Label(top_buy, text="0 = ∞", foreground="#475569").pack(side=tk.LEFT, padx=5)
 
         # Danh sách nhiều món (mỗi món có 1 tọa độ Icon túi xanh riêng)
         q_frame = ttk.Frame(f3)
@@ -401,39 +357,42 @@ class BagFilterTab(ttk.Frame):
         q_frame.columnconfigure(0, weight=1)
         self.lst_shop_items = tk.Listbox(q_frame, height=3, font=("Consolas", 9), exportselection=False)
         self.lst_shop_items.grid(row=0, column=0, rowspan=2, sticky="ew", padx=(0, 4))
-        q_btns1 = ttk.Frame(q_frame)
-        q_btns1.grid(row=0, column=1, sticky="ew")
-        ttk.Button(q_btns1, text="+ Thêm món (túi xanh)", command=self._add_shop_item).pack(side=tk.LEFT, padx=1)
-        ttk.Button(q_btns1, text="Test Mua", command=self._test_buy).pack(side=tk.LEFT, padx=1)
-        ttk.Button(q_btns1, text="Test nhập SL (không mua)",
-                   command=lambda: self._test_buy(confirm=False)).pack(side=tk.LEFT, padx=1)
-        q_btns2 = ttk.Frame(q_frame)
-        q_btns2.grid(row=1, column=1, sticky="ew", pady=(2, 0))
-        ttk.Button(q_btns2, text="Xóa món", command=self._delete_shop_item).pack(side=tk.LEFT, padx=1)
-        ttk.Button(q_btns2, text="Đặt làm món hiện tại", command=self._set_current_shop_item).pack(side=tk.LEFT, padx=1)
+        actions = ttk.Frame(q_frame)
+        actions.grid(row=2, column=0, sticky="ew", pady=(5, 0))
+        ttk.Button(actions, text="+ Thêm món (túi xanh)", command=self._add_shop_item).pack(side=tk.LEFT)
+        ttk.Button(actions, text="Đặt làm món hiện tại", command=self._set_current_shop_item).pack(side=tk.LEFT, padx=5)
+        ttk.Button(actions, text="Xóa món", command=self._delete_shop_item).pack(side=tk.RIGHT)
 
-        ttk.Label(f3, text="2. Ô Số lượng (popup):").grid(row=2, column=0, sticky="w", pady=2)
-        self.lbl_buy_qty_pt = ttk.Label(f3, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 9, "bold"))
+        purchase = ui.fold(workspace.tools, 0, "Tọa độ mua và thử nhập số lượng")
+        purchase.columnconfigure(1, weight=1)
+        tests = ttk.Frame(purchase)
+        tests.grid(row=4, column=0, columnspan=4, sticky="ew", pady=6)
+        ttk.Button(tests, text="Thử nhập SL • Không mua",
+                   command=lambda: self._test_buy(confirm=False)).pack(side=tk.LEFT)
+        ttk.Button(tests, text="Mua thật…", style="Danger.TButton",
+                   command=self._confirm_real_purchase).pack(side=tk.RIGHT)
+        ttk.Label(purchase, text="Ô số lượng").grid(row=2, column=0, sticky="w", pady=2)
+        self.lbl_buy_qty_pt = ttk.Label(purchase, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 9, "bold"))
         self.lbl_buy_qty_pt.grid(row=2, column=1, sticky="w", padx=4)
-        ttk.Button(f3, text="Chọn điểm", command=self._pick_buy_qty).grid(row=2, column=2, padx=2)
-        ttk.Button(f3, text="Bỏ", width=4, command=self._clear_buy_qty).grid(row=2, column=3, padx=2)
+        ttk.Button(purchase, text="Chọn điểm", command=self._pick_buy_qty).grid(row=2, column=2, padx=2)
+        ttk.Button(purchase, text="Bỏ", width=4, command=self._clear_buy_qty).grid(row=2, column=3, padx=2)
 
-        ttk.Label(f3, text="3. Nút Mua (popup):").grid(row=3, column=0, sticky="w", pady=2)
-        self.lbl_buy_cf_pt = ttk.Label(f3, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 9, "bold"))
+        ttk.Label(purchase, text="Nút mua").grid(row=3, column=0, sticky="w", pady=2)
+        self.lbl_buy_cf_pt = ttk.Label(purchase, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 9, "bold"))
         self.lbl_buy_cf_pt.grid(row=3, column=1, sticky="w", padx=4)
-        ttk.Button(f3, text="Chọn điểm", command=self._pick_buy_confirm).grid(row=3, column=2, padx=2)
-        ttk.Button(f3, text="Bỏ", width=4, command=self._clear_buy_confirm).grid(row=3, column=3, padx=2)
+        ttk.Button(purchase, text="Chọn điểm", command=self._pick_buy_confirm).grid(row=3, column=2, padx=2)
+        ttk.Button(purchase, text="Bỏ", width=4, command=self._clear_buy_confirm).grid(row=3, column=3, padx=2)
 
         # === LEFT 4: Lọc theo 12 Môn Phái ===
-        f_sect = ttk.LabelFrame(left, text="4. Lọc theo 12 Môn Phái (Tích phái nào → lấy đồ kỹ năng phái đó)", style="Section.TLabelframe", padding=6)
+        f_sect = ttk.LabelFrame(left, text="Kỹ năng theo môn phái", style="Section.TLabelframe", padding=6)
         f_sect.grid(row=3, column=0, sticky="ew", pady=(0, 6))
         f_sect.columnconfigure(0, weight=1)
 
         sect_top = ttk.Frame(f_sect)
         sect_top.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         self.var_sect_enabled = tk.BooleanVar(value=False)
-        ttk.Checkbutton(sect_top, text="Bật lọc theo Môn Phái đã tích", variable=self.var_sect_enabled).pack(side=tk.LEFT)
-        ttk.Label(sect_top, text="Kỹ năng >= +").pack(side=tk.LEFT, padx=(10, 2))
+        ttk.Checkbutton(sect_top, text="Lọc phái đã chọn", variable=self.var_sect_enabled).pack(side=tk.LEFT)
+        ttk.Label(sect_top, text="Cấp ≥").pack(side=tk.LEFT, padx=(10, 2))
         self.var_sect_min_lv = tk.IntVar(value=3)
         ttk.Spinbox(sect_top, from_=1, to=5, width=3, textvariable=self.var_sect_min_lv).pack(side=tk.LEFT)
         ttk.Button(sect_top, text="Chọn hết", width=8, command=lambda: self._set_all_sects(True)).pack(side=tk.RIGHT, padx=2)
@@ -453,28 +412,28 @@ class BagFilterTab(ttk.Frame):
             r_idx, half = divmod(i, 2)
             col_cb = half * 2
             col_en = col_cb + 1
-            ttk.Checkbutton(sect_grid, text=sect_name, variable=var, width=11).grid(
+            ttk.Checkbutton(sect_grid, text=sect_name, variable=var).grid(
                 row=r_idx, column=col_cb, sticky="w", padx=(2, 2), pady=1
             )
-            ttk.Entry(sect_grid, textvariable=sk_var, width=18).grid(
+            ttk.Entry(sect_grid, textvariable=sk_var, width=12).grid(
                 row=r_idx, column=col_en, sticky="ew", padx=(0, 8), pady=1
             )
 
         ttk.Label(
-            f_sect,
-            text="Ô bên cạnh mỗi phái: nhập kỹ năng dame chính cách nhau bằng '|' (VD: Hữu Phong | Cương Trực). Để trống = lấy mọi kỹ năng phái đó.",
+            f_sect, wraplength=420,
+            text="Để trống để lấy mọi kỹ năng. Ví dụ nhập nhiều tên: Hữu Phong | Cương Trực.",
             foreground="#475569",
             font=("Segoe UI", 8),
         ).grid(row=2, column=0, sticky="w", pady=(3, 0))
 
         # === LEFT 5: Điều kiện lọc đồ ngon ===
-        f4 = ttk.LabelFrame(left, text="5. Điều kiện dòng thuộc tính (OPT xanh lá)", style="Section.TLabelframe", padding=6)
+        f4 = ttk.LabelFrame(left, text="Thuộc tính cần giữ • OPT xanh lá", style="Section.TLabelframe", padding=6)
         f4.grid(row=4, column=0, sticky="ew", pady=(0, 4))
         f4.columnconfigure(0, weight=1)
 
         cond_r = ttk.Frame(f4)
         cond_r.grid(row=0, column=0, sticky="ew", pady=(0, 4))
-        ttk.Label(cond_r, text="Số dòng tối thiểu cần đạt:").pack(side=tk.LEFT)
+        ttk.Label(cond_r, text="Số dòng tối thiểu").pack(side=tk.LEFT)
         self.var_min_matched = tk.IntVar(value=3)
         ttk.Spinbox(cond_r, from_=1, to=10, width=4, textvariable=self.var_min_matched).pack(side=tk.LEFT, padx=(4, 12))
         self.var_ignore_diac = tk.BooleanVar(value=True)
@@ -485,7 +444,7 @@ class BagFilterTab(ttk.Frame):
         ttk.Label(add_r, text="Dòng:").pack(side=tk.LEFT)
         self.var_new_name = tk.StringVar()
         ttk.Combobox(add_r, textvariable=self.var_new_name, values=TNGH_STAT_PRESETS, width=18).pack(side=tk.LEFT, padx=3)
-        ttk.Label(add_r, text=">=:").pack(side=tk.LEFT, padx=(4, 2))
+        ttk.Label(add_r, text="≥").pack(side=tk.LEFT, padx=(4, 2))
         self.var_new_min = tk.StringVar()
         ttk.Entry(add_r, textvariable=self.var_new_min, width=6).pack(side=tk.LEFT, padx=2)
         self.var_new_req = tk.BooleanVar(value=False)
@@ -512,14 +471,10 @@ class BagFilterTab(ttk.Frame):
         ttk.Button(br, text="Nạp 5 dòng Hoa Sơn", command=self._load_hoa_son_bag_preset).pack(side=tk.RIGHT)
 
         # === RIGHT 1: Điều khiển ===
-        ctrl = ttk.LabelFrame(right, text="Điều khiển Lọc Túi B (F7 Bắt đầu / F8 hoặc ESC Dừng)", style="Section.TLabelframe", padding=8)
-        ctrl.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ctrl.columnconfigure(0, weight=1)
-        ctrl.columnconfigure(1, weight=1)
-
+        ctrl = workspace.controls
         self.btn_start = tk.Button(
             ctrl,
-            text="▶ BẮT ĐẦU LỌC TÚI (F7)",
+            text="▶ LỌC TÚI B (F7)",
             bg="#16a34a",
             fg="#ffffff",
             activebackground="#15803d",
@@ -546,14 +501,13 @@ class BagFilterTab(ttk.Frame):
         )
         self.btn_stop.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        self.lbl_status = ttk.Label(ctrl, text="Trạng thái: Sẵn sàng", font=("Segoe UI", 9, "bold"), foreground="#0f172a")
+        self.lbl_status = ui.Status(ctrl, text="Trạng thái: Sẵn sàng", font=("Segoe UI", 9, "bold"), foreground="#0f172a")
         self.lbl_status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 2))
         self.lbl_stats = ttk.Label(ctrl, text="Đợt: 0 | Quét: 0 | Ngon: 0 | Hủy: 0 | Trống: 0", font=("Consolas", 9), foreground="#334155")
         self.lbl_stats.grid(row=2, column=0, columnspan=2, sticky="w")
 
         # === RIGHT 2: Tốc độ & OCR ===
-        spd = ttk.LabelFrame(right, text="Tốc độ & OCR", style="Section.TLabelframe", padding=6)
-        spd.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        spd = ui.fold(workspace.tools, 8, "Nâng cao • Tốc độ, chuột và OCR")
         s1 = ttk.Frame(spd)
         s1.pack(fill=tk.X)
         ttk.Label(s1, text="Đợi tooltip(s):").pack(side=tk.LEFT)
@@ -582,10 +536,10 @@ class BagFilterTab(ttk.Frame):
                         command=self._toggle_no_mouse).pack(side=tk.LEFT)
         nm_tests = ttk.Frame(spd)
         nm_tests.pack(fill=tk.X, pady=(2, 0))
-        ttk.Button(nm_tests, text="Test rê ảo ô #1",
+        ttk.Button(nm_tests, text="Rê ảo ô #1",
                    command=lambda: self._test_first_slot(no_mouse=True)).pack(side=tk.LEFT, padx=(0, 3))
-        ttk.Button(nm_tests, text="Test click ngầm Sắp xếp", command=self._test_no_mouse_sort).pack(side=tk.LEFT, padx=3)
-        ttk.Button(nm_tests, text="Test chuyển ô ngầm", command=self._test_no_mouse_move).pack(side=tk.LEFT, padx=3)
+        ttk.Button(nm_tests, text="Thử sắp xếp ngầm", command=self._test_no_mouse_sort).pack(side=tk.LEFT, padx=3)
+        ttk.Button(nm_tests, text="Thử chuyển ô", command=self._test_no_mouse_move).pack(side=tk.LEFT, padx=3)
         ttk.Button(nm_tests, text="Ghi chuột thật (5s)", command=self._record_real_mouse).pack(side=tk.LEFT, padx=3)
 
         s3 = ttk.Frame(spd)
@@ -633,24 +587,7 @@ class BagFilterTab(ttk.Frame):
         self.txt_log = scrolledtext.ScrolledText(log_f, height=7, font=("Consolas", 9), state=tk.DISABLED)
         self.txt_log.grid(row=0, column=0, sticky="nsew")
 
-    def _apply_responsive_layout(self, mode: str) -> None:
-        self._left_panel.grid_forget()
-        self._right_panel.grid_forget()
-        if mode == "wide":
-            self._inner.columnconfigure(0, weight=58, minsize=540)
-            self._inner.columnconfigure(1, weight=42, minsize=380)
-            self._inner.rowconfigure(0, weight=1)
-            self._inner.rowconfigure(1, weight=0)
-            self._left_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=0)
-            self._right_panel.grid(row=0, column=1, sticky="nsew", padx=0, pady=0)
-        else:
-            self._inner.columnconfigure(0, weight=1, minsize=0)
-            self._inner.columnconfigure(1, weight=0, minsize=0)
-            self._inner.rowconfigure(0, weight=0)
-            self._inner.rowconfigure(1, weight=1)
-            # Khi thu nhỏ cửa sổ (< 1020px): đưa bảng Điều khiển + Tooltip + OCR lên trên, Cấu hình xuống dưới full chiều rộng
-            self._right_panel.grid(row=0, column=0, sticky="nsew", padx=0, pady=(0, 8))
-            self._left_panel.grid(row=1, column=0, sticky="nsew", padx=0, pady=0)
+        ui.finish(self, workspace)
 
     # ---------------- Config Sync ----------------
 
@@ -1998,7 +1935,7 @@ class BagFilterTab(ttk.Frame):
         if self.config.tooltip_mode == "fixed":
             fields.append("tooltip_fixed_region")
         bg = self.config.background_mode or no_mouse
-        label = "[Test rê ảo ô #1]" if no_mouse else "[Test ô #1]"
+        label = "[Rê ảo ô #1]" if no_mouse else "[Test ô #1]"
         try:
             _, client = self._game_geometry()
             self._check_coordinates(client, fields)
@@ -2056,6 +1993,18 @@ class BagFilterTab(ttk.Frame):
         else:
             self._start_test_worker(scan, restore_window=not bg)
 
+    def _confirm_real_purchase(self) -> None:
+        try:
+            quantity = self.var_buy_qty.get()
+        except tk.TclError:
+            quantity = 0
+        if not 1 <= quantity <= 999:
+            messagebox.showwarning("Số lượng", "Nhập số lượng từ 1 đến 999.", parent=self.root)
+            return
+        if messagebox.askyesno("Xác nhận mua thật", f"Mua món hiện tại (▶) bằng tiền trong game?\nSố lượng: {quantity}",
+                               default=messagebox.NO, parent=self.root):
+            self._test_buy(confirm=True)
+
     def _test_buy(self, confirm: bool = True) -> None:
         self.sync_ui_to_config()
         if not self._get_current_buy_point():
@@ -2065,7 +2014,7 @@ class BagFilterTab(ttk.Frame):
             messagebox.showwarning("Chưa chọn Ô Số lượng", "Hãy chọn 'Ô Số lượng (popup)': tool chỉ mua khi đọc lại đúng "
                                                            "số lượng.")
             return
-        name = "Test Mua" if confirm else "Test nhập SL"
+        name = "Mua thật" if confirm else "Thử nhập SL (không mua)"
         bg = self.config.background_mode
         try:
             _, client = self._game_geometry()
@@ -2081,9 +2030,9 @@ class BagFilterTab(ttk.Frame):
             self._start_no_mouse_test(f"[{name}]", buy)
             return
         if bg:
-            self._log("Đang test MUA NGẦM (không chiếm chuột)...")
+            self._log(f"{name} • Thao tác ngầm...")
         else:
-            self._log("Đang ẩn tool và test thao tác mua...")
+            self._log(f"{name} • Đang ẩn công cụ...")
             self.root.iconify()
 
         def worker() -> None:
@@ -2122,7 +2071,7 @@ class BagFilterTab(ttk.Frame):
         self.sync_ui_to_config()
         if wanted:
             self._log(f"Đã bật {NO_MOUSE_LABEL}: bỏ 'Tự nhường chuột', không cần game ở tiền cảnh. "
-                      "Hãy thử lần lượt: Test rê ảo ô #1 → Test click ngầm Sắp xếp → Test chuyển ô ngầm.")
+                      "Hãy thử lần lượt: Rê ảo ô #1 → Thử sắp xếp ngầm → Thử chuyển ô.")
         else:
             self._log(f"Đã tắt {NO_MOUSE_LABEL}; quay về cách chạy cũ.")
 
@@ -2156,7 +2105,7 @@ class BagFilterTab(ttk.Frame):
             return
         if not self._confirm_no_mouse():
             return
-        label = "[Test click ngầm Sắp xếp]"
+        label = "[Thử sắp xếp ngầm]"
 
         def sort() -> None:
             _, client = self._game_geometry()
@@ -2271,7 +2220,7 @@ class BagFilterTab(ttk.Frame):
                 self._stop_event.wait(REAL_MOUSE_RECORD_SECONDS)
                 trace = hook.trace_stop()
                 self._log_trace(label, "chuot_that", trace)
-                self._log_from_thread(f"{label} Xong. Hãy bấm 'Test click ngầm Sắp xếp' để có ghi vết click ngầm so sánh.")
+                self._log_from_thread(f"{label} Xong. Hãy bấm 'Thử sắp xếp ngầm' để có ghi vết click ngầm so sánh.")
             except Exception as exc:
                 self._log_from_thread(f"⚠ {label} {exc}")
             finally:
@@ -2291,7 +2240,7 @@ class BagFilterTab(ttk.Frame):
         if not self._confirm_no_mouse():
             return
         if not messagebox.askokcancel(
-            "Test chuyển ô ngầm",
+            "Thử chuyển ô",
             "Tool sẽ chuột phải ở dòng 'Dùng' (tắt chế độ Hủy nếu còn), rồi chuyển món ở ô #1 Túi B sang ô trống "
             f"đầu tiên đang hiện của Túi Đế Vương ({MOVE_KEY_TO_LABEL.get(c.keep_move_mode, c.keep_move_mode)}), "
             "hoàn toàn bằng thao tác ngầm. Không hủy, không mua.\n\nNếu chuyển không được, tool dừng, lưu ảnh và "
@@ -2299,7 +2248,7 @@ class BagFilterTab(ttk.Frame):
             icon="warning", default="cancel", parent=self.root,
         ):
             return
-        label = "[Test chuyển ô ngầm]"
+        label = "[Thử chuyển ô]"
 
         def move() -> None:
             _, client = self._game_geometry()
@@ -2408,7 +2357,7 @@ class BagFilterTab(ttk.Frame):
             raise ValueError(
                 f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Đã xóa ô số lượng nhưng vẫn đọc được "
                 f"{numbers} (xóa không được hoặc game tự điền lại). Không gõ thêm để tránh nối số, chưa bấm Mua, đã "
-                "dừng. Hãy đóng hộp mua trong game rồi bấm 'Test nhập SL (không mua)' để thử lại."
+                "dừng. Hãy đóng hộp mua trong game rồi bấm 'Thử nhập SL • Không mua' để thử lại."
             )
 
     def _buy_and_wait_for_items(self, bag_reg, prev_filled: int, timeout: float = 15.0) -> Optional[int]:
@@ -2444,7 +2393,7 @@ class BagFilterTab(ttk.Frame):
                 raise ValueError(
                     f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lần {attempt} được "
                     f"{numbers or 'không có số'} thay vì đúng {qty}. Chưa bấm Mua, đã dừng. Hãy đóng hộp mua trong "
-                    "game, kiểm tra Ô Số lượng rồi bấm 'Test nhập SL (không mua)' để thử lại."
+                    "game, kiểm tra Ô Số lượng rồi bấm 'Thử nhập SL • Không mua' để thử lại."
                 )
             if attempt == 1:
                 time.sleep(0.2)
@@ -2547,7 +2496,7 @@ class BagFilterTab(ttk.Frame):
         bg = c.background_mode
 
         self.btn_start.configure(state=tk.DISABLED)
-        self.btn_stop.configure(state=tk.NORMAL)
+        self.btn_stop.configure(state=tk.NORMAL, bg="#c62f37")
         if c.no_mouse_mode:
             self.lbl_status.configure(text="ĐANG LỌC KHÔNG CHIẾM CHUỘT (rê ảo + click ngầm + WGC) | F8/ESC dừng",
                                       foreground="#15803d")
@@ -2572,7 +2521,7 @@ class BagFilterTab(ttk.Frame):
         if self._worker_thread is not None and self._worker_thread.is_alive() and threading.current_thread() is not self._worker_thread:
             self._worker_thread.join(timeout=0.45)
         self.btn_start.configure(state=tk.NORMAL)
-        self.btn_stop.configure(state=tk.DISABLED)
+        self.btn_stop.configure(state=tk.DISABLED, bg="#eee8e9")
         self.lbl_status.configure(text=f"Đã dừng: {reason}", foreground="#b91c1c")
         self._log(f"=== DỪNG: {reason} ===")
         if deiconify:
@@ -2730,7 +2679,7 @@ class BagFilterTab(ttk.Frame):
                             raise ValueError(
                                 f"{LOG_PREFIX} {unconfirmed_streak} ô liên tiếp không hiện tooltip khi rê ảo: game có "
                                 "thể không nhận rê ảo ở Túi B. Đã dừng, không hủy ô nào trong số đó; hãy chạy "
-                                "'Test rê ảo ô #1' hoặc tắt chế độ Không chiếm chuột."
+                                "'Rê ảo ô #1' hoặc tắt chế độ Không chiếm chuột."
                             )
                         idx += 1
                         continue

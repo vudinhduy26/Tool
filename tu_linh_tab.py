@@ -8,6 +8,7 @@ import time
 import tkinter as tk
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+import ui_layout as ui
 from tkinter import messagebox, scrolledtext, ttk
 from typing import Callable, Dict, List, Optional, Tuple
 import winsound
@@ -242,7 +243,6 @@ class TuLinhTab(ttk.Frame):
         self._click_count = 0
         self._expected_mouse_pos: Optional[Tuple[int, int]] = None
         self._last_bot_move_ts: float = 0.0
-        self._layout_mode = ""
 
         self._build_ui()
         self._load_config_to_ui()
@@ -252,46 +252,13 @@ class TuLinhTab(ttk.Frame):
         return self._running
 
     def _build_ui(self) -> None:
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
-
-        self._outer_canvas = tk.Canvas(self, highlightthickness=0)
-        sb = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self._outer_canvas.yview)
-        self._inner = ttk.Frame(self._outer_canvas)
-        self._inner.bind(
-            "<Configure>",
-            lambda _e: self._outer_canvas.configure(scrollregion=self._outer_canvas.bbox("all")),
-        )
-        self._inner_win_id = self._outer_canvas.create_window((0, 0), window=self._inner, anchor="nw")
-        self._outer_canvas.configure(yscrollcommand=sb.set)
-        self._outer_canvas.grid(row=0, column=0, sticky="nsew")
-        sb.grid(row=0, column=1, sticky="ns")
-
-        self._left_panel = ttk.Frame(self._inner)
-        self._left_panel.columnconfigure(0, weight=1)
-
-        self._right_panel = ttk.Frame(self._inner)
-        self._right_panel.columnconfigure(0, weight=1)
-        self._right_panel.rowconfigure(4, weight=1)
-
-        def on_resize(event: tk.Event) -> None:
-            w = max(480, event.width)
-            self._outer_canvas.itemconfigure(self._inner_win_id, width=w)
-            new_mode = "wide" if w >= 1020 else "narrow"
-            if new_mode != self._layout_mode:
-                self._layout_mode = new_mode
-                self._apply_responsive_layout(new_mode)
-
-        self._outer_canvas.bind("<Configure>", on_resize)
-        self._apply_responsive_layout("wide")
-
-        left = self._left_panel
-        right = self._right_panel
+        workspace = ui.Workspace(self)
+        left, right = workspace.main, workspace.monitor
 
         # === LEFT 1: Chọn món Tứ Linh (4 hồ sơ opt tách biệt + tự chạy nối tiếp cả 4 món) ===
         f_item = ttk.LabelFrame(
             left,
-            text="1. 4 món Tứ Linh (Mỗi món lưu riêng OPT + chọn tọa độ ô món để tự tẩy nối tiếp)",
+            text="Chọn món • Mỗi món có bộ OPT riêng",
             style="Section.TLabelframe",
             padding=8,
         )
@@ -324,10 +291,10 @@ class TuLinhTab(ttk.Frame):
         sync_row = ttk.Frame(f_item)
         sync_row.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(6, 0))
         self.var_auto_next = tk.BooleanVar(value=True)
-        ttk.Checkbutton(sync_row, text="Xong món này tự chuyển món tiếp theo", variable=self.var_auto_next).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Checkbutton(sync_row, text="Tự chuyển món", variable=self.var_auto_next).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(
             sync_row,
-            text="Chép Huyền Vũ → Chu Tước",
+            text="Huyền Vũ → Chu Tước",
             command=lambda: self._copy_profile("huyen_vu", "chu_tuoc"),
         ).pack(side=tk.RIGHT, padx=2)
         ttk.Button(
@@ -337,13 +304,7 @@ class TuLinhTab(ttk.Frame):
         ).pack(side=tk.RIGHT, padx=2)
 
         # === LEFT 2: Tự mở Đúc lại Truyền Kỳ, Nút Rèn lại & Vùng quét OPT xanh ===
-        f1 = ttk.LabelFrame(
-            left,
-            text="2. Tự mở Đúc lại Truyền Kỳ, Nút Rèn lại & Vùng quét OPT xanh",
-            style="Section.TLabelframe",
-            padding=8,
-        )
-        f1.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        f1 = ui.fold(workspace.tools, 0, "Đúc lại, tọa độ và thử OCR")
         f1.columnconfigure(1, weight=1)
 
         open_r1 = ttk.Frame(f1)
@@ -392,13 +353,13 @@ class TuLinhTab(ttk.Frame):
         self.var_hover_after = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             opt_r,
-            text="Bấm Rèn lại xong tự trỏ lại ô Tứ Linh để check OPT",
+            text="Trỏ lại ô sau khi rèn",
             variable=self.var_hover_after,
         ).pack(side=tk.LEFT, padx=(0, 8))
         self.var_green_only = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             opt_r,
-            text="Chỉ đọc OPT xanh (bỏ xanh dương & bộ)",
+            text="Chỉ đọc OPT xanh lá",
             variable=self.var_green_only,
         ).pack(side=tk.LEFT)
 
@@ -415,13 +376,13 @@ class TuLinhTab(ttk.Frame):
         ttk.Spinbox(opt_r2, from_=0.10, to=2.0, increment=0.05, width=4, textvariable=self.var_hover_wait).pack(side=tk.LEFT, padx=2)
 
         # === LEFT 3: Điều kiện dừng riêng cho món đang chọn ===
-        self.f2 = ttk.LabelFrame(left, text="3. Bộ OPT riêng cho: Thanh Long Giới Chỉ", style="Section.TLabelframe", padding=8)
+        self.f2 = ttk.LabelFrame(left, text="OPT • Thanh Long Giới Chỉ", style="Section.TLabelframe", padding=8)
         self.f2.grid(row=2, column=0, sticky="ew", pady=(0, 8))
         self.f2.columnconfigure(0, weight=1)
 
         cond_r = ttk.Frame(self.f2)
         cond_r.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ttk.Label(cond_r, text="Số dòng tối thiểu cần đạt:").pack(side=tk.LEFT)
+        ttk.Label(cond_r, text="Số dòng tối thiểu").pack(side=tk.LEFT)
         self.var_min_matched = tk.IntVar(value=3)
         ttk.Spinbox(cond_r, from_=1, to=10, width=4, textvariable=self.var_min_matched).pack(side=tk.LEFT, padx=(4, 12))
         self.var_ignore_diac = tk.BooleanVar(value=True)
@@ -432,7 +393,7 @@ class TuLinhTab(ttk.Frame):
         ttk.Label(add_r, text="Dòng:").pack(side=tk.LEFT)
         self.var_new_name = tk.StringVar()
         ttk.Combobox(add_r, textvariable=self.var_new_name, values=TNGH_STAT_PRESETS, width=18).pack(side=tk.LEFT, padx=3)
-        ttk.Label(add_r, text=">=:").pack(side=tk.LEFT, padx=(4, 2))
+        ttk.Label(add_r, text="≥").pack(side=tk.LEFT, padx=(4, 2))
         self.var_new_min = tk.StringVar()
         ttk.Entry(add_r, textvariable=self.var_new_min, width=6).pack(side=tk.LEFT, padx=2)
         self.var_new_req = tk.BooleanVar(value=False)
@@ -459,14 +420,10 @@ class TuLinhTab(ttk.Frame):
         ttk.Button(br, text="Reset mặc định món này", command=self._load_default_preset).pack(side=tk.RIGHT)
 
         # === RIGHT 1: Điều khiển ===
-        ctrl = ttk.LabelFrame(right, text="Điều khiển Tứ Linh (F5 Bắt đầu / F6 hoặc ESC Dừng)", style="Section.TLabelframe", padding=8)
-        ctrl.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ctrl.columnconfigure(0, weight=1)
-        ctrl.columnconfigure(1, weight=1)
-
+        ctrl = workspace.controls
         self.btn_start = tk.Button(
             ctrl,
-            text="▶ BẮT ĐẦU TỨ LINH (F5)",
+            text="▶ TẨY TỨ LINH (F5)",
             bg="#16a34a",
             fg="#ffffff",
             activebackground="#15803d",
@@ -493,14 +450,13 @@ class TuLinhTab(ttk.Frame):
         )
         self.btn_stop.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        self.lbl_status = ttk.Label(ctrl, text="Trạng thái: Sẵn sàng", font=("Segoe UI", 9, "bold"), foreground="#0f172a")
+        self.lbl_status = ui.Status(ctrl, text="Trạng thái: Sẵn sàng", font=("Segoe UI", 9, "bold"), foreground="#0f172a")
         self.lbl_status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 2))
         self.lbl_stats = ttk.Label(ctrl, text="Đang chọn: Thanh Long Giới Chỉ  |  Lần tẩy: 0", font=("Consolas", 9), foreground="#334155")
         self.lbl_stats.grid(row=2, column=0, columnspan=2, sticky="w")
 
         # === RIGHT 2: Tốc độ & OCR ===
-        spd = ttk.LabelFrame(right, text="Tốc độ, OCR & Tự nhường chuột", style="Section.TLabelframe", padding=6)
-        spd.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        spd = ui.fold(workspace.tools, 8, "Nâng cao • Tốc độ, chuột và OCR")
         s1 = ttk.Frame(spd)
         s1.pack(fill=tk.X)
         ttk.Label(s1, text="Đợi sau click(s):").pack(side=tk.LEFT)
@@ -558,23 +514,7 @@ class TuLinhTab(ttk.Frame):
         self.txt_log = scrolledtext.ScrolledText(log_f, height=7, font=("Consolas", 9), state=tk.DISABLED)
         self.txt_log.grid(row=0, column=0, sticky="nsew")
 
-    def _apply_responsive_layout(self, mode: str) -> None:
-        self._left_panel.grid_forget()
-        self._right_panel.grid_forget()
-        if mode == "wide":
-            self._inner.columnconfigure(0, weight=55, minsize=520)
-            self._inner.columnconfigure(1, weight=45, minsize=380)
-            self._inner.rowconfigure(0, weight=1)
-            self._inner.rowconfigure(1, weight=0)
-            self._left_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=0)
-            self._right_panel.grid(row=0, column=1, sticky="nsew", padx=0, pady=0)
-        else:
-            self._inner.columnconfigure(0, weight=1, minsize=0)
-            self._inner.columnconfigure(1, weight=0, minsize=0)
-            self._inner.rowconfigure(0, weight=0)
-            self._inner.rowconfigure(1, weight=1)
-            self._right_panel.grid(row=0, column=0, sticky="nsew", padx=0, pady=(0, 8))
-            self._left_panel.grid(row=1, column=0, sticky="nsew", padx=0, pady=0)
+        ui.finish(self, workspace)
 
     # ---------------- Profile Switching & Config ----------------
 
@@ -609,7 +549,7 @@ class TuLinhTab(ttk.Frame):
 
     def _refresh_profile_header(self) -> None:
         name = self._active_item_name()
-        self.f2.configure(text=f"3. Bộ OPT riêng cho: {name} (hỗ trợ dấu '|' cho HOẶC)")
+        self.f2.configure(text=f"OPT • {name}  ( | nghĩa là HOẶC )")
         self.lbl_stats.configure(text=f"Đang chọn: {name}  |  Lần tẩy: {self._click_count}")
 
     def _load_config_to_ui(self) -> None:
@@ -1315,7 +1255,7 @@ class TuLinhTab(ttk.Frame):
         self._click_count = 0
         self._expected_mouse_pos = None
         self.btn_start.configure(state=tk.DISABLED)
-        self.btn_stop.configure(state=tk.NORMAL)
+        self.btn_stop.configure(state=tk.NORMAL, bg="#c62f37")
         item_name = self._active_item_name()
         self.lbl_status.configure(text=f"ĐANG TẨY {item_name.upper()}... (F6/ESC dừng)", foreground="#15803d")
         self._log(f"=== BẮT ĐẦU TẨY LUYỆN: {item_name} ===")
@@ -1333,7 +1273,7 @@ class TuLinhTab(ttk.Frame):
         if self._worker_thread is not None and self._worker_thread.is_alive() and threading.current_thread() is not self._worker_thread:
             self._worker_thread.join(timeout=0.45)
         self.btn_start.configure(state=tk.NORMAL)
-        self.btn_stop.configure(state=tk.DISABLED)
+        self.btn_stop.configure(state=tk.DISABLED, bg="#eee8e9")
         self.lbl_status.configure(text=f"Đã dừng: {reason}", foreground="#b91c1c")
         self._log(f"=== DỪNG: {reason} ===")
         if deiconify:
@@ -1502,7 +1442,7 @@ class TuLinhTab(ttk.Frame):
                 self._stop_event.set()
                 self._running = False
                 self.btn_start.configure(state=tk.NORMAL)
-                self.btn_stop.configure(state=tk.DISABLED)
+                self.btn_stop.configure(state=tk.DISABLED, bg="#eee8e9")
                 self.lbl_status.configure(text=f"🎉 HOÀN THÀNH TỨ LINH! ({item_name}: {ev.summary})", foreground="#15803d")
                 self._log(f"🎉 TRÚNG {item_name} Ở LẦN #{self._click_count}: {ev.summary} → ĐÃ XONG TẤT CẢ CÁC MÓN!")
                 self.root.deiconify()
