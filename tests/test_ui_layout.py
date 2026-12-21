@@ -1,0 +1,89 @@
+"""Real Tk widgets, no OCR threads, game, hotkeys, input or configuration writes."""
+import tkinter as tk
+import unittest
+from contextlib import ExitStack
+from tkinter import ttk
+from unittest.mock import patch
+
+import app
+from bag_config import BagFilterConfig
+from tu_linh_tab import TuLinhConfig
+
+
+def descendants(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from descendants(child)
+
+
+class InterfaceTests(unittest.TestCase):
+    def setUp(self):
+        mocks = ExitStack()
+        self.addCleanup(mocks.close)
+        for model in (app.AppConfig, BagFilterConfig, TuLinhConfig, app.GameTarget):
+            mocks.enter_context(patch.object(model, "load", return_value=model()))
+            mocks.enter_context(patch.object(model, "save", side_effect=AssertionError("unexpected write")))
+        for name in ("_start_hotkey_listener", "_warmup_ocr_async", "_refresh_windows"):
+            mocks.enter_context(patch.object(app.AutoTayLuyenApp, name))
+        for name in ("set_default_game_target", "VietnameseOCREngine", "load_game_window_rect",
+                     "is_admin", "find_window_by_title"):
+            mocks.enter_context(patch.object(app, name, return_value=None))
+        self.root = tk.Tk()
+        self.addCleanup(self.root.destroy)
+        self.root.tk.call("tk", "scaling", 2.0)
+        self.tool = app.AutoTayLuyenApp(self.root)
+        self.bag = self.tool.bag_tab
+        self.notebook = self.bag.master
+        self.root.update()
+
+    def test_resize_and_scroll_all_pages(self):
+        for index, owner in enumerate((self.bag, self.tool.tulinh_tab, self.tool)):
+            self.notebook.select(index)
+            layout = owner.workspace
+            for geometry, wide in (("760x600", False), ("1366x768", True), ("560x520", False)):
+                with self.subTest(index=index, geometry=geometry):
+                    self.root.geometry(geometry)
+                    self.root.update()
+                    self.assertEqual(layout.wide, wide)
+                    self.assertGreater(layout.canvas.winfo_height(), 60)
+                    self.assertGreaterEqual(owner.btn_stop.winfo_width(), owner.btn_stop.winfo_reqwidth())
+                    self.assertGreaterEqual(owner.btn_start.winfo_width(), owner.btn_start.winfo_reqwidth())
+                    before = owner.btn_stop.winfo_rooty()
+                    layout.jump(layout.monitor)
+                    self.root.update()
+                    self.assertEqual(before, owner.btn_stop.winfo_rooty())
+                    if not wide:
+                        self.assertGreater(layout.canvas.yview()[0], 0)
+                    layout.jump(layout.main)
+            owner.lbl_status.configure(text="Lỗi rất dài " * 150)
+            self.root.update()
+            self.assertIn("Xem chi tiết", owner.lbl_status.cget("text"))
+            self.assertGreater(layout.canvas.winfo_height(), 40)
+
+    def test_wheel_over_quantity_does_not_change_order(self):
+        self.root.geometry("760x600")
+        self.root.update()
+        qty = self.bag.var_buy_qty
+        field = next(w for w in descendants(self.bag) if isinstance(w, ttk.Spinbox)
+                     and str(w.cget("textvariable")) == str(qty))
+        before = qty.get()
+        field.event_generate("<MouseWheel>", delta=-120)
+        self.root.update()
+        self.assertEqual(qty.get(), before)
+        self.assertGreater(self.bag.workspace.canvas.yview()[0], 0)
+
+    def test_purchase_actions_and_cancel(self):
+        buttons = {w.cget("text"): w for w in descendants(self.bag) if isinstance(w, ttk.Button)}
+        buttons["+    Tọa độ mua và thử nhập số lượng"].invoke()
+        self.root.update()
+        with patch.object(self.bag, "_test_buy") as buy, patch("bag_filter_tab.messagebox.askyesno") as confirm:
+            buttons["Thử nhập SL • Không mua"].invoke()
+            buy.assert_called_once_with(confirm=False)
+            confirm.assert_not_called()
+            buy.reset_mock()
+            confirm.return_value = False
+            buttons["Mua thật…"].invoke()
+            buy.assert_not_called()
+            confirm.return_value = True
+            buttons["Mua thật…"].invoke()
+            buy.assert_called_once_with(confirm=True)

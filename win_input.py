@@ -269,7 +269,25 @@ WINDOW_LAYOUT_PATH = Path(__file__).resolve().parent / "window_layout.json"
 DEFAULT_REF_CLIENT_RECT = (240, 131, 1440, 900)
 
 
+# Game mặc định cho các chỗ chưa nhận game riêng (app đặt khi khởi động). Đã chọn PID mà không thấy game
+# thì trả None, không rơi sang game khác.
+_default_game_target = None
+
+
+def set_default_game_target(target) -> None:
+    global _default_game_target
+    _default_game_target = target
+
+
 def find_tngh_game_hwnd() -> Optional[int]:
+    """Cửa sổ game đang chọn (PID ở thanh trên cùng), hoặc tự dò như cũ khi chưa chọn."""
+    target = _default_game_target
+    if target is not None and target.selected:
+        return target.resolve_hwnd()
+    return auto_detect_tngh_game_hwnd()
+
+
+def auto_detect_tngh_game_hwnd() -> Optional[int]:
     """
     Tìm chính xác cửa sổ client game Tiếu Ngạo Giang Hồ (xajh.exe).
     Tuyệt đối KHÔNG nhận nhầm File Explorer, Chrome, Antigravity, Zalo, Teams... dù tiêu đề có chữ TNGH.
@@ -1135,6 +1153,48 @@ def press_vk(vk_code: int, hold_sec: float = 0.03) -> None:
     win32api.keybd_event(int(vk_code), 0, 0, 0)
     time.sleep(hold_sec)
     win32api.keybd_event(int(vk_code), 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
+def clear_number_field() -> None:
+    """Xóa sạch ô số đang được chọn bằng phím thật: Ctrl+A rồi Backspace/Delete nhiều lần."""
+    win32api.keybd_event(win32con.VK_CONTROL, 0, 0, 0)
+    time.sleep(0.02)
+    press_vk(ord("A"), 0.02)
+    win32api.keybd_event(win32con.VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
+    time.sleep(0.03)
+    for _ in range(8):
+        press_vk(win32con.VK_BACK, 0.02)
+        time.sleep(0.02)
+        press_vk(win32con.VK_DELETE, 0.02)
+        time.sleep(0.02)
+
+
+def type_digits(num_str: str) -> None:
+    for ch in str(num_str).strip():
+        if ch.isdigit():
+            press_vk(ord(ch), 0.02)
+            time.sleep(0.02)
+
+
+def background_clear_number(hwnd: int) -> bool:
+    if not is_valid_window(hwnd):
+        return False
+    for _ in range(8):
+        background_press_vk(hwnd, win32con.VK_BACK, 0.015)
+        time.sleep(0.015)
+        background_press_vk(hwnd, win32con.VK_DELETE, 0.015)
+        time.sleep(0.015)
+    return True
+
+
+def background_type_digits(hwnd: int, num_str: str) -> bool:
+    if not is_valid_window(hwnd):
+        return False
+    for ch in str(num_str).strip():
+        if ch.isdigit():
+            win32gui.PostMessage(hwnd, win32con.WM_CHAR, ord(ch), 0)
+            time.sleep(0.025)
+    return True
 
 
 def select_all_and_type_number(num_str: str) -> None:

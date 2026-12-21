@@ -9,6 +9,13 @@ Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & ch�
 
 ---
 
+## Bố cục và thao tác an toàn
+
+- Chọn PID trên thanh đầu. Nút chạy, dừng và trạng thái luôn hiện khi cuộn. Bấm **Xem chi tiết** để đọc hết thông báo dài.
+- Khi cửa sổ hẹp, dùng **Thiết lập**, **Hiệu chỉnh & thử** hoặc **OCR & nhật ký** để cuộn nhanh đến từng nhóm. Dấu **+** mở các mục tọa độ, thử thao tác và nâng cao.
+- Trong **Mua & lọc Túi B**, chọn **Tọa độ mua và thử nhập số lượng**. **Thử nhập SL • Không mua** chỉ thử nhập và đọc lại số lượng. **Mua thật…** hỏi xác nhận trước khi thực hiện giao dịch với món có dấu ▶.
+- **F7 chạy thật**, có thể hủy đồ và tự mua khi bật **Tự mua thật**. Hộp xác nhận ở nút mua thủ công không áp dụng cho F7. Kiểm tra PID, số lượng, điều kiện giữ đồ và tọa độ trước khi chạy. Dừng bằng F8 hoặc Esc.
+
 ## 1. Cài đặt lần đầu (cho máy mới)
 
 1. Cài **Python 3.10 – 3.12** (tải từ Microsoft Store hoặc [python.org](https://www.python.org/downloads/), nhớ tick **Add Python to PATH**).
@@ -39,6 +46,7 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
 | **Tab 3 — Tẩy Luyện Vũ Khí** | `F9` | `F10` hoặc `ESC` |
 
 > **Thanh công cụ trên cùng:**
+> - **`🎮 Game`**: chọn đúng game khi mở nhiều cửa sổ `xajh.exe`. Hộp chọn liệt kê PID, tiêu đề cửa sổ, khung và đường dẫn exe; có thể chọn dòng, gõ PID, hoặc bấm **Lấy game dưới chuột (3 giây)** rồi đưa chuột lên cửa sổ game. Cả 3 tab (hook rê ảo, cửa sổ, chụp WGC, click ngầm, căn cửa sổ) dùng đúng game đã chọn. Lựa chọn lưu ở `game_target.json`; khi game mở lại với PID mới, tool nhận lại game có cùng đường dẫn exe nếu chỉ có một game như vậy. Đã chọn mà không thấy game thì tool báo lỗi, không bao giờ chuyển sang game khác. **Tự dò (bỏ chọn)** quay về cách cũ (lấy `xajh.exe` đầu tiên).
 > - **`🧲 Căn giữa game`**: Đưa cửa sổ game `xajh.exe` về chính giữa màn hình hiện tại.
 > - **`📌 Lưu vị trí game`**: Lưu lại kích thước/vị trí cửa sổ game hiện tại nếu muốn.
 
@@ -84,17 +92,26 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
 
 - Tích **`Không chiếm chuột (rê ảo + click ngầm + WGC)`** (mặc định tắt). Khi bật: rê ô bằng vị trí giả của hook + `WM_MOUSEMOVE`; click, chuột phải, kéo, lăn bằng `PostMessage` với vị trí giả trùng điểm thao tác; phím Enter/B/J và số lượng bằng `WM_KEYDOWN/WM_CHAR/WM_KEYUP`; mọi ảnh chụp bằng WGC theo HWND game. Tool không ẩn mình, không đưa game lên trước, bỏ **Tự nhường chuột**. Game bị thu nhỏ hoặc đóng thì tool dừng và báo rõ.
 - Thử từng bước trước khi chạy F7, mỗi nút chỉ làm đúng một việc rồi gỡ hook:
-  1. **`Test rê ảo ô #1`**: rê ô #1, chụp, OCR. Xem dòng `chênh lệch=…, chữ xanh=… → tooltip ĐÃ hiện/đổi` và ảnh xem trước.
-  2. **`Test click ngầm Sắp xếp`**: chỉ bấm nút Sắp xếp. Để trống xen vài ô đầu trước khi bấm để thấy `lưới Túi B ĐÃ đổi`.
-  3. **`Test chuyển ô ngầm`**: chuột phải ở dòng `Dùng` rồi chuyển món ở ô #1 sang ô trống đầu tiên của Túi Đế Vương. Xem `THÀNH CÔNG` hoặc cảnh báo.
-  - `Test ô #1`, `Test lăn`, `Test căn B & J`, `Test Mua` cũng chạy ngầm khi chế độ đang bật.
+  1. **`Rê ảo ô #1`**: rê ô #1, chụp, OCR. Xem dòng `chênh lệch=…, chữ xanh=… → tooltip ĐÃ hiện/đổi` và ảnh xem trước.
+  2. **`Thử sắp xếp ngầm`**: chỉ bấm nút Sắp xếp. Để trống xen vài ô đầu trước khi bấm để thấy `lưới Túi B ĐÃ đổi`.
+  3. **`Thử chuyển ô`**: chuột phải ở dòng `Dùng` rồi chuyển món ở ô #1 sang ô trống đầu tiên của Túi Đế Vương. Xem `THÀNH CÔNG` hoặc cảnh báo.
+  - `Test ô #1`, `Test lăn`, `Test căn B & J`, `Mua thật…` cũng chạy ngầm khi chế độ đang bật.
 - Mỗi bước thử ghi `[Không chiếm chuột] … tool=(x, y) client=(x, y) GetCursorPos giả=(x, y) lParam=0x…`. Khi chạy F7, tool chỉ ghi lần đầu của mỗi loại thao tác. Dòng `Rê ảo: đã gỡ hook … GetCursorPos giả N lần` cho biết game có hỏi vị trí giả.
 - Khi game không nhận một bước ngầm, tool không đoán:
   - Rê ảo mà tooltip không đổi thì tool **không đọc, không hủy** ô đó. Sau 3 ô liên tiếp như vậy, tool dừng.
   - Chuột thật nằm trên cửa sổ game thì tool tạm không rê/đọc/hủy cho tới khi chuột rời đi, vì game nhận cả chuột thật.
   - Chuyển đồ ngon lỗi thì tool dừng khẩn cấp ngay, không bấm thử lại. Nếu game hiện hộp xác nhận Hủy, bấm **Hủy/Không**.
-  - Bấm phím B/J hay kéo bảng không ăn thì tool dừng trước khi bấm vào lưới. Ô số lượng đọc lại không đúng thì tool không bấm Mua.
+  - Bấm phím B/J hay kéo bảng không ăn thì tool dừng trước khi bấm vào lưới.
+- **Mua (F7, `Mua thật…`, `Thử nhập SL • Không mua`)**: tool click món, click Ô Số lượng, **xóa sạch** giá trị cũ (kể cả số 1 game điền sẵn), đọc lại ô phải **trống**, rồi mới gõ SL, sau đó đọc lại **hai lần** và chỉ bấm Mua khi cả hai lần ô chỉ có đúng một số bằng SL. Xóa không được (game tự điền lại), đọc ra số khác (ví dụ `1100` khi SL 100), hai số, hoặc không đọc được số thì tool dừng, **không bấm Mua**. Chưa chọn Ô Số lượng thì tool không mua. Phím ngầm chỉ gửi `WM_KEYDOWN`/`WM_KEYUP` như bàn phím thật; game tự sinh ký tự (trước đây gửi thêm `WM_CHAR` nên mỗi số vào hai lần: `100` thành `1100`). F7 bấm Mua một lần mỗi đợt; nếu 15 giây chưa thấy đồ về thì dừng và báo, **không tự mua lại**. `Thử nhập SL • Không mua` làm đủ các bước trên trừ bấm Mua, để thử an toàn không tiêu tiền; xong hãy tự đóng hộp mua trong game.
   - Sắp xếp không ăn thì tool dừng như khi Túi B bị kẹt.
+  - Game khựng/lag không vẽ frame mới thì tool chờ thêm tới khoảng 4 giây rồi chụp lại, quá lâu mới dừng. Game bị che kín hoặc thu nhỏ có thể ngừng vẽ: để game hiện ít nhất một phần trên màn hình.
+  - Hook mất kết nối với game giữa chừng thì tool tự gắn lại (tối đa 2 lần mỗi lượt) rồi làm lại đúng thao tác đó; gắn lại không được thì dừng, không thao tác tiếp.
+  - Khi chế độ đang bật, tool không bao giờ dùng chuột/phím thật, kể cả ở bước mua Thương Thành.
+- **`Ghi chuột thật (5s)`**: gắn hook chỉ để ghi (không giả gì) trong 5 giây, chủ bấm nút Sắp xếp bằng chuột thật một lần. Tool ghi lại theo mốc ms: game gọi `GetAsyncKeyState`/`GetKeyState` nút chuột trả gì, `GetCursorPos`, `ScreenToClient`, `GetCapture`/`SetCapture`, `GetActiveWindow`/`GetFocus`, và các thông điệp chuột game lấy ra (`lParam`, `MSG.pt`). Mỗi cách thử của `Thử sắp xếp ngầm` cũng được ghi như vậy, nên so hai bản là thấy click ngầm còn khác chuột thật ở đâu. Tóm tắt nằm trong nhật ký; bản đầy đủ ở `logs/trace_chuot_that_*.json` và `logs/trace_click_ngam_*.json`.
+- Thông điệp chuột gửi bằng `PostMessage` mang `MSG.pt` là vị trí chuột THẬT lúc gửi; hook sửa `MSG.pt` thành vị trí chuột giả khi game lấy thông điệp ra (log: `sửa MSG.pt N lần`).
+- **Tọa độ click ngầm:** game không hỗ trợ DPI cao nên Windows tự chia `lParam` thông điệp chuột theo tỷ lệ DPI. Tool gửi tọa độ client **vật lý** (pixel thật) để game nhận đúng như khi bấm tay. Ghi vết ngày 21/12: bấm tay vào Sắp xếp game nhận `lParam=(1024, 527)`; bản cũ gửi tọa độ đã chia sẵn `(1026, 522)` nên game nhận `(684, 348)` và bấm trượt.
+- **`Thử sắp xếp ngầm`** gửi đúng **một** cú click ngầm theo cách đang cấu hình, rồi chỉ đọc lại lưới (tối đa khoảng 2 giây, so từng ô). Lưới đổi thì báo `lưới ĐÃ đổi (N ô đổi)`; chưa đổi thì báo `CHƯA xác nhận` và **không bấm lại**. Cách mặc định là **PostMessage thường**, cách đã sắp xếp được trong game ngày 21/12; cấu hình cũ có `no_mouse_click_style: "activate"` (do bản trước tự lưu, chưa từng xác nhận) được tự chuyển về cách này. Hai cách giả kích hoạt game vẫn còn trong code nhưng nút Test không tự thử lần lượt nữa.
+- Khi click/kéo/gõ, hook báo cho game nút hoặc phím đang nhấn giả (`GetAsyncKeyState`, `GetKeyState`, `GetCapture`) từ lúc nhấn tới ngay trước lượt nhả, mỗi lần nhấn giữ khoảng 0,1 giây. Giá trị giả giống Windows thật: `GetAsyncKeyState` trả `0x8001` ở lần hỏi đầu sau khi nhấn, sau đó `0x8000`; nhấn và nhả xong giữa hai lần hỏi thì trả `0x0001`; `GetKeyState` trả `0xFF80`. Dòng `Rê ảo: đã gỡ hook …` ghi số lần phím/nút giả, số lần game hỏi nút chuột (tách riêng GetAsyncKeyState và GetKeyState), GetCapture giả, và các thông điệp game đã nhận.
 
 ---
 
