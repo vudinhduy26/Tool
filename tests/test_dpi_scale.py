@@ -53,6 +53,18 @@ class ScaleFactorTests(unittest.TestCase):
             with self.subTest(monitor=monitor):
                 self.assertAlmostEqual(compute_tooltip_scale(PRIMARY, monitor, 0), expected)
 
+    def test_owner_setup_main_100_second_150(self):
+        # Màn chính 1920x1080 100%, màn 2 2560x1440 150%: game bị Windows phóng 1,5 lần trên màn 2.
+        self.assertAlmostEqual(compute_tooltip_scale(96, 144, 0), 2 / 3)
+        self.assertEqual(compute_tooltip_scale(96, 96, 0), 1.0)
+        dpi = GameDpi((1920, 0, 2560, 1440), 144, 96, 96, 0)
+        text = dpi.describe((2200, 200, 1581, 900))
+        self.assertIn("2560x1440@(1920,0) DPI=144 (150%)", text)
+        self.assertIn("≈ 1054x600 theo game", text)
+        self.assertIn("×0.67", text)
+        stretched = bag_tooltip(1.5)
+        self.assertEqual(scale_image(stretched, 2 / 3).size, (360, 460))
+
     def test_primary_monitor_and_dpi_aware_games_are_untouched(self):
         self.assertEqual(compute_tooltip_scale(96, 96, 0), 1.0)
         self.assertEqual(compute_tooltip_scale(144, 144, 0), 1.0)
@@ -121,10 +133,11 @@ class BagScaleTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return tab
 
-    def test_tooltip_region_shrinks_with_the_monitor(self):
-        for scale, size in ((1.0, (360, 460)), (1.5, (240, 307)), (1.2, (300, 383))):
+    def test_tooltip_region_follows_the_monitor_scale(self):
+        for scale, size in ((1.0, (360, 460)), (1.5, (240, 307)), (1.2, (300, 383)), (2 / 3, (540, 690))):
             with self.subTest(scale=scale):
                 tab = self.make_tab(scale)
+                tab._game_geometry.return_value = (77, (-1594, 100, 1581, 900))
                 x, y, w, h = tab._compute_tooltip_region(-300, 300)
                 self.assertEqual((w, h), size)
                 self.assertEqual(x, -300 - w - scale_length(14, scale))
