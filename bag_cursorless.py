@@ -398,6 +398,17 @@ class CursorlessInput:
             self._sleep(KEY_GAP)
         return self._report("type", f"Gõ số '{digits}' bằng phím ngầm vào HWND={self.hwnd}")
 
+    def type_chars(self, text: str, focus_point) -> str:
+        """Gửi thẳng WM_CHAR cho từng chữ số (không WM_KEYDOWN). Chỉ dùng khi ô vẫn trống sau type_digits:
+        game nhận WM_KEYDOWN nhưng TranslateMessage không sinh ký tự (bộ gõ/ngôn ngữ bàn phím của game)."""
+        self._aim(focus_point)
+        self._activate()
+        digits = "".join(ch for ch in str(text) if ch.isdigit())
+        for ch in digits:
+            self._send(WM_CHAR, ord(ch), key_lparam(self._scan_code(ord(ch)), up=False))
+            self._sleep(KEY_GAP)
+        return self._report("chars", f"Gõ số '{digits}' bằng WM_CHAR vào HWND={self.hwnd}")
+
     def type_number(self, text: str, focus_point) -> str:
         self.clear_number(focus_point)
         return self.type_digits(text, focus_point)
