@@ -38,6 +38,7 @@ from matcher import (
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta
+from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_length, tooltip_scale
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
 from ocr_engine import VietnameseOCREngine
@@ -145,6 +146,8 @@ class BagFilterTab(ttk.Frame):
     _hook: Optional[VirtualHoverHook] = None
     _cursorless: Optional[CursorlessInput] = None
     _wgc = None
+    _dpi_note = None
+    _tooltip_note = None
     # Mỗi lúc chỉ một phiên hook + WGC (chạy F7 hoặc một nút thử).
     _session_lock = SESSION_LOCK
 
@@ -961,6 +964,9 @@ class BagFilterTab(ttk.Frame):
         grid = to_screen_pixels(self.config.bag_grid_region, client)
         self._log(f"[Tọa độ px] Màn hình={monitors} | DPI màn hình game={dpi} | "
                   f"HWND={hwnd} cửa sổ={get_window_rect(hwnd)} client={client} | lưới Túi B={grid}")
+        self._dpi_note = (hwnd, tooltip_scale(hwnd), client)
+        self._tooltip_note = None
+        self._log(f"[Túi B] {describe_game_dpi(hwnd, client)}")
 
     def _pt(self, pt: Tuple[float, float]) -> Tuple[int, int]:
         return to_screen_pixels(pt, self._game_geometry()[1])
@@ -1339,6 +1345,29 @@ class BagFilterTab(ttk.Frame):
 
     # ---------------- Tooltip Region & Actions ----------------
 
+    def _dpi_scale(self) -> float:
+        """Hệ số đưa ảnh về cỡ như khi game ở màn chính; ghi log DPI khi game sang màn khác."""
+        hwnd, client = self._game_geometry()
+        scale = tooltip_scale(hwnd)
+        note = (hwnd, scale, client)
+        if note != self._dpi_note:
+            self._dpi_note = note
+            self._log_from_thread(f"[Túi B] {describe_game_dpi(hwnd, client)}")
+        return scale
+
+    def _px(self, length: float) -> int:
+        """Khoảng cách đo trên màn chính (Rộng/Cao tooltip, lề) đổi sang pixel thật của màn đang chứa game."""
+        return scale_length(length, self._dpi_scale())
+
+    def _grab_tooltip(self, reg: Tuple[int, int, int, int]) -> Image.Image:
+        scale = self._dpi_scale()
+        image = scale_image(self._grab_region(reg), scale)
+        note = (scale, tuple(reg[2:]))
+        if note != self._tooltip_note:
+            self._tooltip_note = note
+            self._log_from_thread(f"[Túi B] Vùng tooltip {tuple(reg)} px, {describe_tooltip_image(reg[2:], scale)}.")
+        return image
+
     def _compute_tooltip_region(self, slot_x: int, slot_y: int) -> Tuple[int, int, int, int]:
         c = self.config
         if c.tooltip_mode == "fixed" and c.tooltip_fixed_region:
@@ -1346,14 +1375,14 @@ class BagFilterTab(ttk.Frame):
 
         _, (b_left, b_top, client_width, client_height) = self._game_geometry()
         b_right, b_bottom = b_left + client_width, b_top + client_height
-        w = min(c.tooltip_width, client_width)
-        h = min(c.tooltip_height, client_height)
+        w = min(self._px(c.tooltip_width), client_width)
+        h = min(self._px(c.tooltip_height), client_height)
         if c.tooltip_mode == "right":
-            rx = slot_x + 14
+            rx = slot_x + self._px(14)
         else:
-            rx = slot_x - w - 14
+            rx = slot_x - w - self._px(14)
         # Tooltip TNGH bám theo từng ô (slot_x, slot_y), kéo xuống dưới và tự đẩy lên nếu sát đáy cửa sổ game
-        ry = slot_y - 10
+        ry = slot_y - self._px(10)
 
         rx = max(b_left, min(b_right - w, rx))
         ry = max(b_top, min(b_bottom - h, ry))
@@ -1710,13 +1739,14 @@ class BagFilterTab(ttk.Frame):
             full = np.array(full_img.convert("RGB"))
             cell_w = rw / max(1, cols)
             cell_h = rh / max(1, rows)
+            half = self._px(11)
             filled = 0
             for r in range(rows):
                 for c_idx in range(cols):
                     cx = int(round((c_idx + 0.5) * cell_w))
                     cy = int(round((r + 0.5) * cell_h))
-                    x1, x2 = max(0, cx - 11), min(full.shape[1], cx + 11)
-                    y1, y2 = max(0, cy - 11), min(full.shape[0], cy + 11)
+                    x1, x2 = max(0, cx - half), min(full.shape[1], cx + half)
+                    y1, y2 = max(0, cy - half), min(full.shape[0], cy + half)
                     patch = full[y1:y2, x1:x2]
                     if patch.size > 0 and not (float(np.std(patch)) < 13.0 and int(np.max(patch)) < 65):
                         filled += 1
@@ -1731,10 +1761,10 @@ class BagFilterTab(ttk.Frame):
         try:
             rx, ry, rw, _rh = bag_region
             v_left, v_top, _vw, _vh = get_virtual_screen_rect()
-            hx = max(v_left, int(rx - 4))
-            hy = max(v_top, int(ry - 32))
-            header_reg = (hx, hy, min(155, int(rw)), 30)
-            img = self._grab_region(header_reg)
+            hx = max(v_left, int(rx - self._px(4)))
+            hy = max(v_top, int(ry - self._px(32)))
+            header_reg = (hx, hy, min(self._px(155), int(rw)), self._px(30))
+            img = scale_image(self._grab_region(header_reg), self._dpi_scale())
             lines, _proc, _t = self.ocr.recognize_image(img, upscale=2.5, invert=True)
             joined = " ".join(lines)
             m = re.search(r"(\d+)\s*/\s*(\d+)", joined)
@@ -1752,7 +1782,8 @@ class BagFilterTab(ttk.Frame):
     def _is_slot_empty_fast(self, sx: int, sy: int) -> bool:
         """Kiểm tra nhanh trong 2ms xem ô túi tại (sx, sy) có trống không (hỗ trợ chụp ngầm)."""
         try:
-            img = self._grab_region((int(sx - 11), int(sy - 11), 22, 22))
+            half = self._px(11)
+            img = self._grab_region((int(sx - half), int(sy - half), 2 * half, 2 * half))
             arr = np.array(img.convert("RGB"))
             return float(np.std(arr)) < 13.0 and int(np.max(arr)) < 65
         except GameWindowError:
@@ -1937,7 +1968,7 @@ class BagFilterTab(ttk.Frame):
             sx, sy = compute_grid_centers(grid, self.config.bag_rows, self.config.bag_cols)[0]
             tt_reg = self._compute_tooltip_region(sx, sy)
             self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, client, get_monitor_rects())
-            before = np.array(self._grab_region(tt_reg).convert("RGB")) if no_mouse else None
+            before = np.array(self._grab_tooltip(tt_reg).convert("RGB")) if no_mouse else None
             self.root.after(0, lambda: self._log(f"{label} Rê tại {(sx, sy)} px, lưới={grid} px."))
             self._do_move(min(grid[0] + grid[2] - 1, sx + 2), sy, diagnose=True)
             time.sleep(0.03)
@@ -1947,7 +1978,7 @@ class BagFilterTab(ttk.Frame):
                 raise ValueError("Vị trí game đã đổi trong khi test. Hãy thử lại.")
             if not bg and (actual := get_physical_cursor_pos()) != (sx, sy):
                 raise ValueError(f"Con trỏ đã đổi sang {actual} px sau khi rê tới {(sx, sy)} px. Hãy giữ yên chuột khi test.")
-            raw_img = self._grab_region(tt_reg)
+            raw_img = self._grab_tooltip(tt_reg)
             if before is not None:
                 green, diff = BagFilterTab._tooltip_change(before, raw_img, self.config.tooltip_mode)
                 verdict = ("tooltip ĐÃ hiện/đổi → game nhận rê ảo" if diff >= 3.0
@@ -2323,10 +2354,11 @@ class BagFilterTab(ttk.Frame):
 
     def _qty_box_numbers(self, qx: int, qy: int) -> list[str]:
         _, (cx, cy, cw, ch) = self._game_geometry()
-        w, h = min(120, cw), min(28, ch)
+        w, h = min(self._px(120), cw), min(self._px(28), ch)
         x = max(cx, min(cx + cw - w, qx - w // 2))
         y = max(cy, min(cy + ch - h, qy - h // 2))
-        lines, _proc, _t = self.ocr.recognize_image(self._grab_region((x, y, w, h)), upscale=2.5, invert=True)
+        image = scale_image(self._grab_region((x, y, w, h)), self._dpi_scale())
+        lines, _proc, _t = self.ocr.recognize_image(image, upscale=2.5, invert=True)
         return re.findall(r"\d+", " ".join(lines))
 
     def _verify_qty_empty(self, qx: int, qy: int) -> None:
@@ -2611,7 +2643,7 @@ class BagFilterTab(ttk.Frame):
                     slot_start = time.perf_counter()
                     tt_reg = self._compute_tooltip_region(sx, sy)
                     self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, self._game_geometry()[1], get_monitor_rects())
-                    before_arr = np.array(self._grab_region(tt_reg).convert("RGB"))
+                    before_arr = np.array(self._grab_tooltip(tt_reg).convert("RGB"))
 
                     self._do_move(min(bag_reg[0] + bag_reg[2] - 1, sx + 2), sy)
                     time.sleep(0.015)
@@ -2624,7 +2656,7 @@ class BagFilterTab(ttk.Frame):
                             return items_found
                         continue
 
-                    raw_img = self._grab_region(tt_reg)
+                    raw_img = self._grab_tooltip(tt_reg)
                     tooltip_changed = False
                     deadline_tt = time.perf_counter() + max(0.0, c.hover_delay - min_wait)
                     while time.perf_counter() < deadline_tt:
@@ -2637,7 +2669,7 @@ class BagFilterTab(ttk.Frame):
                                 return items_found
                             raw_img = None
                             break
-                        raw_img = self._grab_region(tt_reg)
+                        raw_img = self._grab_tooltip(tt_reg)
 
                     if raw_img is None:
                         continue
@@ -2647,7 +2679,7 @@ class BagFilterTab(ttk.Frame):
                         # Rê ảo chưa làm tooltip đổi: ảnh có thể là tooltip cũ của ô khác → không đọc, không hủy.
                         if hover_retry.get(idx, 0) < 2:
                             hover_retry[idx] = hover_retry.get(idx, 0) + 1
-                            self._do_move(bag_reg[0] + 40, bag_reg[1] - 17)  # Ra dòng 'Dùng' cho tooltip cũ tắt.
+                            self._do_move(bag_reg[0] + self._px(40), bag_reg[1] - self._px(17))  # Ra dòng 'Dùng' cho tooltip cũ tắt.
                             if self._stop_event.wait(0.2):
                                 return items_found
                             continue
@@ -2676,7 +2708,7 @@ class BagFilterTab(ttk.Frame):
                         # Ô có đồ nhưng tooltip chưa hiện/OCR hụt → thử lại tối đa 2 lần (rê chuột lại + chờ lâu hơn) thay vì bỏ sót
                         if ocr_retry.get(idx, 0) < 2:
                             ocr_retry[idx] = ocr_retry.get(idx, 0) + 1
-                            self._do_move(sx + 25, sy + 25)
+                            self._do_move(sx + self._px(25), sy + self._px(25))
                             self._sleep_with_yield(0.15)
                             continue
                         self._empty_count += 1

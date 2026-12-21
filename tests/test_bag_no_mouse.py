@@ -385,6 +385,8 @@ class ScanSafetyTests(unittest.TestCase):
         grabs = iter(range(10_000))
         dark, bright = Image.new("RGB", (40, 40), "#101010"), Image.new("RGB", (40, 40), "#30d040")
         tab._grab_region.side_effect = lambda reg: bright if tooltip_changes and next(grabs) % 2 else dark
+        tab._grab_tooltip.side_effect = lambda reg: tab._grab_region(reg)
+        tab._px.side_effect = round
         tab._count_filled_visible_slots.side_effect = lambda *args: sum(1 for item in bag[:35] if item is not None)
         tab._read_bag_usage.side_effect = lambda reg: (sum(1 for item in bag if item is not None), 130)
         tab._is_slot_empty_fast.side_effect = lambda x, y: (slots.index((x, y)) >= len(bag)

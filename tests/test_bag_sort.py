@@ -27,6 +27,8 @@ class BagSortTest(unittest.TestCase):
         tab._reg.side_effect = tab._pt.side_effect = lambda point: point
         tab._game_geometry.return_value = (None, None)
         tab._grab_region.return_value = Image.new("RGB", (1, 1))
+        tab._grab_tooltip.side_effect = lambda reg: tab._grab_region(reg)
+        tab._px.side_effect = round
         tab._count_filled_visible_slots.side_effect = lambda *args: min(len(bag), 35)
         tab._read_bag_usage.side_effect = lambda reg: (len(bag), 130) if readable else None
 

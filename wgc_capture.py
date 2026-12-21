@@ -25,6 +25,10 @@ class WgcCaptureError(ValueError):
     pass
 
 
+class WindowGeometryChanged(WgcCaptureError):
+    """Cửa sổ game vẫn mở nhưng đã đổi vị trí, kích thước hoặc màn hình (DPI)."""
+
+
 @dataclass(frozen=True)
 class WindowGeometry:
     identity: tuple[int, int]
@@ -95,8 +99,11 @@ class WgcWindowCapture:
         self._last_timestamp = 0
 
     def verify(self) -> None:
-        if self._closed.is_set() or _geometry(self.hwnd) != self.geometry:
-            raise WgcCaptureError(f"WGC: HWND={self.hwnd} đã đóng hoặc đổi vị trí, kích thước hay DPI. Hãy chạy lại Test OCR.")
+        message = f"WGC: HWND={self.hwnd} đã đóng hoặc đổi vị trí, kích thước hay DPI. Hãy chạy lại Test OCR."
+        if self._closed.is_set():
+            raise WgcCaptureError(message)
+        if _geometry(self.hwnd) != self.geometry:
+            raise WindowGeometryChanged(message)
 
     def _read_bitmap(self, frame, size, box, stop, deadline) -> Image.Image:
         operation = self._software_bitmap.create_copy_from_surface_async(frame.surface)
