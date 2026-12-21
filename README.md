@@ -95,6 +95,9 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
   - Chuyển đồ ngon lỗi thì tool dừng khẩn cấp ngay, không bấm thử lại. Nếu game hiện hộp xác nhận Hủy, bấm **Hủy/Không**.
   - Bấm phím B/J hay kéo bảng không ăn thì tool dừng trước khi bấm vào lưới. Ô số lượng đọc lại không đúng thì tool không bấm Mua.
   - Sắp xếp không ăn thì tool dừng như khi Túi B bị kẹt.
+  - Game khựng/lag không vẽ frame mới thì tool chờ thêm tới khoảng 4 giây rồi chụp lại, quá lâu mới dừng. Game bị che kín hoặc thu nhỏ có thể ngừng vẽ: để game hiện ít nhất một phần trên màn hình.
+  - Hook mất kết nối với game giữa chừng thì tool tự gắn lại (tối đa 2 lần mỗi lượt) rồi làm lại đúng thao tác đó; gắn lại không được thì dừng, không thao tác tiếp.
+  - Khi chế độ đang bật, tool không bao giờ dùng chuột/phím thật, kể cả ở bước mua Thương Thành.
 
 ---
 

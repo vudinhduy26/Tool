@@ -84,6 +84,8 @@ class GameWindowError(ValueError):
     """Game mất cửa sổ, bị thu nhỏ hoặc không chụp được: phải dừng, không đoán tiếp."""
 
 
+# Game khựng (đổi cảnh, lag) thì WGC chờ frame mới thêm bấy nhiêu lần (~0.85s mỗi lần) trước khi dừng.
+WGC_STALL_RETRIES = 4
 # Bỏ qua tối đa bấy nhiêu ô liên tiếp mà rê ảo không làm tooltip đổi rồi dừng hẳn.
 NO_MOUSE_MAX_UNCONFIRMED = 3
 NO_MOUSE_DIALOG_HINT = (" Nếu game đang hiện hộp xác nhận Hủy, hãy bấm Hủy/Không (KHÔNG bấm Đồng ý hay Enter)"
@@ -1466,16 +1468,21 @@ class BagFilterTab(ttk.Frame):
 
     def _grab_wgc(self, reg: Tuple[int, int, int, int]) -> Image.Image:
         bounds = tuple(int(v) for v in reg)
-        for attempt in (1, 2):
+        for attempt in range(1, WGC_STALL_RETRIES + 2):
             try:
                 return self._wgc.grab(bounds, self._stop_event)
             except WgcCaptureError as exc:
                 if self._stop_event.is_set():
                     raise
                 self._check_game_window(self._cursorless.hwnd)
-                # Game có thể chậm một frame; lỗi khác (đổi vị trí, đóng, vùng ngoài client) thì dừng ngay.
-                if attempt == 2 or "hết thời gian" not in str(exc):
-                    raise GameWindowError(f"Chụp WGC vùng {bounds} lỗi: {exc} Đã dừng để không đọc nhầm.") from exc
+                # Game có thể khựng vài frame; lỗi khác (đổi vị trí, đóng, vùng ngoài client) thì dừng ngay.
+                if attempt > WGC_STALL_RETRIES or "hết thời gian" not in str(exc):
+                    raise GameWindowError(
+                        f"Chụp WGC vùng {bounds} lỗi: {exc} Đã dừng để không đọc nhầm. Nếu game bị che hoặc thu nhỏ "
+                        "thì game có thể ngừng vẽ: để game hiện một phần trên màn hình rồi chạy lại."
+                    ) from exc
+                if attempt == 1:
+                    self._log_from_thread(f"{LOG_PREFIX} Game chưa vẽ frame mới (khựng/lag), chờ thêm rồi chụp lại.")
         raise AssertionError("unreachable")
 
     def _real_cursor_on_game(self) -> bool:
@@ -1521,6 +1528,9 @@ class BagFilterTab(ttk.Frame):
         return self.ocr.capture_region(reg)
 
     def _input_window(self, *points: tuple[int, int]) -> int | None:
+        if self._cursorless is None and self.config.no_mouse_mode:
+            # Không bao giờ rơi về chuột/phím thật khi đang bật Không chiếm chuột.
+            raise GameWindowError("Chế độ Không chiếm chuột chỉ thao tác trong phiên hook (lúc chạy F7 hoặc bấm nút thử).")
         hwnd, client = self._game_geometry()
         for point in points:
             region = pixel_region(point)

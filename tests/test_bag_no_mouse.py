@@ -12,7 +12,7 @@ from PIL import Image
 import bag_cursorless as bc
 import virtual_hover as vh
 from bag_config import BagFilterConfig, compute_grid_centers
-from bag_filter_tab import NO_MOUSE_DIALOG_HINT, BagFilterTab, GameWindowError
+from bag_filter_tab import NO_MOUSE_DIALOG_HINT, WGC_STALL_RETRIES, BagFilterTab, GameWindowError
 from test_virtual_hover import FakeFrida
 from wgc_capture import WgcCaptureError
 
@@ -241,7 +241,13 @@ class ModeTests(unittest.TestCase):
                 patch("bag_filter_tab.win32gui.IsIconic", return_value=False):
             with self.assertRaisesRegex(GameWindowError, "hết thời gian"):
                 tab._grab_wgc((1, 2, 3, 4))
-        self.assertEqual(tab._wgc.grab.call_count, 2)
+        self.assertEqual(tab._wgc.grab.call_count, 1 + WGC_STALL_RETRIES)
+        tab._wgc.grab.reset_mock()
+        tab._wgc.grab.side_effect = WgcCaptureError("WGC: vùng yêu cầu nằm ngoài client")
+        with patch("bag_filter_tab.win32gui.IsWindow", return_value=True),                 patch("bag_filter_tab.win32gui.IsIconic", return_value=False):
+            with self.assertRaisesRegex(GameWindowError, "ngoài client"):
+                tab._grab_wgc((1, 2, 3, 4))
+        self.assertEqual(tab._wgc.grab.call_count, 1)  # Lỗi không phải khựng frame thì dừng ngay.
         tab._grab_region = Mock(side_effect=GameWindowError("mất game"))
         with self.assertRaises(GameWindowError):
             tab._is_slot_empty_fast(10, 10)

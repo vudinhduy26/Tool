@@ -29,6 +29,8 @@ WHEEL_DELTA = 120
 VK_BACK = 0x08
 VK_RETURN = 0x0D
 VK_DELETE = 0x2E
+# Hook mất kết nối giữa chừng (Frida tách phiên) thì gắn lại tối đa bấy nhiêu lần trong một phiên.
+MAX_REATTACH = 2
 
 MESSAGE_NAMES = {
     WM_KEYDOWN: "WM_KEYDOWN", WM_KEYUP: "WM_KEYUP", WM_CHAR: "WM_CHAR", WM_MOUSEMOVE: "WM_MOUSEMOVE",
@@ -116,11 +118,28 @@ class CursorlessInput:
         self._scan_code = scan_code
         self._reported: set[str] = set()
         self.last_point: Optional[tuple[int, int]] = None
+        self.reattached = 0
 
     def _aim(self, point) -> tuple[tuple[int, int], tuple[int, int], int]:
         """Đặt vị trí giả của hook đúng điểm; trả (client game, GetCursorPos giả, lParam)."""
         point = (int(point[0]), int(point[1]))
-        client, fake = self.hook.point(self.hwnd, point)
+        try:
+            client, fake = self.hook.point(self.hwnd, point)
+        except Exception as exc:
+            # Chỉ gắn lại khi hook thật sự đã rời game; lỗi khác (điểm ngoài client...) báo lên như cũ.
+            if getattr(self.hook, "attached", True) is not False or self.reattached >= MAX_REATTACH:
+                raise
+            self.reattached += 1
+            self._log(f"{LOG_PREFIX} Mất kết nối hook với game ({exc}). Gắn lại lần {self.reattached}/{MAX_REATTACH} "
+                      "rồi làm lại thao tác này.")
+            try:
+                self.hook.attach(self.hwnd)
+            except Exception as attach_exc:
+                raise CursorlessStepError(
+                    f"Mất kết nối hook với game và gắn lại thất bại: {attach_exc} Đã dừng; hãy kiểm tra game còn mở "
+                    "và chạy lại."
+                ) from attach_exc
+            client, fake = self.hook.point(self.hwnd, point)
         self.last_point = point
         return tuple(client), tuple(fake), lparam_xy(*client)
 
