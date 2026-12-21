@@ -43,7 +43,7 @@ WA_ACTIVE = 1
 WA_INACTIVE = 0
 # Cách gửi click/phím ngầm. Game có thể bỏ click khi tự cho là không active (đã nhận WM_ACTIVATEAPP=0 lúc
 # người dùng bấm sang cửa sổ khác) dù rê ảo vẫn ăn. Nút 'Test click ngầm Sắp xếp' thử lần lượt và lưu cách ăn.
-CLICK_STYLES = ("activate", "send", "plain")
+CLICK_STYLES = ("plain", "activate", "send")
 CLICK_STYLE_LABELS = {
     "activate": "giả kích hoạt game + PostMessage",
     "send": "giả kích hoạt game + SendMessage",
@@ -150,6 +150,17 @@ def default_send(hwnd: int, message: int, wparam: int, lparam: int) -> None:
         )
 
 
+def default_message_point(hwnd: int, point) -> tuple[int, int]:
+    """Tọa độ client VẬT LÝ (tool chạy DPI theo màn hình) cho lParam thông điệp chuột.
+
+    Game không hỗ trợ DPI cao: Windows tự chia lParam của thông điệp gửi tới game theo tỷ lệ DPI. Bấm tay vào
+    Sắp xếp game nhận lParam (1024, 527); gửi tọa độ đã chia sẵn (1026, 522) thì game nhận (684, 348).
+    """
+    import win32gui
+    x, y = win32gui.ScreenToClient(int(hwnd), (int(point[0]), int(point[1])))
+    return int(x), int(y)
+
+
 def default_foreground() -> int:
     return int(ctypes.windll.user32.GetForegroundWindow() or 0)
 
@@ -162,8 +173,10 @@ class CursorlessInput:
                  sleep: Callable[[float], None] = time.sleep,
                  scan_code: Callable[[int], int] = default_scan_code,
                  style: str = "plain", send: Callable[[int, int, int, int], None] = default_send,
-                 clock: Callable[[], float] = time.monotonic, foreground: Callable[[], int] = default_foreground):
+                 clock: Callable[[], float] = time.monotonic, foreground: Callable[[], int] = default_foreground,
+                 message_point: Optional[Callable[[int, tuple[int, int]], tuple[int, int]]] = None):
         self.hook = hook
+        self._message_point = message_point
         self.style = style if style in CLICK_STYLES else "plain"
         self._send_sync = send
         self._clock = clock
@@ -180,7 +193,7 @@ class CursorlessInput:
         self.reattached = 0
 
     def _aim(self, point) -> tuple[tuple[int, int], tuple[int, int], int]:
-        """Đặt vị trí giả của hook đúng điểm; trả (client game, GetCursorPos giả, lParam)."""
+        """Đặt vị trí giả của hook đúng điểm; trả (client game, GetCursorPos giả, lParam theo pixel vật lý)."""
         point = (int(point[0]), int(point[1]))
         try:
             client, fake = self.hook.point(self.hwnd, point)
@@ -200,7 +213,8 @@ class CursorlessInput:
                 ) from attach_exc
             client, fake = self.hook.point(self.hwnd, point)
         self.last_point = point
-        return tuple(client), tuple(fake), lparam_xy(*client)
+        message_point = self._message_point or default_message_point
+        return tuple(client), tuple(fake), lparam_xy(*message_point(self.hwnd, point))
 
     def _send(self, message: int, wparam: int, lparam: int) -> None:
         if self.style == "send":
@@ -328,8 +342,8 @@ class CursorlessInput:
         self._send(WM_MOUSEMOVE, 0, lp)
         self._sleep(0.04)
         delta = WHEEL_DELTA if notches > 0 else -WHEEL_DELTA
-        # lParam của WM_MOUSEWHEEL là tọa độ màn hình theo đơn vị của game, đúng bằng GetCursorPos giả.
-        wheel_lp = lparam_xy(*fake)
+        # lParam của WM_MOUSEWHEEL là tọa độ màn hình; như lParam chuột khác, gửi pixel vật lý để Windows tự quy đổi.
+        wheel_lp = lparam_xy(*point)
         for _ in range(abs(int(notches))):
             self._send(WM_MOUSEWHEEL, wheel_wparam(delta), wheel_lp)
             self._sleep(step_delay)

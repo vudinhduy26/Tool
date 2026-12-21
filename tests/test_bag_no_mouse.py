@@ -19,6 +19,21 @@ from wgc_capture import WgcCaptureError
 HWND = 77
 
 
+REAL_MESSAGE_POINT = bc.default_message_point
+
+
+def setUpModule():
+    # Test không có cửa sổ game thật: lParam lấy như client giả của hook (điểm trừ (100, 50)).
+    global _message_point_patch
+    _message_point_patch = patch("bag_cursorless.default_message_point",
+                                 side_effect=lambda hwnd, p: (p[0] - 100, p[1] - 50))
+    _message_point_patch.start()
+
+
+def tearDownModule():
+    _message_point_patch.stop()
+
+
 def scaled_user32(scale):
     def convert(_hwnd, ref):
         point = ref._obj
@@ -75,7 +90,7 @@ class LParamTests(unittest.TestCase):
 
 
 class ClientCoordinateTests(unittest.TestCase):
-    def test_click_lparam_and_fake_cursor_share_the_logical_client_point(self):
+    def test_fake_cursor_uses_logical_client_and_lparam_the_physical_client_point(self):
         cases = {1.0: ((160, 100), (440, 400)), 1.25: ((200, 125), (320, 300)), 1.5: ((240, 150), (240, 234))}
         target = {1.0: (600, 500), 1.25: (600, 500), 1.5: (600, 501)}
         for scale, (origin, client) in cases.items():
@@ -87,9 +102,12 @@ class ClientCoordinateTests(unittest.TestCase):
                 patch("win_input.win32gui.ClientToScreen", return_value=origin),
             ):
                 hook, api = real_hook()
-                cursorless, posts, log, _ = recorder(hook, verbose=True)
+                cursorless, posts, log, _ = recorder(hook, verbose=True, message_point=REAL_MESSAGE_POINT)
                 cursorless.click(target[scale])
-                lp = (client[1] << 16) | client[0]
+                # Chuột giả (hook) theo client logic; lParam theo client VẬT LÝ vì Windows tự chia lParam theo DPI
+                # khi gửi tới game không hỗ trợ DPI (bấm tay: game nhận (1024, 527); gửi sẵn logic: game nhận (684, 348)).
+                physical = (target[scale][0] - origin[0], target[scale][1] - origin[1])
+                lp = (physical[1] << 16) | physical[0]
                 self.assertEqual(api.calls, [("set_fake", HWND, *client, vh.DEFAULT_TTL_MS),
                                              ("set_key", 1, True), ("set_key", 1, False)])
                 self.assertEqual(posts, [(HWND, bc.WM_MOUSEMOVE, 0, lp), (HWND, bc.WM_LBUTTONDOWN, bc.MK_LBUTTON, lp),
@@ -140,11 +158,12 @@ class MessageOrderTests(unittest.TestCase):
         self.assertEqual(posts[-1][3], bc.lparam_xy(80, 90))
         self.assertEqual(cursorless.last_point, (180, 140))
 
-    def test_wheel_uses_fake_screen_point_in_lparam(self):
+    def test_wheel_lparam_is_the_physical_screen_point(self):
         cursorless, posts, _, _ = recorder()
         cursorless.wheel((300, 200), -2)
         self.assertEqual(posts[0], (HWND, bc.WM_MOUSEMOVE, 0, bc.lparam_xy(200, 150)))
-        self.assertEqual(posts[1:], [(HWND, bc.WM_MOUSEWHEEL, 0xFF880000, bc.lparam_xy(307, 209))] * 2)
+        # Như lParam chuột khác: tọa độ màn hình vật lý (điểm của tool), Windows tự quy đổi cho game.
+        self.assertEqual(posts[1:], [(HWND, bc.WM_MOUSEWHEEL, 0xFF880000, bc.lparam_xy(300, 200))] * 2)
 
     def test_keys_post_down_char_up_after_enabling_fake_focus(self):
         cursorless, posts, _, hook = recorder()

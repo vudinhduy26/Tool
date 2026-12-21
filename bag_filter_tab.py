@@ -2126,8 +2126,9 @@ class BagFilterTab(ttk.Frame):
             _, client = self._game_geometry()
             self._check_coordinates(client, ["bag_grid_region", "sort_btn_point"])
             bag_reg = self._reg(c.bag_grid_region)
-            # Thử lần lượt từng cách click ngầm (cách đã lưu trước), dừng ở cách đầu tiên làm lưới đổi.
-            styles = [c.no_mouse_click_style] + [s for s in CLICK_STYLES if s != c.no_mouse_click_style]
+            # Thử lần lượt từ cách ít can thiệp nhất (PostMessage thường, giống bấm tay nhất), dừng ở cách đầu tiên
+            # làm lưới đổi và lưu cách đó.
+            styles = list(CLICK_STYLES)
             for n, style in enumerate(styles, 1):
                 self._cursorless.style = style
                 self._virtual_hook().trace_start()

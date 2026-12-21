@@ -16,6 +16,21 @@ from wgc_capture import WgcCaptureError
 HWND = 77
 
 
+REAL_MESSAGE_POINT = bc.default_message_point
+
+
+def setUpModule():
+    # Test không có cửa sổ game thật: lParam lấy như client giả của hook (điểm trừ (100, 50)).
+    global _message_point_patch
+    _message_point_patch = patch("bag_cursorless.default_message_point",
+                                 side_effect=lambda hwnd, p: (p[0] - 100, p[1] - 50))
+    _message_point_patch.start()
+
+
+def tearDownModule():
+    _message_point_patch.stop()
+
+
 def make_tab(config):
     tab = object.__new__(BagFilterTab)
     tab.config = config
@@ -241,7 +256,7 @@ class ClickStyleTests(unittest.TestCase):
             path.write_text(json.dumps({"no_mouse_click_style": "send"}), encoding="utf-8")
             self.assertEqual(BagFilterConfig.load(path).no_mouse_click_style, "send")
             path.write_text(json.dumps({"no_mouse_click_style": "xyz"}), encoding="utf-8")
-            self.assertEqual(BagFilterConfig.load(path).no_mouse_click_style, "activate")
+            self.assertEqual(BagFilterConfig.load(path).no_mouse_click_style, "plain")
 
 
 class SortStyleProbeTests(unittest.TestCase):
@@ -283,13 +298,14 @@ class SortStyleProbeTests(unittest.TestCase):
         return tab, [c.args[0] for c in tab._log.call_args_list]
 
     def test_tries_styles_in_order_and_saves_the_first_that_sorts(self):
-        tab, logs = self.run_probe("send")
+        tab, logs = self.run_probe("activate")
         tried = [line for line in logs if "Cách " in line and "chênh lệch" in line]
         self.assertEqual(len(tried), 2)
+        self.assertIn("'PostMessage thường'", tried[0])  # Cách ít can thiệp nhất thử trước.
         self.assertIn("KHÔNG đổi", tried[0])
         self.assertIn("peek WM_LBUTTONDOWN×1", tried[0])
         self.assertIn("NHẬN click", tried[1])
-        self.assertEqual(tab.config.no_mouse_click_style, "send")
+        self.assertEqual(tab.config.no_mouse_click_style, "activate")
         tab.config.save.assert_called_once()
 
     def test_reports_when_no_style_works(self):
@@ -299,7 +315,7 @@ class SortStyleProbeTests(unittest.TestCase):
         self.assertTrue(any("peek WM_LBUTTONDOWN" in line for line in logs))
         self.assertEqual(len(list(Path(self.logs_dir).glob("trace_click_ngam_*.json"))), 3)
         self.assertIn("Cả 3 cách đều không", logs[-1])
-        self.assertEqual(tab.config.no_mouse_click_style, "activate")
+        self.assertEqual(tab.config.no_mouse_click_style, "plain")
         tab.config.save.assert_not_called()
 
 
