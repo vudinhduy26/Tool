@@ -39,6 +39,7 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
 | **Tab 3 — Tẩy Luyện Vũ Khí** | `F9` | `F10` hoặc `ESC` |
 
 > **Thanh công cụ trên cùng:**
+> - **`🎮 Game`**: chọn đúng game khi mở nhiều cửa sổ `xajh.exe`. Hộp chọn liệt kê PID, tiêu đề cửa sổ, khung và đường dẫn exe; có thể chọn dòng, gõ PID, hoặc bấm **Lấy game dưới chuột (3 giây)** rồi đưa chuột lên cửa sổ game. Cả 3 tab (hook rê ảo, cửa sổ, chụp WGC, click ngầm, căn cửa sổ) dùng đúng game đã chọn. Lựa chọn lưu ở `game_target.json`; khi game mở lại với PID mới, tool nhận lại game có cùng đường dẫn exe nếu chỉ có một game như vậy. Đã chọn mà không thấy game thì tool báo lỗi, không bao giờ chuyển sang game khác. **Tự dò (bỏ chọn)** quay về cách cũ (lấy `xajh.exe` đầu tiên).
 > - **`🧲 Căn giữa game`**: Đưa cửa sổ game `xajh.exe` về chính giữa màn hình hiện tại.
 > - **`📌 Lưu vị trí game`**: Lưu lại kích thước/vị trí cửa sổ game hiện tại nếu muốn.
 

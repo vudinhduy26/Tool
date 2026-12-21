@@ -269,7 +269,25 @@ WINDOW_LAYOUT_PATH = Path(__file__).resolve().parent / "window_layout.json"
 DEFAULT_REF_CLIENT_RECT = (240, 131, 1440, 900)
 
 
+# Game mặc định cho các chỗ chưa nhận game riêng (app đặt khi khởi động). Đã chọn PID mà không thấy game
+# thì trả None, không rơi sang game khác.
+_default_game_target = None
+
+
+def set_default_game_target(target) -> None:
+    global _default_game_target
+    _default_game_target = target
+
+
 def find_tngh_game_hwnd() -> Optional[int]:
+    """Cửa sổ game đang chọn (PID ở thanh trên cùng), hoặc tự dò như cũ khi chưa chọn."""
+    target = _default_game_target
+    if target is not None and target.selected:
+        return target.resolve_hwnd()
+    return auto_detect_tngh_game_hwnd()
+
+
+def auto_detect_tngh_game_hwnd() -> Optional[int]:
     """
     Tìm chính xác cửa sổ client game Tiếu Ngạo Giang Hồ (xajh.exe).
     Tuyệt đối KHÔNG nhận nhầm File Explorer, Chrome, Antigravity, Zalo, Teams... dù tiêu đề có chữ TNGH.

@@ -225,9 +225,12 @@ class TuLinhTab(ttk.Frame):
         root: tk.Tk,
         ocr: VietnameseOCREngine,
         on_before_start: Optional[Callable[[], None]] = None,
+        game_target=None,
     ) -> None:
         super().__init__(parent, padding=8)
         self.root = root
+        # Game tab này điều khiển (PID/HWND); None = game mặc định của tool.
+        self.game_target = game_target
         self.ocr = ocr
         self._on_before_start = on_before_start
         self.config = TuLinhConfig.load()
@@ -849,9 +852,9 @@ class TuLinhTab(ttk.Frame):
 
         self._pick("region", cb)
 
-    @staticmethod
-    def _find_game_hwnd() -> Optional[int]:
-        return find_tngh_game_hwnd()
+    def _find_game_hwnd(self) -> Optional[int]:
+        target = getattr(self, "game_target", None)
+        return target.resolve_hwnd() if target is not None else find_tngh_game_hwnd()
 
     def _find_template_on_screen(
         self, template_path: Path, threshold: float = 0.76
@@ -1296,6 +1299,12 @@ class TuLinhTab(ttk.Frame):
             return
         if not any(r.enabled for r in prof.rules):
             messagebox.showwarning("Thiếu điều kiện", f"Vui lòng bật ít nhất 1 dòng OPT cho {self._active_item_name()}.")
+            return
+        if not self._find_game_hwnd():
+            target = getattr(self, "game_target", None)
+            where = target.describe() if target is not None else "xajh.exe"
+            messagebox.showwarning("Không thấy game", f"Không thấy cửa sổ game ({where}). Hãy mở game hoặc chọn lại "
+                                                      "ở nút 🎮 trên cùng.")
             return
 
         if self._on_before_start:

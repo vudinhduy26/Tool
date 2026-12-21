@@ -140,11 +140,16 @@ class BagFilterTab(ttk.Frame):
         root: tk.Tk,
         ocr: VietnameseOCREngine,
         on_before_start: Optional[Callable[[], None]] = None,
+        game_target=None,
     ) -> None:
         super().__init__(parent, padding=8)
         self.root = root
         self.ocr = ocr
         self._on_before_start = on_before_start
+        # Game tab này điều khiển (PID/HWND + khóa phiên hook); None = game mặc định của tool.
+        self.game_target = game_target
+        if game_target is not None:
+            self._session_lock = game_target.session_lock
         self.config = BagFilterConfig.load()
         self.config.migrate_coordinates(load_ref_client_rect())
 
@@ -1404,7 +1409,8 @@ class BagFilterTab(ttk.Frame):
     # ---------------- Background / Foreground Unified Input ----------------
 
     def _resolve_game_hwnd(self) -> Optional[int]:
-        return find_tngh_game_hwnd()
+        target = getattr(self, "game_target", None)
+        return target.resolve_hwnd() if target is not None else find_tngh_game_hwnd()
 
     def _use_bg(self) -> Optional[int]:
         if not self.config.background_mode:
