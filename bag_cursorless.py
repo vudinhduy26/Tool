@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from ctypes import wintypes
 from typing import Callable, Optional
 
@@ -75,6 +77,10 @@ MESSAGE_NAMES = {
 
 class CursorlessStepError(RuntimeError):
     pass
+
+
+# Mỗi lúc chỉ một phiên hook + WGC trong cả tool (Túi B và Tứ Linh dùng chung một tiến trình game).
+SESSION_LOCK = threading.Lock()
 
 
 def wgc_problem() -> str:
@@ -395,3 +401,32 @@ class CursorlessInput:
     def type_number(self, text: str, focus_point) -> str:
         self.clear_number(focus_point)
         return self.type_digits(text, focus_point)
+
+
+@contextmanager
+def cursorless_session(hook, hwnd: int, client, log: Callable[[str], None], label: str, open_wgc, *,
+                       verbose: bool = False, style="plain", lock=SESSION_LOCK):
+    """Gắn hook + mở WGC cho HWND game trên luồng hiện tại; trả (CursorlessInput, WGC). Luôn gỡ hook khi thoát."""
+    if not lock.acquire(blocking=False):
+        raise ValueError(f"{label} Đang có một phiên Không chiếm chuột khác chạy; hãy đợi nó xong.")
+    try:
+        try:
+            hook.attach(hwnd)
+        except Exception as exc:
+            raise ValueError(f"{label} Gắn rê ảo thất bại, chưa thao tác gì trong game. {exc}") from exc
+        with open_wgc(hwnd, client) as wgc:
+            cursorless = CursorlessInput(hook, hwnd, log, verbose=verbose, style=style)
+            log(f"{LOG_PREFIX} {label} HWND={hwnd} client={client} px: rê ảo bằng hook, click/phím bằng "
+                f"{CLICK_STYLE_LABELS[cursorless.style]}, chụp WGC. Không đụng chuột thật, không cần game ở tiền cảnh.")
+            try:
+                yield cursorless, wgc
+            finally:
+                try:
+                    cursorless.deactivate()
+                except Exception as exc:
+                    log(f"{LOG_PREFIX} deactivate: {exc}")
+    finally:
+        try:
+            hook.detach(f"Xong {label}")
+        finally:
+            lock.release()

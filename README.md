@@ -134,6 +134,18 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 - Bấm **`Test OCR`** để kiểm tra tool tự trỏ chuột vào ô Tứ Linh, đợi tooltip hiện và cắt riêng **5 dòng OPT xanh lá** (tự bỏ dòng xanh dương cố định `Thể Phách + 142 / Căn Cốt + 142`, bỏ ngọc khảm và bỏ bảng `Thuộc tính bộ` bên phải).
 - Bấm **`BẮT ĐẦU TỨ LINH (F5)`** để chạy tự động cả 4 linh! Khi trúng món nào, tool sẽ kêu bíp, tự lưu ảnh vào thư mục `matches/` rồi tự click phải sang món kế tiếp.
 
+### Bước 3 (thử nghiệm): Không chiếm chuột (rê ảo + click ngầm + WGC)
+> **Rủi ro tài khoản:** giống Túi B và tab Vũ Khí, chế độ này gắn Frida vào `xajh.exe` (có Perfect Protector). Chỉ dùng trên game/server bạn tự quản lý. Cần cài `requirements-hook.txt` và `requirements-wgc.txt`, chạy tool cùng mức quyền Admin với game.
+
+- Tích **`Không chiếm chuột (rê ảo + click ngầm + WGC)`** ở khung **Tốc độ, OCR & Tự nhường chuột** (mặc định tắt). Cơ chế dùng chung với Túi B: rê vào ô Tứ Linh bằng vị trí giả của hook; click **Rèn lại**, **Xác nhận**, chuột phải chọn món, kéo bảng bằng `PostMessage`; phím `B` bằng `WM_KEYDOWN/WM_CHAR/WM_KEYUP`; mọi ảnh chụp (tooltip, tìm tiêu đề Túi B/Nâng cấp) bằng WGC theo HWND game. Tool không ẩn mình, không đưa game lên trước, bỏ **Tự nhường chuột**.
+- Khi chế độ đang bật, các nút **`Test OCR`**, **`Test mở Đúc lại`**, **`Test Click`** chạy ngầm, mỗi nút gắn hook rồi gỡ khi xong. Thử theo thứ tự đó trước khi chạy F5. Lưu ý **`Test Click`** bấm Rèn lại thật một lần, như khi tắt chế độ.
+- Khi game không nhận một bước ngầm, tool dừng thay vì tẩy mù:
+  - Trước mỗi lần đọc, chuột ảo đứng ở nút Rèn lại để chụp ảnh nền, rồi mới rê vào ô món. Rê 3 lần mà tooltip không đổi thì tool dừng và không bấm Rèn lại nữa.
+  - Click ngầm Rèn lại 3 lần liền mà OPT đọc được không đổi thì tool dừng (game có thể không nhận click, đang hiện hộp xác nhận hoặc hết nguyên liệu).
+  - Bấm phím B ngầm mà không thấy Túi B, hoặc click ngầm Cấp T.Bị → Truyền Kỳ → Đúc lại mà không thấy bảng Nâng cấp trang bị, thì tool dừng trước khi bấm Rèn lại.
+  - Chuột thật nằm trên cửa sổ game thì tool tạm không rê/đọc/bấm Rèn lại cho tới khi chuột rời đi.
+- Chế độ này dùng chung một phiên hook với Túi B: đang chạy F7 không chiếm chuột thì không bấm thử/chạy được Tứ Linh không chiếm chuột, và ngược lại.
+
 ---
 
 ## 5. Hướng dẫn Tab 3: Tẩy Luyện Vũ Khí (`F9` / `F10`)

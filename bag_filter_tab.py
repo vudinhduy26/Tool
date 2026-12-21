@@ -36,7 +36,7 @@ from matcher import (
     match_skill_name, split_skill_name,
 )
 from bag_tooltip import tooltip_regions
-from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, CursorlessInput, wgc_problem
+from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
@@ -146,7 +146,7 @@ class BagFilterTab(ttk.Frame):
     _cursorless: Optional[CursorlessInput] = None
     _wgc = None
     # Mỗi lúc chỉ một phiên hook + WGC (chạy F7 hoặc một nút thử).
-    _session_lock = threading.Lock()
+    _session_lock = SESSION_LOCK
 
     def __init__(
         self,
@@ -1399,38 +1399,17 @@ class BagFilterTab(ttk.Frame):
         problem = frida_problem() or wgc_problem()
         if problem:
             raise ValueError(f"{label} Chưa dùng được chế độ Không chiếm chuột: {problem}")
-        if not self._session_lock.acquire(blocking=False):
-            raise ValueError(f"{label} Đang có một phiên Không chiếm chuột khác chạy; hãy đợi nó xong.")
-        hook = None
-        try:
-            hwnd, client = self._game_geometry()
-            self._check_game_window(hwnd)
-            hook = self._virtual_hook()
+        hwnd, client = self._game_geometry()
+        self._check_game_window(hwnd)
+        with cursorless_session(self._virtual_hook(), hwnd, client, self._log_from_thread, label,
+                                    open_wgc_window, verbose=verbose, style=self.config.no_mouse_click_style,
+                                    lock=self._session_lock) as (cursorless, wgc):
+            self._cursorless, self._wgc = cursorless, wgc
             try:
-                hook.attach(hwnd)
-            except Exception as exc:
-                raise ValueError(f"{label} Gắn rê ảo thất bại, chưa thao tác gì trong game. {exc}") from exc
-            with open_wgc_window(hwnd, client) as wgc:
-                self._wgc = wgc
-                self._cursorless = CursorlessInput(hook, hwnd, self._log_from_thread, verbose=verbose,
-                                                   style=self.config.no_mouse_click_style)
-                self._log_from_thread(
-                    f"{LOG_PREFIX} {label} HWND={hwnd} client={client} px: rê ảo bằng hook, click/phím "
-                    f"'{CLICK_STYLE_LABELS[self._cursorless.style]}', chụp WGC. Không đụng chuột thật, không cần "
-                    "game ở tiền cảnh."
-                )
-                yield self._cursorless
-        finally:
-            if self._cursorless is not None:
-                try:
-                    self._cursorless.deactivate()
-                except Exception as exc:
-                    self._log_from_thread(f"{LOG_PREFIX} Trả trạng thái không active cho game lỗi: {exc}")
-            self._cursorless = None
-            self._wgc = None
-            if hook is not None:
-                hook.detach(f"Xong {label}")
-            self._session_lock.release()
+                yield cursorless
+            finally:
+                self._cursorless = None
+                self._wgc = None
 
     def _grab_wgc(self, reg: Tuple[int, int, int, int]) -> Image.Image:
         bounds = tuple(int(v) for v in reg)
