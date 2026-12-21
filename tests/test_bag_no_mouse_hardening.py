@@ -1,4 +1,6 @@
+import tempfile
 import threading
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
@@ -255,6 +257,14 @@ class SortStyleProbeTests(unittest.TestCase):
         state = {"sorted": False, "msgs": {}}
         hook = Mock()
         hook.stats.side_effect = lambda: {"msgs": dict(state["msgs"]), "buttonQueries": 0}
+        hook.trace_stop.return_value = {"events": [[5, "peek", 513, {"message": 513, "hwnd": HWND, "wParam": 1,
+                                                                     "lParam": 0, "pt": [1, 2]}]], "calls": {}}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.logs_dir = tmp.name
+        logs_patch = patch("bag_filter_tab.LOGS_DIR", Path(tmp.name))
+        logs_patch.start()
+        self.addCleanup(logs_patch.stop)
         tab._virtual_hook = Mock(return_value=hook)
 
         def click(x, y):
@@ -274,7 +284,7 @@ class SortStyleProbeTests(unittest.TestCase):
 
     def test_tries_styles_in_order_and_saves_the_first_that_sorts(self):
         tab, logs = self.run_probe("send")
-        tried = [line for line in logs if "Cách " in line]
+        tried = [line for line in logs if "Cách " in line and "chênh lệch" in line]
         self.assertEqual(len(tried), 2)
         self.assertIn("KHÔNG đổi", tried[0])
         self.assertIn("peek WM_LBUTTONDOWN×1", tried[0])
@@ -284,10 +294,59 @@ class SortStyleProbeTests(unittest.TestCase):
 
     def test_reports_when_no_style_works(self):
         tab, logs = self.run_probe("none")
-        self.assertEqual(len([line for line in logs if "Cách " in line]), 3)
+        self.assertEqual(len([line for line in logs if "Cách " in line and "chênh lệch" in line]), 3)
+        self.assertEqual(len([line for line in logs if "Ghi vết:" in line]), 3)
+        self.assertTrue(any("peek WM_LBUTTONDOWN" in line for line in logs))
+        self.assertEqual(len(list(Path(self.logs_dir).glob("trace_click_ngam_*.json"))), 3)
         self.assertIn("Cả 3 cách đều không", logs[-1])
         self.assertEqual(tab.config.no_mouse_click_style, "activate")
         tab.config.save.assert_not_called()
+
+
+class TraceTests(unittest.TestCase):
+    def test_format_trace_shows_order_values_and_cursor_near_button_events(self):
+        trace = {"events": [
+            [0, "GetCursorPos", "", [10, 10]],
+            [500, "GetCursorPos", "", [1139, 609]],
+            [520, "GetAsyncKeyState", 1, 0x8001],
+            [521, "peek", 513, {"hwnd": HWND, "message": 513, "wParam": 1, "lParam": (522 << 16) | 1026,
+                                "pt": [1139, 609]}],
+            [522, "ScreenToClient", "", [[1139, 609], [1026, 522]]],
+            [5000, "ScreenToClient", "", [[1, 1], [0, 0]]],
+            [640, "GetAsyncKeyState", 1, 0],
+        ], "calls": {"GetAsyncKeyState": 300, "PeekMessageW": 900}}
+        lines = vh.format_trace(trace)
+        self.assertIn("GetAsyncKeyState×300", lines[0])
+        self.assertEqual(lines[1], "  +520ms GetAsyncKeyState(nút trái)=0x8001 | GetCursorPos=(1139, 609)")
+        self.assertIn("peek WM_LBUTTONDOWN", lines[2])
+        self.assertIn("lParam=(1026, 522) pt=(1139, 609)", lines[2])
+        self.assertIn("ScreenToClient (1139, 609) → (1026, 522)", lines[3])
+        self.assertFalse(any("(1, 1)" in line for line in lines))  # Xa sự kiện nút: không in.
+
+    def test_record_real_mouse_only_traces_without_faking(self):
+        tab = make_tab(BagFilterConfig(no_mouse_mode=True, sort_btn_point=(0.5, 0.5)))
+        tab._confirm_no_mouse = Mock(return_value=True)
+        tab._game_geometry = Mock(return_value=(HWND, (0, 0, 1000, 800)))
+        tab._check_game_window = Mock()
+        tab._pt = Mock(return_value=(500, 400))
+        tab.sync_ui_to_config = Mock()
+        tab._running = False
+        hook = Mock()
+        hook.trace_stop.return_value = {"events": [[100, "GetAsyncKeyState", 1, 0x8000]], "calls": {}}
+        tab._virtual_hook = Mock(return_value=hook)
+        tab._stop_event.wait = Mock(return_value=False)
+        with tempfile.TemporaryDirectory() as tmp, patch("bag_filter_tab.LOGS_DIR", Path(tmp)),                 patch("bag_filter_tab.threading.Thread", side_effect=lambda target, daemon: Mock(start=target)):
+            tab._record_real_mouse()
+            self.assertEqual(len(list(Path(tmp).glob("trace_chuot_that_*.json"))), 1)
+        hook.attach.assert_called_once_with(HWND)
+        hook.set_target.assert_called_once_with(HWND)
+        hook.set_fake.assert_not_called()
+        hook.point.assert_not_called()
+        hook.detach.assert_called_once()
+        logs = [c.args[0] for c in tab._log.call_args_list]
+        self.assertTrue(any("(500, 400)" in line for line in logs))
+        self.assertTrue(any("GetAsyncKeyState(nút trái)=0x8000" in line for line in logs))
+        self.assertFalse(tab._session_lock.locked())
 
 
 if __name__ == "__main__":

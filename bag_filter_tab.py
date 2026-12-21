@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import datetime
+import json
+from pathlib import Path
 import re
 import threading
 import time
@@ -34,7 +36,7 @@ from matcher import (
 )
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLICK_STYLE_LABELS, CLICK_STYLES, LOG_PREFIX, NO_MOUSE_LABEL, CursorlessInput, wgc_problem
-from virtual_hover import VirtualHoverHook, describe_messages, frida_problem, message_delta
+from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
 from ocr_engine import VietnameseOCREngine
@@ -86,6 +88,8 @@ class GameWindowError(ValueError):
 
 # Game khựng (đổi cảnh, lag) thì WGC chờ frame mới thêm bấy nhiêu lần (~0.85s mỗi lần) trước khi dừng.
 WGC_STALL_RETRIES = 4
+# Thời gian ghi vết khi người dùng bấm Sắp xếp bằng chuột thật (nút 'Ghi chuột thật').
+REAL_MOUSE_RECORD_SECONDS = 5.0
 # Bỏ qua tối đa bấy nhiêu ô liên tiếp mà rê ảo không làm tooltip đổi rồi dừng hẳn.
 NO_MOUSE_MAX_UNCONFIRMED = 3
 NO_MOUSE_DIALOG_HINT = (" Nếu game đang hiện hộp xác nhận Hủy, hãy bấm Hủy/Không (KHÔNG bấm Đồng ý hay Enter)"
@@ -571,6 +575,7 @@ class BagFilterTab(ttk.Frame):
                    command=lambda: self._test_first_slot(no_mouse=True)).pack(side=tk.LEFT, padx=(0, 3))
         ttk.Button(nm_tests, text="Test click ngầm Sắp xếp", command=self._test_no_mouse_sort).pack(side=tk.LEFT, padx=3)
         ttk.Button(nm_tests, text="Test chuyển ô ngầm", command=self._test_no_mouse_move).pack(side=tk.LEFT, padx=3)
+        ttk.Button(nm_tests, text="Ghi chuột thật (5s)", command=self._record_real_mouse).pack(side=tk.LEFT, padx=3)
 
         s3 = ttk.Frame(spd)
         s3.pack(fill=tk.X, pady=(3, 0))
@@ -2125,6 +2130,7 @@ class BagFilterTab(ttk.Frame):
             styles = [c.no_mouse_click_style] + [s for s in CLICK_STYLES if s != c.no_mouse_click_style]
             for n, style in enumerate(styles, 1):
                 self._cursorless.style = style
+                self._virtual_hook().trace_start()
                 stats_before = self._virtual_hook().stats()
                 before_usage = self._read_bag_usage(bag_reg)
                 before_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
@@ -2136,6 +2142,7 @@ class BagFilterTab(ttk.Frame):
                 after_filled = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
                 after_usage = self._read_bag_usage(bag_reg)
                 stats_after = self._virtual_hook().stats()
+                trace = self._virtual_hook().trace_stop()
                 diff = float(np.mean(np.abs(after - before)))
                 changed = diff >= 3.0 or after_filled != before_filled
                 seen = describe_messages(message_delta(stats_before.get("msgs"), stats_after.get("msgs")))
@@ -2151,6 +2158,7 @@ class BagFilterTab(ttk.Frame):
                     f"{seen or 'không thấy thông điệp nào'}; game hỏi nút chuột {asked} lần (GetAsyncKeyState "
                     f"{asked_async}, GetKeyState {asked - asked_async}), thấy nút giả đang nhấn {pressed_seen} lần."
                 )
+                self._log_trace(f"{label} Cách {n}", f"click_ngam_{style}", trace)
                 if changed:
                     c.no_mouse_click_style = style
                     self.root.after(0, c.save)
@@ -2164,6 +2172,71 @@ class BagFilterTab(ttk.Frame):
             )
 
         self._start_no_mouse_test(label, sort)
+
+    def _save_trace(self, name: str, trace: dict) -> Path:
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        path = LOGS_DIR / f"trace_{name}_{datetime.datetime.now():%Y%m%d_%H%M%S}.json"
+        path.write_text(json.dumps(trace, ensure_ascii=False, indent=1), encoding="utf-8")
+        return path
+
+    def _log_trace(self, label: str, name: str, trace: dict) -> None:
+        """Ghi tóm tắt ghi vết vào nhật ký và bản đầy đủ vào logs/ để so chuột thật với click ngầm."""
+        try:
+            path = self._save_trace(name, trace)
+        except OSError as exc:
+            path = f"(không lưu được: {exc})"
+        lines = format_trace(trace)
+        self._log_from_thread(f"{label} {lines[0]} → {path}")
+        for line in lines[1:]:
+            self._log_from_thread(f"{label}{line}")
+
+    def _record_real_mouse(self) -> None:
+        """Ghi lại game nhận gì khi người dùng bấm Sắp xếp bằng chuột THẬT, để so với click ngầm."""
+        self.sync_ui_to_config()
+        c = self.config
+        if self._running:
+            messagebox.showwarning(NO_MOUSE_LABEL, "Hãy dừng lọc Túi B trước khi ghi.", parent=self.root)
+            return
+        if not self._confirm_no_mouse():
+            return
+        label = "[Ghi chuột thật]"
+        self._stop_event.clear()
+        target = ""
+        if c.sort_btn_point:
+            try:
+                target = f" Nút Sắp xếp ở {self._pt(c.sort_btn_point)} px màn hình."
+            except ValueError:
+                target = ""
+        self._log(f"{label} Trong {REAL_MOUSE_RECORD_SECONDS:g} giây tới, hãy bấm nút Sắp xếp trong game bằng chuột "
+                  f"thật đúng 1 lần (bấm vào game trước nếu cần).{target} Hook chỉ ghi, không giả gì.")
+
+        def worker() -> None:
+            hook = None
+            locked = False
+            try:
+                hwnd, client = self._game_geometry()
+                self._check_game_window(hwnd)
+                if not self._session_lock.acquire(blocking=False):
+                    raise ValueError("Đang có một phiên Không chiếm chuột khác chạy; hãy đợi nó xong.")
+                locked = True
+                hook = self._virtual_hook()
+                hook.attach(hwnd)
+                hook.set_target(hwnd)
+                hook.trace_start()
+                self._log_from_thread(f"{label} Đang ghi HWND={hwnd} client={client} px...")
+                self._stop_event.wait(REAL_MOUSE_RECORD_SECONDS)
+                trace = hook.trace_stop()
+                self._log_trace(label, "chuot_that", trace)
+                self._log_from_thread(f"{label} Xong. Hãy bấm 'Test click ngầm Sắp xếp' để có ghi vết click ngầm so sánh.")
+            except Exception as exc:
+                self._log_from_thread(f"⚠ {label} {exc}")
+            finally:
+                if hook is not None:
+                    hook.detach(f"Xong {label}")
+                if locked:
+                    self._session_lock.release()
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _test_no_mouse_move(self) -> None:
         self.sync_ui_to_config()
