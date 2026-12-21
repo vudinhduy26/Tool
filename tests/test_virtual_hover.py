@@ -24,6 +24,10 @@ class FakeApi:
         self.hits += 1
         return [1000 + x, 2000 + y]
 
+    def set_key(self, vk, down):
+        self.calls.append(("set_key", vk, down))
+        return True
+
     def clear(self):
         self.calls.append(("clear",))
         return True

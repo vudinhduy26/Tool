@@ -116,5 +116,63 @@ class NoRealMouseFallbackTests(unittest.TestCase):
             mock.assert_not_called()
 
 
+class FakeButtonStateTests(unittest.TestCase):
+    """Game đọc nút/phím bằng GetAsyncKeyState/GetKeyState: hook phải báo đang nhấn suốt lúc DOWN→UP."""
+
+    def record(self):
+        order = []
+        hook = Mock(attached=True)
+        hook.point.side_effect = lambda hwnd, p: ((p[0] - 100, p[1] - 50), (p[0], p[1]))
+        hook.set_key.side_effect = lambda vk, down: order.append(("key", vk, down))
+        sleeps = []
+        cursorless = bc.CursorlessInput(hook, HWND, Mock(), post=lambda h, m, w, l: order.append(m),
+                                        sleep=lambda s: sleeps.append(s) or order.append(("sleep", s)),
+                                        scan_code=lambda vk: 0x30)
+        return cursorless, order
+
+    def test_click_holds_fake_left_button_between_down_and_up(self):
+        cursorless, order = self.record()
+        cursorless.click((300, 200))
+        self.assertEqual(order, [bc.WM_MOUSEMOVE, ("sleep", bc.SETTLE), ("key", bc.VK_LBUTTON, True),
+                                 bc.WM_LBUTTONDOWN, ("sleep", bc.CLICK_HOLD), bc.WM_LBUTTONUP,
+                                 ("sleep", bc.RELEASE), ("key", bc.VK_LBUTTON, False)])
+        cursorless, order = self.record()
+        cursorless.right_click((300, 200))
+        self.assertIn(("key", bc.VK_RBUTTON, True), order)
+        self.assertLess(order.index(("key", bc.VK_RBUTTON, True)), order.index(bc.WM_RBUTTONDOWN))
+        self.assertGreater(order.index(("key", bc.VK_RBUTTON, False)), order.index(bc.WM_RBUTTONUP))
+
+    def test_drag_keeps_left_button_down_for_every_move(self):
+        cursorless, order = self.record()
+        cursorless.drag((100, 100), (180, 140), steps=4)
+        down, up = order.index(("key", bc.VK_LBUTTON, True)), order.index(("key", bc.VK_LBUTTON, False))
+        moves = [i for i, item in enumerate(order) if item == bc.WM_MOUSEMOVE]
+        self.assertLess(moves[0], down)  # Rê tới ô nguồn trước khi nhấn.
+        self.assertTrue(all(down < i < up for i in moves[1:]))
+        self.assertLess(order.index(bc.WM_LBUTTONUP), up)
+
+    def test_keys_are_held_and_typed_slowly_enough_for_a_frame(self):
+        cursorless, order = self.record()
+        cursorless.type_number("100", (300, 200))
+        digit_one = order.index(("key", ord("1"), True))
+        self.assertEqual(order[digit_one + 1:digit_one + 5],
+                         [bc.WM_KEYDOWN, bc.WM_CHAR, ("sleep", bc.KEY_HOLD), bc.WM_KEYUP])
+        self.assertEqual(order[digit_one + 5], ("key", ord("1"), False))
+        self.assertEqual(order.count(("key", ord("0"), True)), 2)
+
+    def test_button_is_released_even_if_posting_fails(self):
+        hook = Mock(attached=True)
+        hook.point.return_value = ((1, 1), (1, 1))
+
+        def post(h, m, w, l):
+            if m == bc.WM_LBUTTONUP:
+                raise bc.CursorlessStepError("PostMessage thất bại")
+
+        cursorless = bc.CursorlessInput(hook, HWND, Mock(), post=post, sleep=lambda s: None)
+        with self.assertRaises(bc.CursorlessStepError):
+            cursorless.click((5, 5))
+        self.assertEqual(hook.set_key.call_args_list[-1].args, (bc.VK_LBUTTON, False))
+
+
 if __name__ == "__main__":
     unittest.main()

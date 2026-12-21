@@ -31,6 +31,16 @@ VK_RETURN = 0x0D
 VK_DELETE = 0x2E
 # Hook mất kết nối giữa chừng (Frida tách phiên) thì gắn lại tối đa bấy nhiêu lần trong một phiên.
 MAX_REATTACH = 2
+VK_LBUTTON = 0x01
+VK_RBUTTON = 0x02
+# Game đọc chuột/phím theo từng frame (GetAsyncKeyState/GetKeyState), kể cả khi chạy nền và vẽ chậm:
+# mỗi trạng thái (đã rê tới, đang nhấn, đã nhả) phải giữ đủ lâu để game kịp thấy ít nhất một frame.
+SETTLE = 0.08       # Rê tới điểm rồi đợi game cập nhật nút/ô đang trỏ trước khi nhấn.
+CLICK_HOLD = 0.10   # Giữ nút chuột giả.
+RELEASE = 0.06      # Sau khi nhả, giữ chuột giả tại chỗ để game xử lý lượt nhả.
+DRAG_STEP = 0.035
+KEY_HOLD = 0.05
+KEY_GAP = 0.06
 
 MESSAGE_NAMES = {
     WM_KEYDOWN: "WM_KEYDOWN", WM_KEYUP: "WM_KEYUP", WM_CHAR: "WM_CHAR", WM_MOUSEMOVE: "WM_MOUSEMOVE",
@@ -146,6 +156,22 @@ class CursorlessInput:
     def _send(self, message: int, wparam: int, lparam: int) -> None:
         self._post(self.hwnd, message, wparam, lparam)
 
+    def _set_key(self, vk: int, down: bool) -> None:
+        # PostMessage không đổi trạng thái phím của Windows; hook trả game đúng nút/phím đang nhấn giả.
+        set_key = getattr(self.hook, "set_key", None)
+        if set_key is not None:
+            set_key(vk, down)
+
+    def _press(self, vk: int, down_message: int, up_message: int, wparam: int, lp: int, hold: float) -> None:
+        self._set_key(vk, True)
+        try:
+            self._send(down_message, wparam, lp)
+            self._sleep(hold)
+            self._send(up_message, 0, lp)
+            self._sleep(RELEASE)
+        finally:
+            self._set_key(vk, False)
+
     def _report(self, kind: str, text: str) -> str:
         # Khi chạy cả vòng chỉ ghi lần đầu mỗi loại thao tác để log gọn; nút thử ghi mọi bước.
         if self.verbose or kind not in self._reported:
@@ -163,43 +189,44 @@ class CursorlessInput:
         self._send(WM_MOUSEMOVE, 0, lp)
         return self._report("move", f"Rê HWND={self.hwnd} {self._where(point, client, fake, lp)}")
 
-    def click(self, point, hold: float = 0.035) -> str:
+    def click(self, point, hold: float = CLICK_HOLD) -> str:
         client, fake, lp = self._aim(point)
         self._send(WM_MOUSEMOVE, 0, lp)
-        self._sleep(0.015)
-        self._send(WM_LBUTTONDOWN, MK_LBUTTON, lp)
-        self._sleep(hold)
-        self._send(WM_LBUTTONUP, 0, lp)
+        self._sleep(SETTLE)
+        self._press(VK_LBUTTON, WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON, lp, hold)
         return self._report("click", f"Click trái HWND={self.hwnd} {self._where(point, client, fake, lp)}")
 
-    def right_click(self, point, hold: float = 0.03) -> str:
+    def right_click(self, point, hold: float = CLICK_HOLD) -> str:
         client, fake, lp = self._aim(point)
         self._send(WM_MOUSEMOVE, 0, lp)
-        self._sleep(0.015)
-        self._send(WM_RBUTTONDOWN, MK_RBUTTON, lp)
-        self._sleep(hold)
-        self._send(WM_RBUTTONUP, 0, lp)
+        self._sleep(SETTLE)
+        self._press(VK_RBUTTON, WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON, lp, hold)
         return self._report("right", f"Click phải HWND={self.hwnd} {self._where(point, client, fake, lp)}")
 
-    def drag(self, start, end, steps: int = 8, hold: float = 0.04) -> str:
+    def drag(self, start, end, steps: int = 8, hold: float = CLICK_HOLD) -> str:
         steps = max(2, int(steps))
         client1, fake1, lp1 = self._aim(start)
         self._send(WM_MOUSEMOVE, 0, lp1)
-        self._sleep(0.03)
-        self._send(WM_LBUTTONDOWN, MK_LBUTTON, lp1)
-        self._sleep(hold)
+        self._sleep(SETTLE)
         lp = lp1
         client2 = fake2 = None
-        for i in range(1, steps + 1):
-            # Nội suy theo pixel màn hình của tool; mỗi bước kéo vị trí giả theo cùng điểm.
-            step = (int(round(start[0] + (end[0] - start[0]) * i / steps)),
-                    int(round(start[1] + (end[1] - start[1]) * i / steps)))
-            client2, fake2, lp = self._aim(step)
-            self._send(WM_MOUSEMOVE, MK_LBUTTON, lp)
-            self._sleep(0.015)
-        self._sleep(hold)
-        self._send(WM_LBUTTONUP, 0, lp)
-        self._sleep(0.04)
+        # Nút trái giả giữ suốt quãng kéo để game thấy đang kéo ở mọi frame, nhả ở điểm đích.
+        self._set_key(VK_LBUTTON, True)
+        try:
+            self._send(WM_LBUTTONDOWN, MK_LBUTTON, lp1)
+            self._sleep(hold)
+            for i in range(1, steps + 1):
+                # Nội suy theo pixel màn hình của tool; mỗi bước kéo vị trí giả theo cùng điểm.
+                step = (int(round(start[0] + (end[0] - start[0]) * i / steps)),
+                        int(round(start[1] + (end[1] - start[1]) * i / steps)))
+                client2, fake2, lp = self._aim(step)
+                self._send(WM_MOUSEMOVE, MK_LBUTTON, lp)
+                self._sleep(DRAG_STEP)
+            self._sleep(hold)
+            self._send(WM_LBUTTONUP, 0, lp)
+            self._sleep(RELEASE)
+        finally:
+            self._set_key(VK_LBUTTON, False)
         return self._report("drag", f"Kéo HWND={self.hwnd} từ {self._where(start, client1, fake1, lp1)} "
                                     f"đến {self._where(end, client2, fake2, lp)}")
 
@@ -216,16 +243,20 @@ class CursorlessInput:
         return self._report("wheel", f"Lăn {notches} nấc HWND={self.hwnd} {self._where(point, client, fake, lp)} "
                                      f"WM_MOUSEWHEEL lParam=0x{wheel_lp:08X}")
 
-    def _key(self, vk: int, hold: float) -> None:
+    def _key(self, vk: int, hold: float = KEY_HOLD) -> None:
         scan = self._scan_code(vk)
-        self._send(WM_KEYDOWN, vk, key_lparam(scan, up=False))
-        char = key_char(vk)
-        if char is not None:
-            self._send(WM_CHAR, ord(char), key_lparam(scan, up=False))
-        self._sleep(hold)
-        self._send(WM_KEYUP, vk, key_lparam(scan, up=True))
+        self._set_key(vk, True)
+        try:
+            self._send(WM_KEYDOWN, vk, key_lparam(scan, up=False))
+            char = key_char(vk)
+            if char is not None:
+                self._send(WM_CHAR, ord(char), key_lparam(scan, up=False))
+            self._sleep(hold)
+            self._send(WM_KEYUP, vk, key_lparam(scan, up=True))
+        finally:
+            self._set_key(vk, False)
 
-    def key(self, vk: int, focus_point, hold: float = 0.03) -> str:
+    def key(self, vk: int, focus_point, hold: float = KEY_HOLD) -> str:
         # Bật vị trí giả để hook trả game là cửa sổ đang hoạt động (GetActiveWindow/GetFocus) khi xử lý phím.
         client, fake, lp = self._aim(focus_point)
         self._key(int(vk), hold)
@@ -235,12 +266,12 @@ class CursorlessInput:
     def type_number(self, text: str, focus_point) -> str:
         self._aim(focus_point)
         for _ in range(5):
-            self._key(VK_BACK, 0.015)
-            self._sleep(0.015)
-            self._key(VK_DELETE, 0.015)
-            self._sleep(0.015)
+            self._key(VK_BACK)
+            self._sleep(KEY_GAP)
+            self._key(VK_DELETE)
+            self._sleep(KEY_GAP)
         digits = "".join(ch for ch in str(text) if ch.isdigit())
         for ch in digits:
-            self._key(ord(ch), 0.02)
-            self._sleep(0.025)
+            self._key(ord(ch))
+            self._sleep(KEY_GAP)
         return self._report("type", f"Gõ số '{digits}' bằng phím ngầm vào HWND={self.hwnd}")

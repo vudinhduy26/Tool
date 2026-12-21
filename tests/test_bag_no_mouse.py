@@ -90,7 +90,8 @@ class ClientCoordinateTests(unittest.TestCase):
                 cursorless, posts, log, _ = recorder(hook, verbose=True)
                 cursorless.click(target[scale])
                 lp = (client[1] << 16) | client[0]
-                self.assertEqual(api.calls[-1], ("set_fake", HWND, *client, vh.DEFAULT_TTL_MS))
+                self.assertEqual(api.calls, [("set_fake", HWND, *client, vh.DEFAULT_TTL_MS),
+                                             ("set_key", 1, True), ("set_key", 1, False)])
                 self.assertEqual(posts, [(HWND, bc.WM_MOUSEMOVE, 0, lp), (HWND, bc.WM_LBUTTONDOWN, bc.MK_LBUTTON, lp),
                                          (HWND, bc.WM_LBUTTONUP, 0, lp)])
                 fake = (1000 + client[0], 2000 + client[1])

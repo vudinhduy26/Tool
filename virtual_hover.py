@@ -14,7 +14,8 @@ from typing import Callable, Optional
 import win32process
 
 FRIDA_INSTALL_HINT = "Cài bằng: python -m pip install -r requirements-hook.txt (Frida của Python 64-bit gắn được game 32-bit)."
-HOOKED_FUNCTIONS = ("user32!GetCursorPos", "user32!GetActiveWindow", "user32!GetFocus")
+HOOKED_FUNCTIONS = ("user32!GetCursorPos", "user32!GetActiveWindow", "user32!GetFocus",
+                    "user32!GetAsyncKeyState", "user32!GetKeyState", "user32!GetCapture")
 # Vị trí giả tự hết hạn nếu tool treo giữa chừng; mỗi lần rê ảo gia hạn lại.
 DEFAULT_TTL_MS = 15000
 
@@ -27,7 +28,10 @@ const abi = Process.arch === 'ia32' ? 'stdcall' : 'default';
 const clientToScreen = new NativeFunction(user32.getExportByName('ClientToScreen'), 'int', ['pointer', 'pointer'], abi);
 const point = Memory.alloc(8);
 const state = { enabled: false, hwnd: 0, x: 0, y: 0, expires: 0, hits: 0, focusHits: 0,
-                last: null, errors: 0, lastError: '', expired: 0 };
+                last: null, errors: 0, lastError: '', expired: 0, down: {}, keyHits: 0, captureHits: 0 };
+// Phím/nút đang nhấn giả: PostMessage không đổi trạng thái phím mà GetAsyncKeyState/GetKeyState trả về.
+const MOUSE_BUTTONS = { 1: true, 2: true, 4: true, 5: true, 6: true };
+const KEY_DOWN = Process.pointerSize === 4 ? ptr('0xffff8000') : ptr('0xffffffffffff8000');
 
 function active() {
   if (!state.enabled) return false;
@@ -79,6 +83,36 @@ for (const name of ['GetActiveWindow', 'GetFocus']) {
   });
 }
 
+function fakeKeyState(retval, vk) {
+  if (!active()) return;
+  if (state.down[vk]) {
+    retval.replace(KEY_DOWN);
+    state.keyHits++;
+  } else if (MOUSE_BUTTONS[vk]) {
+    retval.replace(ptr(0));  // Nút chuột thật của người dùng (ở cửa sổ khác) không lọt vào game.
+  }
+}
+
+for (const name of ['GetAsyncKeyState', 'GetKeyState']) {
+  Interceptor.attach(user32.getExportByName(name), {
+    onEnter(args) { this.vk = args[0].toInt32() & 0xff; },
+    onLeave(retval) {
+      try { fakeKeyState(retval, this.vk); } catch (error) { fail(error); }
+    }
+  });
+}
+
+Interceptor.attach(user32.getExportByName('GetCapture'), {
+  onLeave(retval) {
+    try {
+      // Game ở nền nên SetCapture lúc nhấn giả không có tác dụng; báo game đang giữ chuột khi nút giả đang nhấn.
+      if (!active() || !(state.down[1] || state.down[2])) return;
+      retval.replace(ptr(state.hwnd));
+      state.captureHits++;
+    } catch (error) { fail(error); }
+  }
+});
+
 rpc.exports = {
   setFake(hwnd, x, y, ttl) {
     state.hwnd = hwnd; state.x = x; state.y = y;
@@ -88,10 +122,15 @@ rpc.exports = {
     state.enabled = true;
     return screen;
   },
-  clear() { state.enabled = false; return true; },
+  setKey(vk, down) {
+    if (down) state.down[vk & 0xff] = true; else delete state.down[vk & 0xff];
+    return true;
+  },
+  clear() { state.enabled = false; state.down = {}; return true; },
   stats() {
     return { enabled: active(), hits: state.hits, focusHits: state.focusHits, last: state.last,
-             errors: state.errors, lastError: state.lastError, expired: state.expired };
+             errors: state.errors, lastError: state.lastError, expired: state.expired,
+             keyHits: state.keyHits, captureHits: state.captureHits };
   }
 };
 """
@@ -242,6 +281,16 @@ class VirtualHoverHook:
                 f"WM_MOUSEMOVE HWND={receiver} client={message_point}; "
                 f"game đã gọi GetCursorPos giả {stats.get('hits', 0)} lần, lần cuối={stats.get('last')}.")
 
+    def set_key(self, vk: int, down: bool) -> None:
+        """Game đọc phím/nút vk là đang nhấn (down=True) qua GetAsyncKeyState/GetKeyState cho tới khi nhả."""
+        with self._lock:
+            try:
+                self._api().set_key(int(vk), bool(down))
+            except VirtualHoverError:
+                raise
+            except Exception as exc:
+                raise VirtualHoverError(f"Không đặt được trạng thái phím giả VK=0x{int(vk):02X}: {exc}") from exc
+
     def release(self) -> None:
         """Trả game về chuột thật nhưng vẫn giữ hook."""
         with self._lock:
@@ -285,7 +334,8 @@ class VirtualHoverHook:
         why = f" ({reason})" if reason else ""
         hook_error = stats.get("lastError")
         message = (f"Rê ảo: đã gỡ hook khỏi PID={pid}{why}; GetCursorPos giả {stats.get('hits', 0)} lần, "
-                   f"lần cuối={stats.get('last')}, lỗi trong hook={stats.get('errors', 0)}"
+                   f"lần cuối={stats.get('last')}, phím/nút giả {stats.get('keyHits', 0)} lần, "
+                   f"GetCapture giả {stats.get('captureHits', 0)} lần, lỗi trong hook={stats.get('errors', 0)}"
                    + (f" ({hook_error})" if hook_error else "") + ".")
         if problems:
             # Frida tự hoàn tác hook khi phiên kết thúc; chỉ báo lại cho rõ.

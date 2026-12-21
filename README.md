@@ -98,6 +98,7 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
   - Game khựng/lag không vẽ frame mới thì tool chờ thêm tới khoảng 4 giây rồi chụp lại, quá lâu mới dừng. Game bị che kín hoặc thu nhỏ có thể ngừng vẽ: để game hiện ít nhất một phần trên màn hình.
   - Hook mất kết nối với game giữa chừng thì tool tự gắn lại (tối đa 2 lần mỗi lượt) rồi làm lại đúng thao tác đó; gắn lại không được thì dừng, không thao tác tiếp.
   - Khi chế độ đang bật, tool không bao giờ dùng chuột/phím thật, kể cả ở bước mua Thương Thành.
+- Game đọc nút chuột và phím theo từng frame (`GetAsyncKeyState`, `GetKeyState`, `GetCapture`) chứ không chỉ theo thông điệp. Vì vậy hook còn báo cho game nút trái/phải hoặc phím đang nhấn giả trong lúc click, kéo, gõ. Mỗi lần nhấn được giữ khoảng 0,1 giây để game kịp thấy. Dòng `Rê ảo: đã gỡ hook …` ghi thêm `phím/nút giả N lần, GetCapture giả M lần`: N = 0 sau một lần click nghĩa là game không hỏi trạng thái nút.
 
 ---
 
