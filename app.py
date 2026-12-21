@@ -24,7 +24,7 @@ from bag_filter_tab import BagFilterTab
 from app_logger import write_log
 from bag_config import ALL_12_SECTS
 from config import (
-    APP_DIR, DEFAULT_WEAPON_CHANGE_RETRIES, DEFAULT_WEAPON_CHANGE_TIMEOUT, MATCHES_DIR,
+    APP_DIR, CURSORLESS_HOVER_MODES, DEFAULT_WEAPON_CHANGE_RETRIES, DEFAULT_WEAPON_CHANGE_TIMEOUT, MATCHES_DIR,
     WEAPON_CHANGE_POLL_INTERVAL, AppConfig, StatRule, TNGH_STAT_PRESETS, WeaponSkillFilter,
     default_hoa_son_rules, weapon_change_retries, weapon_change_timeout,
 )
@@ -32,6 +32,7 @@ from matcher import EvaluationResult
 from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
 from tu_linh_tab import TuLinhTab
+from virtual_hover import VirtualHoverError, VirtualHoverHook, frida_problem
 from weapon_scan import (
     OPT_COUNT, WeaponEvaluation, WeaponFrameUnavailable, WeaponReading, contains_region, crop_rect,
     evaluate_weapon_reading, filter_green_text, inspect_weapon_hover_frames, nearby_tooltip_candidates,
@@ -79,7 +80,16 @@ CLICK_MODE_LABELS = [
 LABEL_TO_CLICK_MODE = {label: key for key, label in CLICK_MODE_LABELS}
 CLICK_MODE_TO_LABEL = {key: label for key, label in CLICK_MODE_LABELS}
 WEAPON_HOVER_LABELS = {"background": "Rê ngầm", "foreground": "Rê chuột thật",
-                       "quick_restore": "Rê nhanh rồi trả chuột"}
+                       "quick_restore": "Rê nhanh rồi trả chuột", "virtual": "Rê ảo (hook, thử nghiệm)"}
+VIRTUAL_HOVER_WARNING = (
+    "Rê ảo gắn Frida vào tiến trình game (xajh.exe) và sửa kết quả GetCursorPos, GetActiveWindow, GetFocus "
+    "để game thấy chuột ở biểu tượng vũ khí.\n\n"
+    "RỦI RO: thư mục game có kèm phần mềm chống hack Perfect Protector (bin\\pp). Gắn hook vào game có thể "
+    "bị phát hiện, làm game thoát hoặc khóa tài khoản. Chỉ dùng trên game/server bạn tự quản lý.\n\n"
+    "Tool không né hay che giấu gì; nếu bị chặn sẽ báo lỗi và giữ kiểu rê cũ. "
+    "Hook chỉ gắn khi chạy F9 hoặc Test rê ảo, và được gỡ khi xong, khi dừng hoặc khi đóng tool.\n\n"
+    "Bật Rê ảo?"
+)
 LABEL_TO_WEAPON_HOVER = {label: mode for mode, label in WEAPON_HOVER_LABELS.items()}
 WEAPON_CAPTURE_LABELS = {"screen": "Màn hình (tiền cảnh)", "wgc": "Windows Graphics Capture (HWND)"}
 LABEL_TO_WEAPON_CAPTURE = {label: mode for mode, label in WEAPON_CAPTURE_LABELS.items()}
@@ -109,6 +119,8 @@ class AutoTayLuyenApp:
         self._click_count = 0
         self._target_hwnd: Optional[int] = None
         self._window_map: dict[str, int] = {}
+        self._virtual_hover = VirtualHoverHook(self._log_from_thread)
+        self._hover_mode_before_virtual = "background"
 
         self._build_styles()
         self._build_ui()
@@ -262,6 +274,9 @@ class AutoTayLuyenApp:
         self.btn_test_foreground_ocr = ttk.Button(pos_frame, text="Test OCR rê ngầm (tiền cảnh)",
                                                   command=lambda: self._test_ocr(foreground_hover=True))
         self.btn_test_foreground_ocr.grid(row=4, column=0, columnspan=4, sticky="e", padx=3, pady=(3, 0))
+        self.btn_test_virtual_hover = ttk.Button(pos_frame, text="Test rê ảo (hook, không bấm tẩy)",
+                                                 command=lambda: self._test_ocr(virtual_hover=True))
+        self.btn_test_virtual_hover.grid(row=5, column=0, columnspan=4, sticky="e", padx=3, pady=(3, 0))
 
         # === LEFT 2: Điều kiện dừng ===
         rules_frame = ttk.LabelFrame(left, text="2. Điều kiện dừng", style="Section.TLabelframe", padding=8)
@@ -382,7 +397,7 @@ class AutoTayLuyenApp:
         ttk.Label(row_modes, text="Kiểu rê:").pack(side=tk.LEFT, padx=(5, 0))
         self.var_weapon_hover_mode = tk.StringVar(value=WEAPON_HOVER_LABELS["background"])
         hover_mode = ttk.Combobox(row_modes, textvariable=self.var_weapon_hover_mode,
-                                  values=tuple(WEAPON_HOVER_LABELS.values()), state="readonly", width=21)
+                                  values=tuple(WEAPON_HOVER_LABELS.values()), state="readonly", width=24)
         hover_mode.pack(side=tk.LEFT, padx=4)
         hover_mode.bind("<<ComboboxSelected>>", self._save_weapon_hover_mode)
 
@@ -601,8 +616,22 @@ class AutoTayLuyenApp:
 
     def _save_weapon_hover_mode(self, _event=None) -> None:
         label = self.var_weapon_hover_mode.get()
+        mode = LABEL_TO_WEAPON_HOVER.get(label)
+        current = self.config.effective_weapon_hover_mode
+        if mode == "virtual" and current != "virtual":
+            problem = frida_problem()
+            if problem or not messagebox.askokcancel("Rê ảo (thử nghiệm)", VIRTUAL_HOVER_WARNING,
+                                                     icon="warning", default="cancel"):
+                self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[current])
+                if problem:
+                    self._log(f"Không bật Rê ảo: {problem} Giữ kiểu rê {WEAPON_HOVER_LABELS[current]}.")
+                    messagebox.showerror("Chưa dùng được Rê ảo", problem)
+                return
+            self._hover_mode_before_virtual = current
+        elif mode != "virtual" and current == "virtual":
+            self._virtual_hover.detach("Tắt chế độ Rê ảo.")
         try:
-            backup = self.config.save_weapon_hover_mode(LABEL_TO_WEAPON_HOVER[label])
+            backup = self.config.save_weapon_hover_mode(mode)
         except (OSError, ValueError, KeyError) as exc:
             self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[self.config.effective_weapon_hover_mode])
             messagebox.showerror("Không lưu được kiểu rê", str(exc))
@@ -986,7 +1015,7 @@ class AutoTayLuyenApp:
             else:
                 _hwnd, _client, region, hover = target
                 if wgc:
-                    problem = ("" if cfg.effective_weapon_hover_mode == "background"
+                    problem = ("" if cfg.effective_weapon_hover_mode in CURSORLESS_HOVER_MODES
                                else foreground_region_problem(hwnd, (*hover, 1, 1)))
                 else:
                     problem = foreground_region_problem(hwnd, region) or foreground_region_problem(hwnd, (*hover, 1, 1))
@@ -996,7 +1025,8 @@ class AutoTayLuyenApp:
                     return target
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                expectation = "cửa sổ game" if wgc and cfg.effective_weapon_hover_mode == "background" else "game ở tiền cảnh"
+                expectation = ("cửa sổ game" if wgc and cfg.effective_weapon_hover_mode in CURSORLESS_HOVER_MODES
+                               else "game ở tiền cảnh")
                 raise ValueError(f"Quá thời gian chờ {expectation}: {problem}.")
             stop.wait(min(0.08, remaining))
         return None
@@ -1052,6 +1082,7 @@ class AutoTayLuyenApp:
         nearby = weapon_search_region(region, client)
         mode = cfg.effective_weapon_hover_mode
         background_hover = mode == "background"
+        virtual_hover = mode == "virtual"
         quick_cursor = None
         hover_attempt = 0
 
@@ -1071,8 +1102,13 @@ class AutoTayLuyenApp:
                 self._check_weapon_view(hwnd, client, (*point, 1, 1))
             else:
                 wgc.verify()
-                self._check_weapon_view(hwnd, client, (*point, 1, 1), require_foreground=not background_hover)
-            if background_hover:
+                self._check_weapon_view(hwnd, client, (*point, 1, 1),
+                                        require_foreground=mode not in CURSORLESS_HOVER_MODES)
+            if virtual_hover:
+                message = self._virtual_hover.hover(hwnd, point)
+                if centered:
+                    self.root.after(0, self._log, f"Lần rê {hover_attempt}: {message}")
+            elif background_hover:
                 method_index = (hover_attempt - 1) % 3
                 receiver, client_point = send_weapon_hover(
                     hwnd, *point, queued=method_index == 0, use_child=method_index == 2,
@@ -1093,7 +1129,7 @@ class AutoTayLuyenApp:
             hover_attempt += 1
             # Nhích nhẹ rồi về tâm như Tứ Linh để game nhận lại hover ở mỗi lần thử.
             x, y = hover
-            delta = 1 if background_hover else 3
+            delta = 1 if background_hover or virtual_hover else 3
             nudge = (x + delta, y) if contains_region(client, (x + delta, y, 1, 1)) else (x - delta, y)
             move_hover(nudge)
             if not stop.wait(0.04):
@@ -1148,6 +1184,35 @@ class AutoTayLuyenApp:
             result = reading.issue or "đã xác nhận đủ 5 OPT và kỹ năng"
             self.root.after(0, self._log, f"Dò quanh vùng {region}: {(nearby[0] + x, nearby[1] + y, w, h)} · {result}.")
         return reading
+
+    def _log_from_thread(self, msg: str) -> None:
+        try:
+            self.root.after(0, self._log, msg)
+        except (RuntimeError, tk.TclError):
+            write_log("tay-vu-khi", msg)
+
+    def _attach_virtual_hover(self, hwnd: int, label: str) -> bool:
+        """Gắn hook trên luồng worker; thất bại thì báo rõ và trả về kiểu rê cũ."""
+        try:
+            self._virtual_hover.attach(hwnd)
+            return True
+        except (VirtualHoverError, OSError) as exc:
+            self.root.after(0, self._virtual_hover_failed, f"{label} {exc}")
+            return False
+
+    def _virtual_hover_failed(self, error: str) -> None:
+        self._log(error)
+        if self.config.effective_weapon_hover_mode == "virtual":
+            previous = self._hover_mode_before_virtual
+            try:
+                self.config.save_weapon_hover_mode(previous)
+            except (OSError, ValueError) as exc:
+                self._log(f"Không lưu lại được kiểu rê cũ: {exc}")
+            self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[self.config.effective_weapon_hover_mode])
+            self._log(f"Đã trả kiểu rê về: {WEAPON_HOVER_LABELS[self.config.effective_weapon_hover_mode]}.")
+        self._set_status("Gắn Rê ảo thất bại, giữ kiểu rê cũ.", "#b91c1c")
+        self._restore_weapon_ui()
+        messagebox.showerror("Rê ảo thất bại", error)
 
     def _test_click(self) -> None:
         if self._running or self._weapon_testing:
@@ -1287,10 +1352,10 @@ class AutoTayLuyenApp:
                 best = reading
         return best
 
-    def _test_ocr(self, *, foreground_hover=False) -> None:
+    def _test_ocr(self, *, foreground_hover=False, virtual_hover=False) -> None:
         if self._running or self._weapon_testing:
             return
-        label = "[Test OCR tiền cảnh]" if foreground_hover else "[Test OCR]"
+        label = "[Test OCR tiền cảnh]" if foreground_hover else "[Test rê ảo]" if virtual_hover else "[Test OCR]"
         watch = None
         target = None
         hidden_windows = []
@@ -1300,6 +1365,13 @@ class AutoTayLuyenApp:
                 if self.bag_tab.is_running or self.tulinh_tab.is_running:
                     raise ValueError("Hãy dừng tab đang chạy trước khi thử rê ngầm ở tiền cảnh.")
                 cfg = replace(cfg, weapon_capture_mode="wgc", weapon_hover_mode="background")
+            elif virtual_hover:
+                problem = frida_problem()
+                if problem:
+                    raise ValueError(problem)
+                if self.bag_tab.is_running or self.tulinh_tab.is_running:
+                    raise ValueError("Hãy dừng tab đang chạy trước khi thử rê ảo.")
+                cfg = replace(cfg, weapon_hover_mode="virtual")
             hwnd = self._weapon_configured_hwnd(cfg)
             if foreground_hover:
                 target = self._weapon_scan_target(cfg, hwnd)
@@ -1309,12 +1381,16 @@ class AutoTayLuyenApp:
                 self._log(f"{label} Dừng trước khi gửi. {exc}")
                 self._set_status(str(exc), "#b91c1c")
             else:
+                if virtual_hover:
+                    self._log(f"{label} Chưa chạy: {exc}")
                 messagebox.showwarning("Chưa thể quét OCR", str(exc))
             return
         self._weapon_testing = True
         self._weapon_test_stop.clear()
         if foreground_hover:
             self.btn_test_foreground_ocr.state(["disabled"])
+        if virtual_hover:
+            self.btn_test_virtual_hover.state(["disabled"])
         self._weapon_reading = None
         warning = weapon_skill_rule_warning(cfg)
         if warning:
@@ -1339,6 +1415,8 @@ class AutoTayLuyenApp:
             finally:
                 if foreground_hover:
                     self.btn_test_foreground_ocr.state(["!disabled"])
+                if virtual_hover:
+                    self.btn_test_virtual_hover.state(["!disabled"])
                 self._weapon_testing = False
             if self._weapon_test_stop.is_set():
                 if foreground_hover:
@@ -1355,21 +1433,30 @@ class AutoTayLuyenApp:
                 summary = ev.summary
                 self._log(f"{label} {error or ev.summary} | vùng {region}")
             else:
-                self._log(f"{label if foreground_hover else '[Lỗi OCR]'} {error}")
+                self._log(f"{label if foreground_hover or virtual_hover else '[Lỗi OCR]'} {error}")
             self._set_status(error or summary, "#b91c1c" if error else "#15803d")
+
+        def done(*result) -> None:
+            # Gỡ hook trước khi trả nút Test để lượt sau không bị lượt này gỡ nhầm.
+            if virtual_hover:
+                self._virtual_hover.detach("Xong Test rê ảo.")
+            self.root.after(0, finish, *result)
 
         def worker() -> None:
             try:
+                if virtual_hover and not self._attach_virtual_hover(hwnd, label):
+                    done(None, "Gắn Rê ảo thất bại; không rê, không chụp.")
+                    return
                 stop = watch if watch is not None else self._weapon_test_stop
                 if watch is not None:
                     if not watch.wait_until_ready():
-                        self.root.after(0, finish)
+                        done()
                         return
                     self.root.after(0, self._log, f"{label} Game HWND={hwnd} giữ tiền cảnh ổn định "
                                     f"0,25 giây (qua HWND=0: {watch.saw_null_foreground}).")
                 scan_target = target or self._wait_for_weapon_game(cfg, hwnd, stop)
                 if scan_target is None or (watch is not None and stop.is_set()):
-                    self.root.after(0, finish)
+                    done()
                     return
                 with self._weapon_capture_session(cfg, scan_target) as wgc:
                     if foreground_hover and wgc is None:
@@ -1386,9 +1473,9 @@ class AutoTayLuyenApp:
                             wgc.verify()
                 if watch is not None:
                     watch.check()
-                self.root.after(0, finish, reading, "", scan_target[2])
+                done(reading, "", scan_target[2])
             except Exception as exc:
-                self.root.after(0, finish, None, str(exc))
+                done(None, str(exc))
 
         if watch is None:
             self._start_weapon_worker(cfg, hwnd, self._weapon_test_stop, worker)
@@ -1479,13 +1566,20 @@ class AutoTayLuyenApp:
         stop = self._stop_event
 
         def worker() -> None:
+            virtual = cfg.effective_weapon_hover_mode == "virtual"
             try:
+                if virtual and not self._attach_virtual_hover(hwnd, "[F9]"):
+                    self._post_weapon_run(stop, self.stop_auto, "Gắn Rê ảo thất bại, đã trả về kiểu rê cũ.")
+                    return
                 target = self._wait_for_weapon_game(cfg, hwnd, stop)
                 if target is not None:
                     with self._weapon_capture_session(cfg, target) as wgc:
                         self._auto_loop(cfg, target, stop, wgc=wgc)
             except Exception as exc:
                 self._post_weapon_run(stop, self.stop_auto, f"Lỗi: {exc}")
+            finally:
+                if virtual:
+                    self._virtual_hover.detach("Kết thúc lượt chạy F9.")
 
         self._worker_thread = self._start_weapon_worker(cfg, hwnd, stop, worker)
 
@@ -1498,6 +1592,7 @@ class AutoTayLuyenApp:
         self.btn_stop.configure(state=tk.DISABLED)
         self._set_status(f"Đã dừng: {reason}", "#b91c1c")
         self._log(f"=== DỪNG: {reason} ===")
+        self._virtual_hover.detach("Dừng tool.")
         self._restore_weapon_ui()
 
     def _post_weapon_run(self, stop: threading.Event, callback, *args) -> None:
@@ -1582,6 +1677,14 @@ class AutoTayLuyenApp:
                                         require_foreground=wgc is None or cfg.click_mode != "background")
                 if stop.is_set():
                     return
+                if cfg.effective_weapon_hover_mode == "virtual":
+                    # Chuột thật ở nút Tẩy Luyện khi bấm: game thấy chuột giả ở đó, hoặc chuột thật nếu click thật.
+                    if cfg.click_mode == "background":
+                        _client, fake = self._virtual_hover.point(hwnd, point)
+                        self._post_weapon_run(stop, self._log, f"Rê ảo: chuyển chuột giả sang nút Tẩy Luyện, "
+                                              f"GetCursorPos trả={fake}.")
+                    else:
+                        self._virtual_hover.release()
                 if cfg.click_mode == "background":
                     message = weapon_background_click(hwnd, *point)
                     if not message:
@@ -1832,6 +1935,10 @@ class AutoTayLuyenApp:
                 self._hotkey_listener.stop()
             except Exception:
                 pass
+        try:
+            self._virtual_hover.detach("Đóng tool.")
+        except Exception:
+            pass
         self.root.destroy()
 
 

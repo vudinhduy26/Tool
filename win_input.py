@@ -860,6 +860,11 @@ def _hover_client_point(user32, hwnd: int, point: tuple[int, int]) -> tuple[int,
     return x, y
 
 
+def hover_client_point(hwnd: int, point: tuple[int, int]) -> tuple[int, int]:
+    """Client point of a screen pixel in the window's own DPI scale, as WM_MOUSEMOVE carries it."""
+    return _hover_client_point(ctypes.WinDLL("user32", use_last_error=True), hwnd, point)
+
+
 def _physical_to_logical_offset(user32, hwnd, client_origin, point) -> Tuple[int, int]:
     # Both points must be converted before subtracting the receiving window's origin.
     convert = user32.PhysicalToLogicalPointForPerMonitorDPI

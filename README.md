@@ -118,6 +118,20 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 - Để đối chiếu khi game ở tiền cảnh, mở lại tool bằng `run_tool_admin.bat` nếu cần, chọn đúng cửa sổ game, rồi bấm **Test OCR rê ngầm (tiền cảnh)** một lần. Tool yêu cầu Windows đưa game lên trước, dùng WGC và chạy cùng đường rê sáu bước bằng thông điệp cửa sổ. Để con trỏ thật cách xa biểu tượng và giữ game ở tiền cảnh trong lúc thử. Xem các dòng `[Test OCR tiền cảnh]` trong nhật ký để biết số bước gửi và kết quả tooltip.
 - Với WGC, rê hoặc click bằng chuột thật vẫn cần game ở tiền cảnh và điểm thao tác phải nhìn thấy. Khi dùng F9, tool kiểm tra lại tooltip từ frame mới trước mỗi lần bấm. Nếu ảnh đen, frame không cập nhật, cửa sổ bị thu nhỏ, mất hoặc đổi khung, hay tooltip thiếu hoặc đổi, hãy xem thông báo dừng và chạy lại Test OCR.
 
+### Rê ảo (hook, thử nghiệm)
+
+> **Rủi ro tài khoản:** thư mục game có kèm phần mềm chống hack **Perfect Protector** (`bin\pp`). Rê ảo gắn Frida vào tiến trình `xajh.exe`, nên có thể bị phát hiện, làm game thoát hoặc khóa tài khoản. Chỉ dùng trên game/server bạn tự quản lý. Tool không né hay che giấu gì. Nếu bị chặn, tool báo lỗi và trả về kiểu rê cũ.
+
+- Kiểu này mặc định **tắt**. Khi bật, game đọc vị trí chuột do tool đặt thay cho chuột thật: tool hook `user32!GetCursorPos`, `GetActiveWindow` và `GetFocus` trong game, rồi gửi `WM_MOUSEMOVE` tại cùng điểm rê. Chuột thật đứng yên.
+- Cài thêm Frida bằng chính Python dùng để chạy tool: `python -m pip install -r requirements-hook.txt`. Python 64-bit cài Frida 64-bit vẫn gắn được game 32-bit. Không cần cài Python 32-bit.
+- Mở tool bằng `run_tool_admin.bat`. Chọn đúng cửa sổ game, chọn điểm rê và vùng OCR như bình thường, rồi bấm **Test rê ảo (hook, không bấm tẩy)**. Nút này chỉ gắn hook, rê một lần, chụp, OCR rồi gỡ hook. Nút không bấm tẩy và không đổi kiểu rê đã lưu.
+- Để dùng với F9, chọn **Rê ảo (hook, thử nghiệm)** ở **Kiểu rê** và đọc kỹ cảnh báo. Hook chỉ gắn khi bắt đầu F9. Tool gỡ hook khi lượt chạy kết thúc, khi bấm dừng, khi đổi sang kiểu rê khác hoặc khi đóng tool. Vị trí giả tự hết hạn sau 15 giây nếu tool bị treo.
+- Trong nhật ký, xem các dòng:
+  - `Rê ảo: đã gắn vào PID=… (…xajh.exe, 32-bit), hook user32!GetCursorPos, …` cho biết tool đã gắn vào tiến trình nào.
+  - `Rê ảo: điểm tool=…, client game=…, GetCursorPos trả=…` ghi tọa độ ở mỗi lần rê. Số lần `game đã gọi GetCursorPos giả` bằng 0 nghĩa là game không hỏi vị trí chuột qua hàm này.
+  - `Rê ảo: đã gỡ hook khỏi PID=…` cho biết hook đã gỡ. Dòng này ghi tổng số lần game nhận tọa độ giả.
+  - `Gắn hook vào … thất bại: …` nghĩa là gắn hook không thành công, ví dụ thiếu quyền Admin, game đã đóng hoặc bị chặn. Tool trả **Kiểu rê** về kiểu trước đó.
+
 ---
 
 ## 6. Lưu ý & Xử lý lỗi thường gặp
