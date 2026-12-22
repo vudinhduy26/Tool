@@ -69,6 +69,7 @@ from weapon_skill_catalog import weapon_skill_catalog
 from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
 from win_input import (
+    foreground_region_problem,
     background_click_screen_point,
     background_drag_screen_points,
     background_move_screen_point,
@@ -2202,11 +2203,39 @@ class BagFilterTab(ttk.Frame):
                                default=messagebox.NO, parent=self.root):
             self._test_buy(confirm=True)
 
-    def _test_buy_batch(self, confirm):
+    def _test_buy_batch(self, confirm, *, target=None):
         with ExitStack() as stack:
             if self.config.frida_text_mode and not self._frida_text_active:
                 stack.enter_context(self._frida_text_session("[Test SL]"))
+            if target is not None:
+                hwnd, pid, client = target
+                if (self._game_geometry() != (hwnd, client) or window_pid(hwnd) != pid
+                        or self.config.background_mode or self.config.no_mouse_mode):
+                    raise ValueError("Đổi game hoặc chế độ sau khi kích hoạt. Chưa click ô SL.")
             self._perform_buy_batch(confirm=confirm)
+
+    def _prepare_qty_foreground(self, hwnd, pid, client):
+        """Sau iconify, yêu cầu tiền cảnh một lần. Không gửi click để kích hoạt."""
+        for attempt in range(21):
+            if (not pid or self._game_geometry() != (hwnd, client) or window_pid(hwnd) != pid
+                    or self.config.background_mode or self.config.no_mouse_mode):
+                raise ValueError("Đổi game, vị trí hoặc chế độ click. Chưa click ô SL.")
+            self._check_game_window(hwnd)
+            current = win32gui.GetForegroundWindow()
+            if attempt == 0:
+                self._log_from_thread(f"[Test SL] Sau ẩn tool PID={pid} HWND={hwnd}, tiền cảnh={current}.")
+            if current == hwnd:
+                self._log_from_thread(f"[Test SL] Game ở tiền cảnh HWND={hwnd}, lần kiểm {attempt + 1}.")
+                return
+            if attempt == 0:
+                try:
+                    win32gui.SetForegroundWindow(hwnd)
+                except Exception as exc:
+                    self._log_from_thread(f"[Test SL] SetForegroundWindow({hwnd}): {exc}")
+            if attempt < 20:
+                self._qty_wait(0.05)
+        raise ValueError(f"Game PID={pid} HWND={hwnd} chưa ở tiền cảnh (HWND={current}). "
+                         "Đưa game lên trước rồi mở lại tool để thử. Chưa click ô SL.")
 
     def _test_buy(self, confirm: bool = True) -> None:
         self.sync_ui_to_config()
@@ -2220,7 +2249,7 @@ class BagFilterTab(ttk.Frame):
         name = "Mua thật" if confirm else "Thử nhập SL (không mua)"
         bg = self.config.background_mode
         try:
-            _, client = self._game_geometry()
+            hwnd, client = self._game_geometry()
             self._check_coordinates(client, self._buy_coordinate_fields(), shop_items=True)
         except ValueError as exc:
             self._coordinate_warning(str(exc))
@@ -2236,12 +2265,16 @@ class BagFilterTab(ttk.Frame):
             self._log(f"{name} • Thao tác ngầm...")
         else:
             self._log(f"{name} • Đang ẩn công cụ...")
+            pid = window_pid(hwnd) if not confirm else None
             self.root.iconify()
 
         def worker() -> None:
             if not bg:
                 time.sleep(0.35)
-            self._test_buy_batch(confirm)
+                if not confirm:
+                    self._prepare_qty_foreground(hwnd, pid, client)
+            target = (hwnd, pid, client) if not bg and not confirm else None
+            self._test_buy_batch(confirm, target=target)
             self.root.after(0, lambda: ((None if bg else self.root.deiconify()), self._log(f"Đã thực hiện xong {name}.")))
 
         self._start_test_worker(worker, restore_window=not bg)
@@ -2533,8 +2566,19 @@ class BagFilterTab(ttk.Frame):
             guard()
             if self._cursorless is None and not c.background_mode:
                 hit = win32gui.WindowFromPoint((qx, qy))
-                if win32gui.GetForegroundWindow() != hwnd or not (hit == hwnd or win32gui.IsChild(hwnd, hit)):
-                    raise ValueError("Ô SL bị che hoặc game không ở tiền cảnh. Chưa bấm Mua.")
+                foreground = win32gui.GetForegroundWindow()
+                detail = f"PID={pid} HWND={hwnd}, SL=({qx},{qy}), tiền cảnh={foreground}, tại điểm={hit}"
+                if foreground != hwnd:
+                    raise ValueError(f"Game mất tiền cảnh ({detail}). Chưa bấm Mua.")
+                if not hit or not (hit == hwnd or win32gui.IsChild(hwnd, hit) and window_pid(hit) == pid):
+                    raise ValueError(f"Ô SL bị che ({detail}). Chưa bấm Mua.")
+                if not confirm:
+                    scale = self._dpi_scale()
+                    w, h = scale_length(120, scale), scale_length(28, scale)
+                    problem = foreground_region_problem(hwnd, (qx - w // 2, qy - h // 2, w, h))
+                    if problem:
+                        raise ValueError(f"{problem} ({detail}). Chưa bấm Mua.")
+                    self._log_from_thread(f"[Test SL] {detail}")
 
         def trace_focus(phase):
             if reader is None or confirm:
@@ -2592,10 +2636,12 @@ class BagFilterTab(ttk.Frame):
             time.sleep(0.35)
         qx, qy = self._pt(c.buy_qty_point)
         if reader is not None:
-            if popup_only:
-                self._qty_box_numbers(qx, qy, geometry_only=True)
             check_target()
+            if popup_only or (not confirm and self._cursorless is None and not c.background_mode):
+                self._qty_box_numbers(qx, qy, geometry_only=True)
         trace_focus("trước")
+        if reader is not None:
+            check_target()
         self._do_click(qx, qy)
         time.sleep(0.15)
         trace_focus("sau")

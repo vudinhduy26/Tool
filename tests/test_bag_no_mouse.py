@@ -561,6 +561,7 @@ class BuyQuantityTests(unittest.TestCase):
         self.assertEqual(order, [])
 
     @patch("bag_filter_tab.window_pid", return_value=60480)
+    @patch("bag_filter_tab.foreground_region_problem", new=lambda *_: "")
     @patch("bag_filter_tab.win32gui.GetForegroundWindow", return_value=HWND)
     @patch("bag_filter_tab.win32gui.WindowFromPoint", return_value=HWND)
     def test_custom_popup_reads_actual_field_in_both_modes(self, point, foreground, pid):
@@ -574,8 +575,10 @@ class BuyQuantityTests(unittest.TestCase):
                     tab._text_reader.quantity.side_effect = [
                         dict(pid=60480, field="popup-image", seq=i, focus="0x0" if background else "0x100886",
                              cls="?" if background else "XAJHElementClient Web Window") for i in range(1, 5)]
-                    tab._grab_region.side_effect = [quantity_frame(), quantity_frame(False), quantity_frame(),
-                                                    caret_frame("caret") if last == "caret" else quantity_frame()]
+                    preflight = not background and last in ("100", "caret")
+                    tab._grab_region.side_effect = ([quantity_frame()] if preflight else []) + [
+                        quantity_frame(), quantity_frame(False), quantity_frame(),
+                        caret_frame("caret") if last == "caret" else quantity_frame()]
                     tab.ocr.recognize_image.side_effect = [(["100"], None, 0), (["100|" if last == "caret" else last], None, 0)]
                     tab._qty_total_confirms = Mock(return_value="OK")
                     if last in ("100", "caret"):
@@ -583,7 +586,7 @@ class BuyQuantityTests(unittest.TestCase):
                     else:
                         with self.assertRaises(ValueError):
                             self.run_buy(tab)
-                    self.assertEqual(tab._grab_region.call_count, 4)
+                    self.assertEqual(tab._grab_region.call_count, 5 if preflight else 4)
                     tab._qty_total_confirms.assert_not_called()
                     self.assertNotIn(("click", (600, 600)), order)
 
@@ -608,6 +611,45 @@ class BuyQuantityTests(unittest.TestCase):
                 tab._qty_box_numbers(500, 500, expected=expected, allow_total=False)
         self.assertEqual(tab._qty_box_numbers(500, 500, allow_total=False), [])
         tab.ocr.recognize_image.assert_not_called()
+
+    @patch("bag_filter_tab.window_pid", return_value=60480)
+    @patch("bag_filter_tab.win32gui.SetForegroundWindow")
+    @patch("bag_filter_tab.win32gui.GetForegroundWindow")
+    def test_real_qty_activation_waits_and_fails_closed(self, foreground, activate, pid):
+        tab, order = self.frida_buy_tab({})
+        tab._cursorless = None
+        tab.config.no_mouse_mode = tab.config.background_mode = False
+        tab._check_game_window = Mock()
+        args = HWND, 60480, (0, 0, 1000, 800)
+        foreground.side_effect = [12, 0, HWND]
+        tab._prepare_qty_foreground(*args)
+        activate.assert_called_once_with(HWND)
+        foreground.side_effect = None
+        foreground.return_value = 12
+        with self.assertRaisesRegex(ValueError, "tiền cảnh"):
+            tab._prepare_qty_foreground(*args)
+        pid.return_value = 123
+        with self.assertRaisesRegex(ValueError, "Đổi game"):
+            tab._prepare_qty_foreground(*args)
+        self.assertEqual(activate.call_count, 2)
+        self.assertEqual(order, [])
+
+    @patch("bag_filter_tab.window_pid", return_value=60480)
+    @patch("bag_filter_tab.win32gui.GetForegroundWindow", return_value=HWND)
+    @patch("bag_filter_tab.win32gui.WindowFromPoint", return_value=HWND)
+    @patch("bag_filter_tab.foreground_region_problem", return_value="bị che")
+    def test_real_qty_obstructed_before_click(self, region, point, foreground, pid):
+        tab, order = self.frida_buy_tab({})
+        tab._cursorless = None
+        tab.config.no_mouse_mode = tab.config.background_mode = False
+        tab._get_current_buy_point.return_value = None
+        with self.assertRaisesRegex(ValueError, "bị che"):
+            self.run_buy(tab, confirm=False)
+        self.assertEqual(order, [])
+        foreground.return_value = 123
+        with self.assertRaisesRegex(ValueError, "mất tiền cảnh"):
+            self.run_buy(tab, confirm=False)
+        self.assertEqual(order, [])
 
     def test_missing_or_ambiguous_frame_cannot_authorize_typing(self):
         flat = quantity_frame(False)
