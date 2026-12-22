@@ -3263,10 +3263,20 @@ class BagFilterTab(ttk.Frame):
                     return None
                 problem = self._frida_guard_problem()
                 sample = None if problem else counter.read()
+                if sample is None and not problem and not self._stop_event.is_set() and counter.reverify_left > 0:
+                    # Gián đoạn tạm thời: kiểm chứng lại nguồn từ đầu với OCR (có giới hạn), không dùng số cũ.
+                    counter.reverify_left -= 1
+                    why = counter.last_reason or "không có số mới"
+                    log(f"Bộ đếm Frida: mất số Túi B ({why}); kiểm chứng lại nguồn với OCR "
+                        f"(còn {counter.reverify_left} lần).")
+                    counter.reset()
+                    if counter.verify(ocr_usage):
+                        sample = counter.read()
                 if sample is None and not self._stop_event.is_set():
-                    stop_safely("⚠ Bộ đếm Frida 'Dùng' của Túi B không còn số mới"
-                                + (f" ({problem})" if problem else " (Túi B đóng, game thu nhỏ/không vẽ hoặc mất hook)")
-                                + ". Đã DỪNG an toàn: KHÔNG hủy, KHÔNG mua. Mở lại Túi B rồi chạy lại.")
+                    why = problem or counter.last_reason or counter.problem or "Túi B đóng, game thu nhỏ/không vẽ hoặc mất hook"
+                    stop_safely(f"⚠ Bộ đếm Frida 'Dùng' của Túi B không còn số mới hợp lệ ({why}). Đã DỪNG an toàn: "
+                                "KHÔNG hủy, KHÔNG mua. Mở lại Túi B rồi chạy lại, hoặc tắt bộ đếm "
+                                "(\"frida_usage_counter\": false).")
                 return sample
 
             def read_usage():

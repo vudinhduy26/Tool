@@ -103,10 +103,13 @@ class GameBag:
 class FakeAgent:
     """Agent Frida giả: cùng kiểu kết quả với counterDiscover/Watch/Read của AGENT_SOURCE."""
 
-    def __init__(self, bag, *, extra=None, bag_b_addr=BAG_B):
+    def __init__(self, bag, *, extra=None, bag_b_addr=BAG_B, gaps=(), twin=None):
         self.bag = bag
         self.mode = None
         self.addr = None
+        self.total = None
+        self.gaps = list(gaps)  # [(bắt đầu, kết thúc)]: game tạm không vẽ số Túi B (gián đoạn).
+        self.twin = twin        # (bắt đầu, giá trị): từ lúc này cùng chỗ gọi còn vẽ thêm một số '/130' khác.
         self.armed_at = 0
         self.extra = extra if extra is not None else [(DE_VUONG, lambda: "0/100")]
         self.bag_b_addr = bag_b_addr
@@ -121,6 +124,7 @@ class FakeAgent:
         if name in ("counter_discover", "counter_watch"):
             self.mode = name
             self.addr = args[0] if name == "counter_watch" else None
+            self.total = args[2] if name == "counter_watch" and len(args) > 2 else None
             self.armed_at = now
             return True
         if name == "counter_stop":
@@ -134,6 +138,10 @@ class FakeAgent:
             if is_bag_b and not bag.open:
                 continue  # Túi đóng: game không vẽ số này.
             last = now
+            if is_bag_b:
+                for start, end in self.gaps:
+                    if start <= bag.now < end:
+                        last = int((start - 2.0) * 1000)  # Lần vẽ cuối đã cũ hơn FRESH_MS ngay khi gián đoạn.
             if is_bag_b and bag.count_freeze_at is not None and bag.now >= bag.count_freeze_at:
                 last = int(bag.count_freeze_at * 1000)
             if last < self.armed_at:
@@ -150,8 +158,12 @@ class FakeAgent:
                     if seen:
                         base = int(out.split("/")[0]) - (1 if active else 0)
                         values[f"{base + (0 if active else 1)}/{CAP}"] = 6
+            recent = {out: last}
+            if is_bag_b and self.twin is not None and bag.now >= self.twin[0]:
+                recent[self.twin[1]] = now
             sources.append({"ra": "xajh.exe+" + addr, "addr": addr, "out": out, "n": n, "first": self.armed_at,
-                            "last": last, "changed": max(changed, self.armed_at), "changes": 0, "values": values})
+                            "last": last, "changed": max(changed, self.armed_at), "changes": 0, "values": values,
+                            "recent": recent if self.mode == "counter_watch" else {}})
         return {"now": now, "armedAt": self.armed_at, "hooked": True, "calls": 1000, "errors": 0, "lastError": "",
                 "sources": sources}
 
@@ -294,7 +306,7 @@ class PickSourceTests(unittest.TestCase):
         cases = {
             "OCR không đọc được": ([self.src(BAG_B, "13/130")], None),
             "không khớp OCR (nguồn khác/ô SL mua)": ([self.src(BAG_B, "100/130")], (13, 130)),
-            "một chỗ gọi vẽ nhiều số (hàm dùng chung)": ([self.src(BAG_B, "13/130", "0/100")], (13, 130)),
+            "một chỗ gọi vẽ nhiều số cùng sức chứa": ([self.src(BAG_B, "13/130", "12/130")], (13, 130)),
             "hai nguồn cùng số": ([self.src(BAG_B, "13/130"), self.src(DE_VUONG, "13/130")], (13, 130)),
             "vẽ quá ít lần (túi vừa đóng)": ([self.src(BAG_B, "13/130", n=1)], (13, 130)),
             "không có nguồn": ([], (0, 130)),
@@ -304,6 +316,11 @@ class PickSourceTests(unittest.TestCase):
                 found, why = pick_source(sources, ocr)
                 self.assertIsNone(found)
                 self.assertTrue(why)
+
+    def test_shared_call_site_with_other_capacity_is_accepted(self):
+        # 13:25: chỗ gọi 0x98c55 dùng chung; '%d/%d' của ô chứa khác (sức chứa khác) không làm hỏng kiểm chứng.
+        found, why = pick_source([self.src(BAG_B, "0/130", "0/100"), self.src(DE_VUONG, "9/100")], (0, 130))
+        self.assertEqual(found["addr"], BAG_B)
 
     def test_parse_pair(self):
         self.assertEqual(parse_pair("13/130"), (13, 130))
@@ -367,6 +384,40 @@ class BagCounterTests(unittest.TestCase):
         agent.bag_b_addr = BAG_B
         counter.total = 100
         self.assertIsNone(self.read(counter, bag))
+
+    def test_watch_passes_the_verified_capacity_to_the_agent(self):
+        bag = GameBag([])
+        counter, _logs, agent = self.make(bag)
+        self.assertTrue(counter.verified)
+        self.assertEqual((agent.addr, agent.total), (BAG_B, CAP))
+        self.assertEqual(self.read(counter, bag).pair(), (0, CAP))  # 0 là số hợp lệ.
+
+    def test_short_gap_is_waited_out_without_old_values(self):
+        bag = GameBag([LOW_SKILL] * 13)
+        agent = FakeAgent(bag, gaps=[(3.0, 4.5)])
+        counter, logs, _agent = self.make(bag, agent)
+        bag.now = 3.1  # Số cuối vẽ lúc 1.0 (cũ hơn FRESH_MS).
+        sample = self.read(counter, bag)  # Chờ (≤ 2 s) tới khi game vẽ lại, không trả số cũ.
+        self.assertIsNotNone(sample)
+        self.assertGreaterEqual(bag.now, 4.5)
+        self.assertLessEqual(sample.age_ms, 100)
+
+    def test_long_gap_gives_none_with_reason(self):
+        bag = GameBag([LOW_SKILL] * 13)
+        agent = FakeAgent(bag, gaps=[(3.0, 30.0)])
+        counter, _logs, _agent = self.make(bag, agent)
+        bag.now = 3.1
+        self.assertIsNone(self.read(counter, bag))
+        self.assertIn("không vẽ số mới", counter.last_reason)
+
+    def test_two_130_values_at_once_are_not_used(self):
+        bag = GameBag([LOW_SKILL] * 13)
+        agent = FakeAgent(bag, twin=(2.0, "90/130"))
+        counter, logs, _agent = self.make(bag, agent)
+        bag.now = 2.5
+        self.assertIsNone(self.read(counter, bag))
+        self.assertIn("cùng lúc", counter.last_reason)
+        self.assertEqual(sum("đang vẽ cùng lúc" in line for line in logs), 1)  # Cảnh báo một lần, không spam log.
 
     def test_agent_source_has_counter_exports(self):
         for name in ("counterDiscover", "counterWatch", "counterRead", "counterStop", "counterProblem", "'%d/%d'"):
@@ -664,6 +715,53 @@ class F7CounterTests(unittest.TestCase):
         reason, logs, _tab = run(bag, max_batches=0)
         self.assertEqual(len(kinds(bag, "buy")), 1)
         self.assertEqual(kinds(bag, "read", "sort"), [])
+
+    def test_13_25_empty_bag_with_two_de_vuong_bags_buys(self):
+        # Lỗi 13:25: Túi B 0/130, hai Túi Đế Vương 9/100 và 0/100 → phải kiểm chứng, đọc được 0 và mua bình thường.
+        bag = GameBag([])
+        agent = FakeAgent(bag, extra=[(DE_VUONG, lambda: "9/100"), ("0xf279f9", lambda: "0/10")])
+        reason, logs, _tab = run(bag, max_batches=0, agent=agent)
+        self.assertTrue(any("đã kiểm chứng nguồn Túi B" in line for line in logs))
+        self.assertFalse(any("không còn số mới" in line for line in logs))
+        self.assertEqual(len(kinds(bag, "buy")), 1)
+
+    def test_temporary_gap_reverifies_then_continues(self):
+        bag = GameBag([LOW_SKILL] * 40)
+        agent = FakeAgent(bag, gaps=[(40.0, 44.0)])  # Game ngừng vẽ 4 s giữa lượt 1 (VD bị che/chạy nền).
+        reason, logs, _tab = run(bag, agent=agent)
+        self.assertIn("Đã hoàn thành 1 đợt", reason)
+        self.assertEqual(len(kinds(bag, "destroy")), 40)
+        self.assertEqual(kinds(bag, "double_destroy", "read_pending", "buy"), [])
+
+    def test_interruption_during_wait_triggers_bounded_reverify(self):
+        bag = GameBag([LOW_SKILL] * 40)
+        state = {"t": None}
+        original_sort = bag.sort
+
+        def sort_then_gap():
+            original_sort()
+            if state["t"] is None:
+                state["t"] = bag.now
+                agent.gaps.append((bag.now, bag.now + 3.5))  # Mất số 3,5 s ngay sau Sắp xếp lượt 1.
+        bag.sort = sort_then_gap
+        agent = FakeAgent(bag)
+        reason, logs, _tab = run(bag, agent=agent)
+        self.assertTrue(any("kiểm chứng lại nguồn với OCR (còn 1 lần)" in line for line in logs))
+        self.assertIn("Đã hoàn thành 1 đợt", reason)
+        self.assertEqual(kinds(bag, "double_destroy", "read_pending", "buy"), [])
+
+    def test_lost_counter_that_cannot_be_reverified_stops(self):
+        bag = GameBag([LOW_SKILL] * 40)
+        original_sort = bag.sort
+
+        def sort_then_close():
+            original_sort()
+            bag.open = False
+        bag.sort = sort_then_close
+        reason, logs, _tab = run(bag)
+        self.assertEqual(kinds(bag, "buy"), [])
+        self.assertIn("không còn số mới hợp lệ", reason)
+        self.assertLessEqual(sum("kiểm chứng lại nguồn" in line for line in logs), 2)
 
     def test_counter_can_be_turned_off(self):
         bag = GameBag([LOW_SKILL] * 10)
