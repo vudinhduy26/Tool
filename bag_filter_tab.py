@@ -40,7 +40,7 @@ from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSI
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta
 from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, dump_line, parse_bag_tooltip,
                           tooltip_lines)
-from scan_only import ScanOnlyBlocked, format_scan_row, scan_only_decision
+from scan_only import ScanOnlyBlocked, format_scan_row, scan_only_decision, slot_position
 from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_length, tooltip_scale
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
@@ -2712,6 +2712,7 @@ class BagFilterTab(ttk.Frame):
         session = ExitStack()
         summary = {"ô có đồ": 0, "dự kiến giữ": 0, "dự kiến hủy": 0, "lệch → giữ": 0, "thiếu dữ liệu": 0,
                    "Frida bắt được": 0, "ô trống": 0}
+        empty_slots: list[int] = []
         try:
             enable_thread_dpi_awareness()
             self.ocr.ensure_loaded()
@@ -2730,13 +2731,22 @@ class BagFilterTab(ttk.Frame):
             self._log_from_thread(f"{label} Ghi chi tiết từng ô vào {report}")
             bag_reg = self._reg(c.bag_grid_region)
             slots = compute_grid_centers(bag_reg, c.bag_rows, c.bag_cols)
+            empty_map = self._scan_only_empty_map(bag_reg, slots)
+            if empty_map is None:
+                return
+            suspects = self._scan_only_suspects(bag_reg, empty_map, label)
             idx = 0
             while idx < len(slots) and not self._stop_event.is_set():
                 if not c.no_mouse_mode and self._yield_if_user_active():
                     continue
                 sx, sy = slots[idx]
-                if self._is_slot_empty_fast(sx, sy):
+                # Ô trống xác định từ ảnh chụp lúc CHƯA có tooltip: tooltip ô trước có thể che ô sau (ô #6 bị tooltip
+                # ô #5 che, 22/12) nên không kiểm tra trống ngay trước khi rê.
+                if empty_map[idx] and idx not in suspects:
                     summary["ô trống"] += 1
+                    empty_slots.append(idx + 1)
+                    self._empty_count += 1
+                    self.root.after(0, self._update_stats_lbl)
                     idx += 1
                     continue
                 if c.no_mouse_mode and self._wait_real_cursor_off_game():
@@ -2744,6 +2754,15 @@ class BagFilterTab(ttk.Frame):
                 row = self._scan_one_slot(idx, sx, sy, bag_reg)
                 if row is None:
                     return
+                if idx in suspects and not row.get("tooltip_changed") and row["frida"] is None:
+                    # Nghi bị che nhưng rê không hiện tooltip và Frida không bắt được gì: trống thật.
+                    self._log_from_thread(f"{label} Ô #{idx + 1}: rê kiểm tra không hiện tooltip → trống thật.")
+                    summary["ô trống"] += 1
+                    empty_slots.append(idx + 1)
+                    self._empty_count += 1
+                    self.root.after(0, self._update_stats_lbl)
+                    idx += 1
+                    continue
                 summary["ô có đồ"] += 1
                 summary["Frida bắt được"] += row["frida"] is not None
                 summary["dự kiến giữ" if row["action"] == "GIỮ" else "dự kiến hủy"] += 1
@@ -2758,6 +2777,8 @@ class BagFilterTab(ttk.Frame):
                 self.root.after(0, self._update_stats_lbl)
                 idx += 1
             done = ", ".join(f"{k} {v}" for k, v in summary.items())
+            if empty_slots:
+                done += " (" + ", ".join(f"#{n} {slot_position(n, c.bag_cols)}" for n in empty_slots) + ")"
             self.root.after(0, lambda: self.stop_auto(f"Quét thử xong: {done}. Không hủy/mua/chuyển món nào."))
         except Exception as exc:
             err = str(exc)
@@ -2768,6 +2789,30 @@ class BagFilterTab(ttk.Frame):
             except Exception as exc:
                 self._log_from_thread(f"{LOG_PREFIX} Lỗi khi đóng phiên hook/WGC: {exc}")
             self._run_geometry = None
+
+    def _scan_only_empty_map(self, bag_reg, slots) -> Optional[list[bool]]:
+        """Ô nào trống, đọc MỘT lần khi chưa có tooltip: rê ra dòng 'Dùng' phía trên lưới rồi chờ tooltip tắt."""
+        self._do_move(bag_reg[0] + self._px(40), bag_reg[1] - self._px(17))
+        if self._stop_event.wait(0.4):
+            return None
+        return [self._is_slot_empty_fast(sx, sy) for sx, sy in slots]
+
+    def _scan_only_suspects(self, bag_reg, empty_map: list[bool], label: str) -> set[int]:
+        """Ô trống trong ảnh chụp nhưng 'Dùng: X/130' cho thấy lẽ ra có đồ: rê kiểm tra thay vì coi là trống."""
+        usage = self._read_bag_usage(bag_reg)
+        filled = empty_map.count(False)
+        empties = [i for i, empty in enumerate(empty_map) if empty]
+        if usage is None:
+            self._log_from_thread(f"{label} Không đọc được 'Dùng: X/130'; ô trống theo ảnh: "
+                                  + (", ".join(f"#{i + 1}" for i in empties) or "không có") + ".")
+            return set()
+        used = int(usage[0])
+        self._log_from_thread(f"{label} Túi: Dùng {used}/{usage[1]}, ảnh chụp thấy {filled}/{len(empty_map)} ô đang hiện có đồ.")
+        if empties and used > filled:
+            self._log_from_thread(f"⚠ {label} 'Dùng' nhiều hơn số ô thấy có đồ: sẽ rê kiểm tra các ô "
+                                  + ", ".join(f"#{i + 1}" for i in empties) + " thay vì coi là trống.")
+            return set(empties)
+        return set()
 
     def _scan_one_slot(self, idx: int, sx: int, sy: int, bag_reg) -> Optional[dict]:
         """Rê một ô, đọc Frida + OCR, ghi quyết định DỰ KIẾN. Không bao giờ bấm gì. None = bị dừng."""
@@ -2810,7 +2855,8 @@ class BagFilterTab(ttk.Frame):
         row = scan_only_decision(
             frida_lines, ocr_lines, ocr_mode, tooltip_changed=changed,
             evaluate=lambda lines: self._evaluate_tooltip_lines(lines))
-        row.update({"slot": idx + 1, "point": [sx, sy], "time": datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3],
+        row.update({"slot": idx + 1, "position": slot_position(idx + 1, c.bag_cols), "tooltip_changed": changed,
+                    "point": [sx, sy], "time": datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3],
                     "tooltip_ms": tooltip_ms, "frida_ms": frida_ms, "ocr_ms": ocr_ms,
                     "frida_attached": self._frida_text_active, "frida_records": len(records)})
         if frida_lines is None and self._frida_text_active:

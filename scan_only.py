@@ -59,6 +59,12 @@ def scan_only_decision(frida_lines: Optional[list[str]], ocr_lines: Optional[lis
     }
 
 
+def slot_position(number: int, cols: int) -> str:
+    """'hàng 2 cột 1' cho ô số 6 của lưới 5 cột (đếm trái → phải, trên → dưới, từ 1)."""
+    row, col = divmod(int(number) - 1, max(1, int(cols)))
+    return f"hàng {row + 1} cột {col + 1}"
+
+
 def format_scan_row(slot: str, row: dict) -> str:
     """Một dòng log dễ đọc cho một ô."""
     frida_ms = "—" if row.get("frida_ms") is None else f"{row['frida_ms']} ms"
