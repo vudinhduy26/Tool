@@ -70,7 +70,7 @@ defaults = DIST / "cau_hinh_mac_dinh"
 defaults.mkdir()
 for name in ("config.example.json", "bag_config.example.json", "window_layout.example.json"):
     shutil.copy(ROOT / name, defaults / name)
-for name in ("HUONG_DAN_SU_DUNG.html", "HUONG_DAN_SU_DUNG.md"):
+for name in ("HUONG_DAN_SU_DUNG.md",):
     shutil.copy(ROOT / name, DIST / name)
 shutil.copy(ROOT / "exe" / "DOC_TRUOC.txt", DIST / "DOC_TRUOC.txt")
 

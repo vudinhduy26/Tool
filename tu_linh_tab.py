@@ -155,7 +155,7 @@ class TuLinhConfig:
     forge_title_target: Optional[Tuple[int, int]] = None
     # Sau khi bấm Rèn lại tự trỏ chuột lại vào ô trang bị Tứ Linh để hiện tooltip và đọc opt xanh
     hover_after_click: bool = True  # Không còn dùng: Frida luôn rê vào ô món (giữ để đọc cấu hình cũ).
-    hover_wait: float = 0.60
+    hover_wait: float = 0.60  # Không còn dùng: Frida chờ theo chuỗi của game (giữ để đọc cấu hình cũ).
     select_item_right_click: bool = True
     green_only_ocr: bool = True  # Không còn dùng (OCR đã bỏ); giữ để đọc cấu hình cũ.
     delay_after_click: float = 0.45
@@ -402,9 +402,6 @@ class TuLinhTab(ttk.Frame):
             text="Chọn/đổi món vào ô Đúc bằng Click phải (mặc định)",
             variable=self.var_select_rclick,
         ).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Label(opt_r2, text="Đợi tooltip(s):").pack(side=tk.LEFT)
-        self.var_hover_wait = tk.DoubleVar(value=0.60)
-        ttk.Spinbox(opt_r2, from_=0.10, to=2.0, increment=0.05, width=4, textvariable=self.var_hover_wait).pack(side=tk.LEFT, padx=2)
 
         # === LEFT 3: Điều kiện dừng riêng cho món đang chọn ===
         self.f2 = ttk.LabelFrame(left, text="OPT • Thanh Long Giới Chỉ", style="Section.TLabelframe", padding=8)
@@ -593,7 +590,6 @@ class TuLinhTab(ttk.Frame):
         self.var_auto_next.set(c.auto_next_item)
         self.var_auto_open_forge.set(c.auto_open_forge)
         self.var_select_rclick.set(c.select_item_right_click)
-        self.var_hover_wait.set(c.hover_wait)
         for key, _ in TU_LINH_ITEMS:
             prof_k = c.profiles.get(key)
             if prof_k:
@@ -619,7 +615,6 @@ class TuLinhTab(ttk.Frame):
         c.auto_next_item = bool(self.var_auto_next.get())
         c.auto_open_forge = bool(self.var_auto_open_forge.get())
         c.select_item_right_click = bool(self.var_select_rclick.get())
-        c.hover_wait = max(0.08, float(self.var_hover_wait.get()))
         for key, _ in TU_LINH_ITEMS:
             if key in c.profiles and key in self.var_item_enabled:
                 c.profiles[key].enabled = bool(self.var_item_enabled[key].get())

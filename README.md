@@ -198,8 +198,10 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 
 - **Mở `run_tool_admin.bat` nhưng game không nhận click:**
   - Chắc chắn bạn đã bấm **Yes** ở hộp thoại UAC (góc trên bên phải tool phải hiện xanh **`✔ Đang chạy quyền Admin`**).
-- **Tooltip hiện chậm khiến OCR đọc thiếu dòng hoặc đọc nhầm nền:**
-  - Tăng **`Đợi tooltip(s)`** lên khoảng `0.6s – 1.1s` (tùy độ mượt máy/mạng).
+- **Báo "Frida không bắt được tooltip đủ dòng" hoặc "unable to allocate target memory":**
+  - Mở tool bằng `run_tool_admin.bat` (cần quyền Admin). Nếu vẫn báo thiếu bộ nhớ, khởi động lại game rồi chạy lại. Tool luôn dừng, không hủy/tẩy/rèn khi đọc chưa chắc.
+- **Túi B đang đọc bằng OCR (đã bỏ tick Frida) mà tooltip hiện chậm:**
+  - Tăng **`Đợi tooltip(s)`** ở Túi B lên khoảng `0.6s – 1.1s`.
 - **Hủy đồ rác bằng `Nhấn Enter` không ăn ở một số bản game:**
   - Bấm **`Chọn điểm`** ở dòng **`Nút Xác nhận hủy:`** (Tab 1, Mục 2) rồi chấm thẳng vào nút **`✔ Xác nhận`** trên hộp thoại hỏi hủy — tool sẽ click trực tiếp vào nút đó.
 - **Đang chạy mà không dừng được:**
