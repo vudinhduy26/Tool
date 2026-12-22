@@ -2545,15 +2545,54 @@ class BagFilterTab(ttk.Frame):
 
     def _qty_box_numbers(self, qx: int, qy: int) -> list[str]:
         _, (cx, cy, cw, ch) = self._game_geometry()
-        w, h = min(self._px(120), cw), min(self._px(28), ch)
-        x = max(cx, min(cx + cw - w, qx - w // 2))
-        y = max(cy, min(cy + ch - h, qy - h // 2))
-        image = scale_image(self._grab_region((x, y, w, h)), self._dpi_scale())
-        lines, _proc, _t = self.ocr.recognize_image(image, upscale=2.5, invert=True)
-        value = " ".join(lines).strip()
-        if not re.fullmatch(r"(?:SL\s*:\s*)?[0-9]*", value, re.I):
-            raise ValueError("Ô số lượng đọc không rõ. Chưa bấm Mua.")
-        return re.findall(r"[0-9]+", value)
+        scale = self._dpi_scale()
+        w, h = scale_length(120, scale), scale_length(28, scale)
+        x, y = qx - w // 2, qy - h // 2
+        region = (x, y, w, h)
+        error = f"Ô số lượng đọc không rõ (vùng {region}, ×{scale:.2f}). Chưa bấm Mua."
+        if x < cx or y < cy or x + w > cx + cw or y + h > cy + ch:
+            raise ValueError(error)
+        for attempt in range(2):
+            raw = self._grab_region(region)
+            if not isinstance(raw, Image.Image) or raw.size != (w, h):
+                raise ValueError(error)
+            image = raw.resize((120, 28), Image.Resampling.BILINEAR)
+            gray = np.asarray(image.convert("L"))
+            # 22/12 13:53: cả vùng có đuôi chữ "lượng" và hai nút tăng/giảm.
+            # Tìm hai viền dọc sáng hơn nền ô, kiểm tra cụm nút bên phải.
+            profile = np.median(gray[6:22], axis=0)
+            left = max(range(28, 37), key=lambda i: (
+                profile[i] - profile[i + 2] + profile[i + 60] - profile[i + 58]
+            ))
+            right = left + 60
+            if (not 16 <= profile[left] <= 60 or profile[left - 6] < 15
+                    or not 16 <= profile[right] <= 60
+                    or gray[3:11, right+6:right+17].max() < 120
+                    or gray[18:24, right+6:right+17].max() < 100):
+                raise ValueError(error)
+            field = image.crop((left+1, 2, right, 26))
+            pixels = np.asarray(field.convert("L"))
+            # Chỉ nền tối có chuyển sắc mới là trống. Ảnh mất dữ liệu
+            # (đen phẳng), OCR không trả chữ và vệt nháy đều chưa đủ.
+            if pixels.max() <= 40:
+                top, bottom = np.median(pixels[4:8]), np.median(pixels[16:20])
+                if 0 < top < bottom <= 24 and bottom - top >= 2:
+                    self._log_from_thread(f"[SL] Vùng {region}, ×{scale:.2f}, nền ô trống.")
+                    return []
+                raise ValueError(error)
+            ink = np.flatnonzero(pixels.max(axis=0) > 40)
+            if ink[-1] - ink[0] < 3:
+                # Có thể là dấu nháy hoặc số 1. Không xóa nét khỏi ảnh.
+                if attempt == 0:
+                    self._qty_wait(0.35)
+                    continue
+                raise ValueError(error)
+            lines, _, _ = self.ocr.recognize_image(field, upscale=2.5, invert=True)
+            self._log_from_thread(f"[SL] Vùng {region}, ×{scale:.2f}, OCR={lines!r}.")
+            if not lines or len(lines) != 1 or not isinstance(lines[0], str) or not re.fullmatch(r"[0-9]+", lines[0].strip()):
+                raise ValueError(error)
+            return [lines[0].strip()]
+        raise ValueError(error)
 
     def _qty_wait(self, seconds: float) -> None:
         if self._stop_event.wait(seconds):

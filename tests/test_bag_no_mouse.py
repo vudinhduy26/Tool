@@ -450,17 +450,32 @@ class GoodItemTests(unittest.TestCase):
         tab._save_move_fail_snapshot.assert_called_once()
 
 
+def quantity_frame(ink=True):
+    # Popup 22/12, ô tối giữa đuôi nhãn và hai nút tăng giảm.
+    image = Image.new("RGB", (120, 28), "#182030")
+    image.paste("white", (0, 5, 9, 19))
+    image.paste("white", (100, 3, 109, 11))
+    image.paste("gray", (100, 18, 109, 24))
+    image.paste("#111111", (25, 4, 32, 24))
+    image.paste("#151515", (31, 4, 32, 24))
+    for y in range(2, 26):
+        image.paste((y//2,)*3, (33, y, 92, y+1))
+    if ink:
+        image.paste("white", (40, 6, 55, 20))
+    return image
+
+
 class BuyQuantityTests(unittest.TestCase):
     def test_buy_is_not_confirmed_when_quantity_reads_wrong(self):
         tab = make_tab(BagFilterConfig(buy_qty_value=100))
         tab._game_geometry = Mock(return_value=(HWND, (0, 0, 1000, 800)))
-        tab._grab_region = Mock(return_value=Image.new("RGB", (120, 28)))
+        tab._grab_region = Mock(return_value=quantity_frame())
         tab.ocr = Mock()
         tab.ocr.recognize_image.return_value = (["1"], None, 0)
         with self.assertRaisesRegex(ValueError, "Chưa bấm Mua"):
             tab._verify_buy_qty(500, 400, 100)
         tab._grab_region.assert_called_once_with((440, 386, 120, 28))
-        tab.ocr.recognize_image.return_value = (["SL: 100"], None, 0)
+        tab.ocr.recognize_image.return_value = (["100"], None, 0)
         tab._verify_buy_qty(500, 400, 100)
 
     def buy_tab(self, readings, qty=100, *, qty_point=(0.5, 0.5)):
@@ -470,9 +485,9 @@ class BuyQuantityTests(unittest.TestCase):
         tab._get_current_buy_point = Mock(return_value=(0.3, 0.1))
         tab._pt = Mock(side_effect=lambda p: (int(p[0] * 1000), int(p[1] * 1000)))
         tab._game_geometry = Mock(return_value=(HWND, (0, 0, 1000, 800)))
-        tab._grab_region = Mock(return_value=Image.new("RGB", (120, 28)))
+        tab._grab_region = Mock(side_effect=[quantity_frame(lines != [""]) for lines in readings])
         tab.ocr = Mock()
-        tab.ocr.recognize_image.side_effect = [(lines, None, 0) for lines in readings]
+        tab.ocr.recognize_image.side_effect = [(lines, None, 0) for lines in readings if lines != [""]]
         order = []
         tab._do_click = Mock(side_effect=lambda x, y: order.append(("click", (x, y))))
         tab._do_clear_number = Mock(side_effect=lambda **kw: order.append(("clear",)))
@@ -487,8 +502,49 @@ class BuyQuantityTests(unittest.TestCase):
         with patch("bag_filter_tab.time.sleep"):
             tab._perform_buy_batch(**kwargs)
 
+    def test_missing_or_ambiguous_frame_cannot_authorize_typing(self):
+        flat = quantity_frame(False)
+        flat.paste("black", (33, 2, 92, 26))
+        for bad in (None, Image.new("RGB", (120, 28)), Image.new("RGB", (119, 28)), flat):
+            tab, order = self.buy_tab([])
+            tab._grab_region = Mock(return_value=bad)
+            with self.assertRaisesRegex(ValueError, "không rõ"):
+                self.run_buy(tab)
+            self.assertEqual([o[0] for o in order], ["click", "click", "clear"])
+
+    def test_no_ocr_result_on_visible_marks_never_retypes(self):
+        for lines in ([], [""], ["g �"], ["SL:"], ["1", "00"]):
+            tab, order = self.buy_tab([])
+            tab._grab_region = Mock(side_effect=[quantity_frame(False), quantity_frame()])
+            tab.ocr.recognize_image = Mock(return_value=(lines, None, 0))
+            with self.assertRaisesRegex(ValueError, "không rõ"):
+                self.run_buy(tab)
+            self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
+            self.assertEqual(tab.ocr.recognize_image.call_args.args[0].size, (59, 24))
+
+    def test_popup_region_at_primary_and_secondary_dpi(self):
+        tab, _ = self.buy_tab([])
+        tab._game_geometry.return_value = (HWND, (170, 131, 1581, 900))
+        for scale, size in ((1, (120, 28)), (0.5, (240, 56)), (1.5, (80, 19))):
+            tab._dpi_scale = Mock(return_value=scale)
+            tab._grab_region = Mock(return_value=quantity_frame(False).resize(size))
+            self.assertEqual(tab._qty_box_numbers(897, 591), [])
+            w, h = size
+            tab._grab_region.assert_called_once_with((897 - w//2, 591 - h//2, w, h))
+        tab.ocr.recognize_image.assert_not_called()
+
+    def test_caret_must_disappear_before_blank(self):
+        mark = quantity_frame(False)
+        mark.paste("white", (40, 5, 42, 21))
+        tab, _ = self.buy_tab([])
+        tab._grab_region = Mock(side_effect=[mark, mark, mark, quantity_frame(False)])
+        with self.assertRaisesRegex(ValueError, "không rõ"):
+            tab._qty_box_numbers(500, 500)
+        self.assertEqual(tab._qty_box_numbers(500, 500), [])
+        tab.ocr.recognize_image.assert_not_called()
+
     def test_default_1_is_cleared_before_typing_100_and_buy_only_after_exact_reads(self):
-        tab, order = self.buy_tab([[""], ["100"], ["SL: 100"]])
+        tab, order = self.buy_tab([[""], ["100"], ["100"]])
         self.run_buy(tab)
         self.assertEqual(order, [("click", (300, 100)), ("click", (500, 500)), ("clear",), ("type", "100"),
                                  ("click", (600, 600))])
@@ -515,7 +571,7 @@ class BuyQuantityTests(unittest.TestCase):
 
     def test_stop_during_second_read_never_buys(self):
         tab, order = self.buy_tab([[""], ["100"], ["100"]])
-        tab._stop_event.wait.side_effect = lambda seconds: tab.ocr.recognize_image.call_count >= 3
+        tab._stop_event.wait.side_effect = lambda seconds: tab._grab_region.call_count >= 3
         with self.assertRaisesRegex(ValueError, "dừng"):
             self.run_buy(tab)
         self.assertNotIn(("click", (600, 600)), order)
