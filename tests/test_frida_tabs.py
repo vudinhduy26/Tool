@@ -237,7 +237,7 @@ class WeaponTests(unittest.TestCase):
                         weapon_skill_filter=WeaponSkillFilter(True, "Hoa Sơn", "Hữu Phong", 3))
         reading, ev = self.read(FakeReader([W1, W1, W1]), previous=first, cfg=cfg)
         self.assertIn("kết quả cũ", reading.issue)
-        self.assertFalse(reading.unchanged)  # Không cho vòng lặp bấm lại.
+        self.assertFalse(hasattr(reading, "unchanged"))  # Không còn nhánh bấm lại khi chưa đổi.
         self.assertTrue(ev.issue)
 
     def test_frida_attach_failure_is_an_issue_not_ocr(self):
@@ -254,7 +254,7 @@ class WeaponTests(unittest.TestCase):
         cfg = AppConfig(click_point=(200, 200), weapon_use_opts=False,
                         weapon_skill_filter=WeaponSkillFilter(True, "Hoa Sơn", "Hữu Phong", 3))
         app = weapon_app(FakeReader([W1]), cfg)
-        bad = SimpleNamespace(unchanged=False, issue="[Frida] vẫn đọc ra kết quả cũ. Đã dừng, không bấm tẩy tiếp.",
+        bad = SimpleNamespace(issue="[Frida] vẫn đọc ra kết quả cũ. Đã dừng, không bấm tẩy tiếp.",
                               lines=[], skill=None, raw=GREEN, detected=None, scale=1.0)
         app._scan_weapon = Mock(return_value=bad)
         app._check_weapon_view = Mock()

@@ -405,11 +405,12 @@ def evaluate_ocr_lines(
             details.append(LineMatchDetail(i, raw))
 
     if is_match:
-        summary = f"ĐẠT YÊU CẦU! Khớp {matched_count}/{effective_target} dòng."
+        summary = f"ĐẠT YÊU CẦU! Khớp {matched_count} dòng (cần ≥ {effective_target})."
     elif missing_required:
-        summary = f"Chưa đạt ({matched_count}/{effective_target} dòng) - Thiếu bắt buộc: {', '.join(missing_required)}"
+        summary = (f"Chưa đạt: khớp {matched_count} dòng (cần ≥ {effective_target}) - "
+                   f"Thiếu bắt buộc: {', '.join(missing_required)}")
     else:
-        summary = f"Chưa đạt ({matched_count}/{effective_target} dòng)"
+        summary = f"Chưa đạt: khớp {matched_count} dòng (cần ≥ {effective_target})"
 
     return EvaluationResult(
         is_match=is_match,

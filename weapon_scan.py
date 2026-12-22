@@ -109,7 +109,6 @@ class WeaponReading:
     selection: Rect | None = None
     detected: Rect | None = None
     tooltip_missing: bool = False
-    unchanged: bool = False
     # Hệ số chuẩn hóa DPI đã áp cho raw/scene; detected và selection tính theo ảnh đã chuẩn hóa.
     scale: float = 1.0
     # Đọc bằng Frida: khóa nội dung (OPT + kỹ năng) để nhận ra kết quả cũ sau khi bấm; rỗng = OCR.

@@ -518,8 +518,8 @@ class BagFilterTab(ttk.Frame):
         self.lbl_stats = ttk.Label(ctrl, text="Đợt: 0 | Quét: 0 | Ngon: 0 | Hủy: 0 | Trống: 0", font=("Consolas", 9), foreground="#334155")
         self.lbl_stats.grid(row=2, column=0, columnspan=2, sticky="w")
 
-        # === RIGHT 2: Tốc độ & OCR ===
-        spd = ui.fold(workspace.tools, 8, "Nâng cao • Tốc độ, chuột và OCR")
+        # === RIGHT 2: Tốc độ, chuột và cách đọc ===
+        spd = ui.fold(workspace.tools, 8, "Nâng cao • Tốc độ, chuột và cách đọc")
         s1 = ttk.Frame(spd)
         s1.pack(fill=tk.X)
         ttk.Label(s1, text="Đợi tooltip(s):").pack(side=tk.LEFT)
@@ -528,9 +528,6 @@ class BagFilterTab(ttk.Frame):
         ttk.Label(s1, text="Đợi thao tác(s):").pack(side=tk.LEFT)
         self.var_action_delay = tk.DoubleVar(value=0.20)
         ttk.Spinbox(s1, from_=0.08, to=2.0, increment=0.04, width=5, textvariable=self.var_action_delay).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Label(s1, text="Zoom:").pack(side=tk.LEFT)
-        self.var_upscale = tk.DoubleVar(value=2.0)
-        ttk.Spinbox(s1, from_=1.0, to=4.0, increment=0.5, width=4, textvariable=self.var_upscale).pack(side=tk.LEFT, padx=2)
 
         s2 = ttk.Frame(spd)
         s2.pack(fill=tk.X, pady=(4, 0))
@@ -556,26 +553,36 @@ class BagFilterTab(ttk.Frame):
 
         s3 = ttk.Frame(spd)
         s3.pack(fill=tk.X, pady=(3, 0))
-        self.var_only_green = tk.BooleanVar(value=True)
-        ttk.Checkbutton(s3, text="Chỉ OPT xanh + kỹ năng", variable=self.var_only_green).pack(side=tk.LEFT)
-
-        self.var_fast_skill = tk.BooleanVar(value=True)
-        ttk.Checkbutton(s3, text="Đọc nhanh (kỹ năng trước)", variable=self.var_fast_skill).pack(side=tk.LEFT)
-        s3b = ttk.Frame(spd)
-        s3b.pack(fill=tk.X, pady=(2, 0))
         self.var_frida_text = tk.BooleanVar(value=True)
-        ttk.Checkbutton(s3b, text="Đọc tooltip bằng Frida (bỏ tick = OCR)", variable=self.var_frida_text).pack(side=tk.LEFT)
-        self.var_frida_compare = tk.BooleanVar(value=True)
-        ttk.Checkbutton(s3b, text="So sánh OCR khi quét thử", variable=self.var_frida_compare).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Checkbutton(s3, text="Đọc tooltip bằng Frida (bỏ tick = OCR)", variable=self.var_frida_text,
+                        command=self._apply_reader_ui).pack(side=tk.LEFT)
         self.var_scan_only = tk.BooleanVar(value=False)
-        chk_scan = ttk.Checkbutton(s3b, text="Chỉ quét thử (không hủy/mua/chuyển)", variable=self.var_scan_only)
+        chk_scan = ttk.Checkbutton(s3, text="Chỉ quét thử (không hủy/mua/chuyển)", variable=self.var_scan_only)
         chk_scan.pack(side=tk.LEFT, padx=(8, 0))
         if SCAN_ONLY_FORCED:
             chk_scan.state(["disabled"])
+        self.var_frida_compare = tk.BooleanVar(value=True)
+        ttk.Checkbutton(s3, text="So sánh OCR khi quét thử", variable=self.var_frida_compare).pack(side=tk.LEFT, padx=(8, 0))
+
+        # Chỉ có tác dụng khi bỏ tick Frida (đọc tooltip bằng OCR): tự mờ đi khi đọc bằng Frida.
+        s3b = ttk.Frame(spd)
+        s3b.pack(fill=tk.X, pady=(2, 0))
+        ttk.Label(s3b, text="Khi đọc bằng OCR:", foreground="#475569").pack(side=tk.LEFT, padx=(0, 4))
+        self.var_only_green = tk.BooleanVar(value=True)
+        self.var_fast_skill = tk.BooleanVar(value=True)
+        self.var_invert = tk.BooleanVar(value=True)
+        self.var_upscale = tk.DoubleVar(value=2.0)
+        self._ocr_only_widgets = [
+            ttk.Checkbutton(s3b, text="Chỉ OPT xanh + kỹ năng", variable=self.var_only_green),
+            ttk.Checkbutton(s3b, text="Đọc nhanh (kỹ năng trước)", variable=self.var_fast_skill),
+            ttk.Checkbutton(s3b, text="Đảo màu", variable=self.var_invert),
+            ttk.Label(s3b, text="Zoom:"),
+            ttk.Spinbox(s3b, from_=1.0, to=4.0, increment=0.5, width=4, textvariable=self.var_upscale),
+        ]
+        for widget in self._ocr_only_widgets:
+            widget.pack(side=tk.LEFT, padx=(0, 6))
         s4 = ttk.Frame(spd)
         s4.pack(fill=tk.X, pady=(2, 0))
-        self.var_invert = tk.BooleanVar(value=True)
-        ttk.Checkbutton(s4, text="Đảo màu", variable=self.var_invert).pack(side=tk.LEFT, padx=(0, 8))
         self.var_beep = tk.BooleanVar(value=True)
         ttk.Checkbutton(s4, text="Kêu bíp", variable=self.var_beep).pack(side=tk.LEFT, padx=(0, 8))
         self.var_save_ss = tk.BooleanVar(value=True)
@@ -595,7 +602,7 @@ class BagFilterTab(ttk.Frame):
         self.lbl_preview.pack(fill=tk.X)
 
         # === RIGHT 4: Kết quả OCR ===
-        ocr_f = ttk.LabelFrame(right, text="Các dòng OCR đọc được", style="Section.TLabelframe", padding=4)
+        ocr_f = ttk.LabelFrame(right, text="Các dòng đọc được", style="Section.TLabelframe", padding=4)
         ocr_f.grid(row=3, column=0, sticky="ew", pady=(0, 6))
         self.txt_ocr = tk.Text(ocr_f, height=5, font=("Consolas", 9), state=tk.DISABLED, bg="#f8fafc")
         self.txt_ocr.tag_configure("match", background="#dcfce7", foreground="#166534", font=("Consolas", 9, "bold"))
@@ -647,6 +654,7 @@ class BagFilterTab(ttk.Frame):
         self.var_invert.set(c.invert_image)
         self.var_fast_skill.set(c.fast_skill_first)
         self.var_frida_text.set(c.frida_text_mode)
+        self._apply_reader_ui()
         self.var_frida_compare.set(c.frida_text_compare)
         self.var_scan_only.set(c.scan_only)
         self.var_only_green.set(c.only_green_opts)
@@ -804,13 +812,14 @@ class BagFilterTab(ttk.Frame):
                 ev.line_details[l_idx].matched_rule = StatRule(name=label, min_value=float(c.sect_min_level), required=True)
                 ev.line_details[l_idx].detected_value = lv
             if ev.is_match:
-                ev.summary = f"ĐẠT YÊU CẦU! {label} + {ev.matched_count}/{ev.target_count} opt."
+                ev.summary = f"ĐẠT YÊU CẦU! {label} + khớp {ev.matched_count} OPT (cần ≥ {ev.target_count})."
             return ev
 
         # Đang bật lọc Môn Phái nhưng không khớp phái/kỹ năng nào -> KHÔNG đạt
         ev.is_match = False
         ev.missing_required.append(f"Kỹ năng phái >= +{c.sect_min_level}")
-        ev.summary = f"Chưa đạt ({ev.matched_count}/{ev.target_count} opt) - Chưa đúng kỹ năng phái đã tích >= +{c.sect_min_level}"
+        ev.summary = (f"Chưa đạt: khớp {ev.matched_count} OPT (cần ≥ {ev.target_count}) - "
+                      f"Chưa đúng kỹ năng phái đã tích >= +{c.sect_min_level}")
         return ev
 
     def _refresh_labels(self) -> None:
@@ -1660,6 +1669,12 @@ class BagFilterTab(ttk.Frame):
         screens = " ".join(f"{w}x{h}@({x},{y})" for x, y, w, h in get_monitor_rects())
         self.root.after(0, self._log, f"[Test ô #1] Màn hình={screens} | đích={target} px | "
                                      f"{results} | con trỏ sau di={actual} px")
+
+    def _apply_reader_ui(self) -> None:
+        """Tùy chọn OCR (Zoom, Đảo màu, Chỉ OPT xanh, Đọc nhanh) chỉ bật được khi đọc tooltip bằng OCR."""
+        state = ["disabled"] if self.var_frida_text.get() else ["!disabled"]
+        for widget in getattr(self, "_ocr_only_widgets", []):
+            widget.state(state)
 
     def _guard_scan_only(self, action: str) -> None:
         if self.config.scan_only:

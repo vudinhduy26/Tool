@@ -27,9 +27,9 @@ from app_logger import LOGS_DIR, write_log
 from bag_config import ALL_12_SECTS, SCAN_ONLY_FORCED
 from scan_only import SCAN_ONLY_TITLE
 from config import (
-    APP_DIR, CURSORLESS_HOVER_MODES, DEFAULT_WEAPON_CHANGE_RETRIES, DEFAULT_WEAPON_CHANGE_TIMEOUT, MATCHES_DIR,
+    APP_DIR, CURSORLESS_HOVER_MODES, DEFAULT_WEAPON_CHANGE_TIMEOUT, MATCHES_DIR,
     WEAPON_CHANGE_POLL_INTERVAL, AppConfig, StatRule, TNGH_STAT_PRESETS, WeaponSkillFilter,
-    default_hoa_son_rules, weapon_change_retries, weapon_change_timeout,
+    default_hoa_son_rules, weapon_change_timeout,
 )
 from matcher import EvaluationResult
 from ocr_engine import VietnameseOCREngine
@@ -393,14 +393,11 @@ class AutoTayLuyenApp:
 
         row_change = ttk.Frame(cfg_frame)
         row_change.pack(fill=tk.X, pady=2)
-        ttk.Label(row_change, text="Chờ thuộc tính đổi (s):").pack(side=tk.LEFT)
+        ttk.Label(row_change, text="Chờ kết quả mới sau khi bấm (s):").pack(side=tk.LEFT)
         self.var_weapon_change_timeout = tk.StringVar(value=str(DEFAULT_WEAPON_CHANGE_TIMEOUT))
         ttk.Spinbox(row_change, from_=WEAPON_CHANGE_POLL_INTERVAL, to=60.0, increment=0.1, width=6,
                     textvariable=self.var_weapon_change_timeout).pack(side=tk.LEFT, padx=(4, 12))
-        ttk.Label(row_change, text="Số lần bấm lại (0=tắt):").pack(side=tk.LEFT)
-        self.var_weapon_change_retries = tk.StringVar(value=str(DEFAULT_WEAPON_CHANGE_RETRIES))
-        ttk.Spinbox(row_change, from_=0, to=99, width=5,
-                    textvariable=self.var_weapon_change_retries).pack(side=tk.LEFT, padx=4)
+        ttk.Label(row_change, text="Vẫn ra kết quả cũ thì dừng, không bấm lại.", foreground="#475569").pack(side=tk.LEFT)
 
         row_b = ttk.Frame(cfg_frame)
         row_b.pack(fill=tk.X, pady=4)
@@ -574,7 +571,6 @@ class AutoTayLuyenApp:
         self.var_delay_loop.set(c.delay_between_loops)
         self.var_max_clicks.set(c.max_clicks)
         self.var_weapon_change_timeout.set(c.weapon_change_timeout)
-        self.var_weapon_change_retries.set(c.weapon_change_retries)
         self.var_click_mode.set(CLICK_MODE_TO_LABEL.get(c.click_mode, CLICK_MODE_TO_LABEL["background"]))
         self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[c.effective_weapon_hover_mode])
         self.var_weapon_capture_mode.set(WEAPON_CAPTURE_LABELS[c.weapon_capture_mode])
@@ -609,7 +605,6 @@ class AutoTayLuyenApp:
         except Exception:
             c.max_clicks = 0
         c.weapon_change_timeout = weapon_change_timeout(self.var_weapon_change_timeout.get())
-        c.weapon_change_retries = weapon_change_retries(self.var_weapon_change_retries.get())
         c.click_mode = LABEL_TO_CLICK_MODE.get(self.var_click_mode.get(), "background")
         c.beep_on_match = bool(self.var_beep.get())
         c.save_match_screenshot = bool(self.var_save_ss.get())
@@ -1610,7 +1605,6 @@ class AutoTayLuyenApp:
             hwnd, client, region, hover = target
             point = self._weapon_click_point(cfg, client, hover)
             previous = None
-            retries = 0
             while not stop.is_set():
                 reading = self._scan_weapon(cfg, target, stop, previous, wgc=wgc)
                 if reading is None or stop.is_set():
@@ -1618,28 +1612,23 @@ class AutoTayLuyenApp:
                 self._check_weapon_view(hwnd, client, region, require_foreground=wgc is None)
                 if wgc is not None:
                     wgc.verify()
-                retry = reading.unchanged and retries < cfg.weapon_change_retries
-                if not retry:
-                    ev = self._evaluate_weapon(cfg, reading)
-                    self._post_weapon_run(stop, self._on_iteration_ui, reading, ev, self._click_count)
-                    if ev.issue:
-                        reason = ev.issue
-                        if reading.unchanged:
-                            reason = (f"Chưa xác nhận được thuộc tính đã đổi sau {retries} lần bấm lại "
-                                      f"(giới hạn {cfg.weapon_change_retries}). Có thể hết nguyên liệu, "
-                                      "có hộp thoại che hoặc game lag nặng.")
-                        elif previous is not None and reading.issue:
-                            reason = (f"{ev.issue} Dừng vì chưa đọc chắc thuộc tính sau khi chờ. "
-                                      "Có thể hết nguyên liệu, có hộp thoại che hoặc game lag nặng.")
-                        self._post_weapon_run(stop, self.stop_auto, reason)
-                        return
-                    if ev.is_match:
-                        self._on_match_found(reading.raw, ev, cfg, stop)
-                        return
+                # Frida: kết quả cũ/thiếu/không chắc đều thành issue → dừng, không bao giờ bấm lại khi chưa đổi.
+                ev = self._evaluate_weapon(cfg, reading)
+                self._post_weapon_run(stop, self._on_iteration_ui, reading, ev, self._click_count)
+                if ev.issue:
+                    reason = ev.issue
+                    if previous is not None and reading.issue:
+                        reason = (f"{ev.issue} Dừng vì chưa đọc chắc thuộc tính sau khi chờ. "
+                                  "Có thể hết nguyên liệu, có hộp thoại che hoặc game lag nặng.")
+                    self._post_weapon_run(stop, self.stop_auto, reason)
+                    return
+                if ev.is_match:
+                    self._on_match_found(reading.raw, ev, cfg, stop)
+                    return
                 if cfg.max_clicks > 0 and self._click_count >= cfg.max_clicks:
                     self._post_weapon_run(stop, self.stop_auto, f"Đã đạt giới hạn {cfg.max_clicks} lần bấm.")
                     return
-                if previous is not None and not retry and stop.wait(cfg.delay_between_loops):
+                if previous is not None and stop.wait(cfg.delay_between_loops):
                     return
                 if wgc is None:
                     self._check_weapon_view(hwnd, client, region)
@@ -1669,13 +1658,7 @@ class AutoTayLuyenApp:
                 else:
                     click_at(*point, mode=cfg.click_mode, hwnd=hwnd)
                 self._click_count += 1
-                if retry:
-                    retries += 1
-                    self._post_weapon_run(stop, self._log, f"Lần #{self._click_count}: Đã bấm lại "
-                                          f"{retries}/{cfg.weapon_change_retries} sau khi hết thời gian chờ.")
-                else:
-                    retries = 0
-                    previous = reading
+                previous = reading
                 if stop.wait(cfg.delay_after_click):
                     return
         except WindowGeometryChanged:
