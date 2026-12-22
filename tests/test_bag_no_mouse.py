@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+import numpy as np
 from PIL import Image
 
 import bag_cursorless as bc
@@ -465,6 +466,21 @@ def quantity_frame(ink=True):
     return image
 
 
+def caret_frame(tail="caret"):
+    """Ô SL '100' như ảnh 22/12 17:40 (chữ số cao 11 px) + nét cuối: 'caret' = vạch 2 px dài xuống dưới chân chữ số
+    8 px (con trỏ), 'one' = vạch cao bằng chữ số (có thể là chữ số 1), None = không có nét, 'blank' = ô trống."""
+    image = quantity_frame(False)
+    if tail == "blank":
+        return image
+    for x0 in (45, 52, 60):
+        image.paste("white", (x0, 7, x0 + 5, 18))
+    if tail == "caret":
+        image.paste("white", (67, 7, 69, 26))
+    elif tail == "one":
+        image.paste("white", (67, 7, 69, 18))
+    return image
+
+
 class BuyQuantityTests(unittest.TestCase):
     def test_buy_is_not_confirmed_when_quantity_reads_wrong(self):
         tab = make_tab(BagFilterConfig(buy_qty_value=100))
@@ -629,67 +645,57 @@ class BuyQuantityTests(unittest.TestCase):
         self.run_buy(tab)
         self.assertEqual(order[-1], ("click", (600, 600)))
 
-    def test_bar_does_not_count_as_a_clean_read(self):
-        for reads in (["100|", "100", "100"], ["100", "100|", "100"]):
-            tab, order = self.buy_tab([[""]] + [[v] for v in reads])
-            self.run_buy(tab)
-            self.assertEqual(tab.ocr.recognize_image.call_count, 3)
-            self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
-            tab._stop_event.wait.assert_any_call(0.35)
+    def caret_tab(self, reads, tails):
+        tab, order = self.buy_tab([[""]] + [[v] for v in reads])
+        tab._grab_region = Mock(side_effect=[quantity_frame(False)] + [caret_frame(t) for t in tails])
+        return tab, order
 
-    def test_repeated_bars_require_two_clean_frames(self):
-        reads = [["100|"]] * 4 + [["100"]]
-        tab, order = self.buy_tab([[""]] + reads * 2)
-        self.run_buy(tab)
-        self.assertEqual(tab._grab_region.call_count, 11)
-        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
-        tab._stop_event.wait.assert_any_call(0.12)
-
-    def test_stop_during_bar_retry(self):
-        tab, order = self.buy_tab([[""], ["100|"], ["100|"], ["100"], ["100"]])
-        tab._stop_event.wait.side_effect = lambda seconds: seconds == 0.12
-        with self.assertRaisesRegex(ValueError, "dừng"):
-            self.run_buy(tab)
-        self.assertEqual(tab._grab_region.call_count, 3)
-        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
-
-    def test_bar_never_allows_retyping_or_uncertain_confirmation(self):
-        for reads in (["100|", ""], ["100|"] * 5, ["100"] + ["100|"] * 5,
-                      ["100|", "100|", "1100"], ["100|", "100|", "100I"], ["100|", "1100"],
-                      ["100|", "100", "1"], ["100", "100|", ""], ["1100|"], ["100I"]):
-            tab, order = self.buy_tab([[""]] + [[v] for v in reads])
-            with self.assertRaises(ValueError):
+    def test_caret_after_number_is_a_correct_read_at_once(self):
+        # Chủ 22/12: ô hiện '100|' bấm Mua vẫn mua đúng 100. Con trỏ không cần tắt, không chụp lại vì con trỏ.
+        for reads in (["100|", "100|"], ["100|", "100"], ["100", "100I"], ["100l", "100|"]):
+            with self.subTest(reads=reads):
+                tab, order = self.caret_tab(reads, ["caret" if not v.isdigit() else None for v in reads])
                 self.run_buy(tab)
-            self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
-
-    def test_caret_stuck_is_confirmed_by_total_line(self):
-        # 22/12 17:39: ô '100|' suốt 5 khung, hộp Mua ghi 'Nguyên Bảo: 100'. Mỗi lần xác nhận: 3 khung '100|' +
-        # hai lần đọc tổng 100 → Mua; vẫn đủ hai lần xác nhận riêng.
-        tab, order = self.buy_tab([[""]] + [["100|"]] * 6)
-        tab._qty_total_value = Mock(return_value=100)
-        self.run_buy(tab)
-        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
-        self.assertEqual(order[-1], ("click", (600, 600)))
-        self.assertEqual(tab._qty_total_value.call_count, 4)
+                self.assertEqual(order[-1], ("click", (600, 600)))
+                self.assertEqual(tab._grab_region.call_count, 3)  # Trống + đúng hai lần đọc.
+                tab._qty_total_value.assert_not_called()
         logs = [c.args[0] for c in tab._log.call_args_list]
-        self.assertEqual(sum("dòng Nguyên Bảo 100 (2 lần) = 1 × 100" in line for line in logs), 2)
+        self.assertTrue(any("cuối là con trỏ" in line for line in logs))
 
-    def test_caret_stuck_with_unclear_total_never_buys(self):
+    def test_caret_shape_rule(self):
+        drop = BagFilterTab._trailing_caret_drop
+        field = np.asarray(caret_frame("caret").crop((33, 2, 92, 26)).convert("L"))
+        self.assertGreaterEqual(drop(field), 4)
+        for tail in ("one", None):
+            field = np.asarray(caret_frame(tail).crop((33, 2, 92, 26)).convert("L"))
+            self.assertIsNone(drop(field))
+
+    def test_bar_that_may_be_a_digit_needs_the_total_line(self):
+        # Nét cuối cao bằng chữ số (có thể ô là '1001'), hoặc OCR trả '1001': chỉ Mua khi dòng tổng xác nhận đúng 100.
+        for reads, tails in ((["100|", "100|"], ["one", "one"]), (["1001", "1001"], ["caret", "caret"])):
+            with self.subTest(reads=reads):
+                tab, order = self.caret_tab(reads, tails)
+                tab._qty_total_value = Mock(return_value=100)
+                self.run_buy(tab)
+                self.assertEqual(order[-1], ("click", (600, 600)))
+                self.assertEqual(tab._qty_total_value.call_count, 4)  # Hai lần cho mỗi lần xác nhận.
         for totals in ([None, None], [100, 99], [1000, 1000], [1001, 1001], [0, 0], [150, 150]):
             with self.subTest(totals=totals):
-                tab, order = self.buy_tab([[""]] + [["100|"]] * 5)
+                tab, order = self.caret_tab(["100|"], ["one"])
                 tab._qty_total_value = Mock(side_effect=totals)
-                with self.assertRaisesRegex(ValueError, "Vẫn có nét dọc sau 5 khung.*Nguyên Bảo"):
+                with self.assertRaisesRegex(ValueError, "không chắc là con trỏ.*Nguyên Bảo"):
                     self.run_buy(tab)
                 self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
 
-    def test_total_line_is_not_used_for_short_or_other_values(self):
-        for reads in (["10|"] * 5, ["1100|"] * 5, ["100|", "100|", "1100"]):
-            tab, order = self.buy_tab([[""]] + [[v] for v in reads])
-            tab._qty_total_value = Mock(return_value=100)
-            with self.assertRaises(ValueError):
-                self.run_buy(tab)
-            self.assertNotIn(("click", (600, 600)), order)
+    def test_wrong_digits_with_caret_still_stop(self):
+        # 22/12 17:35: '10|' khi đặt 100 (mất một phím) → dừng, không gõ thêm, không Mua; dòng tổng không cứu được.
+        for reads in (["10|"], ["1100|"], ["100|", "1100"], ["100|", "1001|"], ["100|", ""], ["100||"], ["100?"]):
+            with self.subTest(reads=reads):
+                tab, order = self.caret_tab(reads, ["caret" if v else "blank" for v in reads])
+                tab._qty_total_value = Mock(return_value=100)
+                with self.assertRaises(ValueError):
+                    self.run_buy(tab)
+                self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
 
     def test_total_unambiguous_rule(self):
         ok = BagFilterTab._qty_total_unambiguous
@@ -716,7 +722,7 @@ class BuyQuantityTests(unittest.TestCase):
     @patch.dict("os.environ", TNGH_QTY_DIAG="1")
     def test_diagnostic_only_saves_quantity_and_blocks_purchase(self):
         with tempfile.TemporaryDirectory() as folder, patch("bag_filter_tab.LOGS_DIR", Path(folder)):
-            tab, order = self.buy_tab([[""], ["100|"], ["100"], ["100"]])
+            tab, order = self.buy_tab([[""], ["100"], ["100"]])
             tab.start_auto()
             tab._log.assert_called_once()
             with self.assertRaises(ValueError):
@@ -724,7 +730,7 @@ class BuyQuantityTests(unittest.TestCase):
             self.assertEqual(order, [])
             self.run_buy(tab, confirm=False)
             files = list(Path(folder).glob("qty_*.png"))
-            self.assertEqual(len(files), 4)
+            self.assertEqual(len(files), 3)
             for file in files:
                 with Image.open(file) as image:
                     self.assertEqual(image.size, (120, 28))
