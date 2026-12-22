@@ -2578,12 +2578,9 @@ class BagFilterTab(ttk.Frame):
         def reject(reason: str) -> ValueError:
             return ValueError(f"{error} [{phase}] {reason}")
 
-        saw_bar = False
-        # Đổi nhịp chụp để tránh liên tục gặp cùng pha nháy sau thời gian OCR.
-        bar_delays = (0.35, 0.12, 0.53, 0.23)
         if x < cx or y < cy or x + w > cx + cw or y + h > cy + ch:
             raise reject("Vùng ngoài client.")
-        for attempt in range(len(bar_delays) + 1):
+        for attempt in range(2):
             raw = self._grab_region(region)
             if not isinstance(raw, Image.Image) or raw.size != (w, h):
                 raise reject("Thiếu ảnh hoặc sai kích thước.")
@@ -2612,8 +2609,6 @@ class BagFilterTab(ttk.Frame):
             # Chỉ nền tối có chuyển sắc mới là trống. Ảnh mất dữ liệu
             # (đen phẳng), OCR không trả chữ và vệt nháy đều chưa đủ.
             if pixels.max() <= 40:
-                if saw_bar:
-                    raise reject("Mất số sau nét dọc, không gõ lại.")
                 top, bottom = np.median(pixels[4:8]), np.median(pixels[16:20])
                 if 0 < top < bottom <= 24 and bottom - top >= 2:
                     self._log_from_thread(f"[SL] Vùng {region}, ×{scale:.2f}, nền ô trống.")
@@ -2629,22 +2624,87 @@ class BagFilterTab(ttk.Frame):
             lines, _, _ = self.ocr.recognize_image(field, upscale=2.5, invert=True)
             self._log_from_thread(f"[SL] Vùng {region}, ×{scale:.2f}, OCR={lines!r}.")
             value = lines[0].strip() if lines and len(lines) == 1 and isinstance(lines[0], str) else ""
-            # 14:09:55: OCR '100|'. Không bỏ dấu rồi tính là một lần đúng.
-            if expected is not None and value == f"{expected}|":
-                if attempt == len(bar_delays):
-                    raise reject(f"Vẫn có nét dọc sau {attempt + 1} khung: {lines!r}.")
-                saw_bar = True
-                delay = bar_delays[attempt]
-                self._log_from_thread(f"[SL] Có nét dọc cuối số, chờ {delay:.2f} s "
-                                      f"chụp lại ({attempt + 1}/{len(bar_delays)}), không gõ thêm.")
-                self._qty_wait(delay)
-                continue
+            # 22/12: con trỏ nháy sau số ('100|') không ảnh hưởng Mua. Nét cuối chỉ được bỏ khi hình dạng chắc là con trỏ
+            # (vạch mảnh kéo dài dưới chân chữ số); không chắc (có thể là chữ số 1, VD '1001') mới đối chiếu dòng
+            # tổng Nguyên Bảo. Phần số phải đúng bằng SL đặt ('10|' khi đặt 100 vẫn dừng).
+            bar = re.fullmatch(rf"({expected})([|Il1!])", value) if expected is not None else None
+            if bar:
+                # OCR trả chữ số '1' ở cuối: có thể là con trỏ, nhưng cũng có thể ô là '1001' và OCR bỏ sót con trỏ
+                # đứng sau → không tin hình dạng nét cuối, chỉ đối chiếu dòng tổng.
+                drop = self._trailing_caret_drop(pixels) if bar.group(2) != "1" else None
+                if drop is not None:
+                    self._log_from_thread(f"[SL] Nét '{bar.group(2)}' cuối là con trỏ (vạch mảnh dài hơn chân chữ số "
+                                          f"{drop} px) → đọc là {expected}.")
+                    return [str(expected)]
+                note = self._qty_total_confirms(qx, qy, expected)
+                if note.startswith("OK"):
+                    self._log_from_thread(f"[SL] Nét '{bar.group(2)}' cuối chưa chắc là con trỏ; {note}. "
+                                          f"Tính là một lần đọc đúng {expected}.")
+                    return [str(expected)]
+                raise reject(f"Nét '{bar.group(2)}' cuối không chắc là con trỏ (có thể là chữ số): {lines!r}. {note}.")
             if not re.fullmatch(r"[0-9]+", value):
                 raise reject(f"OCR không phải một số duy nhất: {lines!r}.")
-            if saw_bar and value != str(expected):
-                raise reject(f"Số đổi sau nét dọc: {value}.")
             return [value]
         raise reject("Hết lượt đọc.")
+
+    @staticmethod
+    def _trailing_caret_drop(pixels) -> Optional[int]:
+        """Nét cuối của ô SL là con trỏ nếu là vạch mảnh (≤ 3 cột) đứng riêng sau các chữ số và kéo dài XUỐNG dưới
+        chân chữ số ít nhất 4 px (ảnh 22/12 17:40: chữ số cao 11 px, con trỏ 19 px). Chữ số 1 cao bằng các chữ số
+        khác nên không qua được. Trả số px con trỏ dài hơn chân chữ số, None nếu không chắc."""
+        ink = np.asarray(pixels) > 60
+        cols = np.flatnonzero(ink.any(axis=0))
+        if cols.size == 0:
+            return None
+        runs = np.split(cols, np.flatnonzero(np.diff(cols) > 1) + 1)
+        if len(runs) < 2 or len(runs[-1]) > 3:
+            return None
+
+        def rows(run):
+            r = np.flatnonzero(ink[:, run[0]:run[-1] + 1].any(axis=1))
+            return r[0], r[-1]
+
+        top, bottom = rows(runs[-1])
+        spans = [rows(run) for run in runs[:-1]]
+        digits_top, digits_bottom = min(t for t, _ in spans), max(b for _, b in spans)
+        drop = int(bottom - digits_bottom)
+        if drop >= 4 and top <= digits_bottom and bottom - top >= digits_bottom - digits_top + 4:
+            return drop
+        return None
+
+    @staticmethod
+    def _qty_total_unambiguous(total: int, qty: int) -> bool:
+        """Tổng 'Nguyên Bảo' chỉ khớp ô đúng qty, không khớp nếu sau qty còn một chữ số bị con trỏ che (qty×10+d)."""
+        return total > 0 and total % qty == 0 and all(total % (qty * 10 + d) for d in range(10))
+
+    def _qty_total_value(self, qx: int, qy: int) -> Optional[int]:
+        """Số trên dòng 'Nguyên Bảo: <tổng>' ngay dưới ô SL của hộp Mua thương thành (tổng tiền lần mua, KHÔNG phải
+        số dư). None nếu không đọc ra đúng một số."""
+        _, (cx, cy, cw, ch) = self._game_geometry()
+        scale = self._dpi_scale()
+        region = (qx + scale_length(20, scale), qy + scale_length(24, scale), scale_length(70, scale),
+                  scale_length(18, scale))
+        x, y, w, h = region
+        if x < cx or y < cy or x + w > cx + cw or y + h > cy + ch:
+            return None
+        raw = self._grab_region(region)
+        if not isinstance(raw, Image.Image) or raw.size != (w, h):
+            return None
+        lines, _, _ = self.ocr.recognize_image(raw, upscale=2.5, invert=True)
+        self._log_from_thread(f"[SL] Dòng Nguyên Bảo vùng {region}: OCR={lines!r}.")
+        value = lines[0].strip() if lines and len(lines) == 1 and isinstance(lines[0], str) else ""
+        return int(value) if re.fullmatch(r"[0-9]{1,9}", value) else None
+
+    def _qty_total_confirms(self, qx: int, qy: int, qty: int) -> str:
+        """Đọc dòng tổng Nguyên Bảo hai khung riêng. Trả 'OK ...' khi hai lần giống nhau và chỉ khớp đúng qty."""
+        first = self._qty_total_value(qx, qy)
+        self._qty_wait(0.12)
+        second = self._qty_total_value(qx, qy)
+        if first is None or second != first:
+            return f"Dòng Nguyên Bảo đọc {first!r}/{second!r}: không xác nhận được"
+        if not self._qty_total_unambiguous(first, qty):
+            return f"Dòng Nguyên Bảo {first} không chắc ứng với đúng {qty} món: không xác nhận được"
+        return f"OK: dòng Nguyên Bảo {first} (2 lần) = {first // qty} × {qty}"
 
     def _qty_wait(self, seconds: float) -> None:
         if self._stop_event.wait(seconds):
