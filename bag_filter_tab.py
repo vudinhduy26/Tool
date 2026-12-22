@@ -38,6 +38,8 @@ from matcher import (
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta
+from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, bag_tooltip_lines, describe_comparison, dump_line,
+                          tooltip_lines)
 from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_length, tooltip_scale
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
@@ -144,6 +146,9 @@ class BagFilterTab(ttk.Frame):
     """Tab Auto Mua Thương Thành & Lọc Đồ Túi B (cất đồ ngon sang Túi Đế Vương, hủy đồ rác)."""
 
     _hook: Optional[VirtualHoverHook] = None
+    _text_reader: Optional[TooltipTextReader] = None
+    _frida_text_active = False
+    _frida_dumps = 0
     _cursorless: Optional[CursorlessInput] = None
     _wgc = None
     _dpi_note = None
@@ -552,6 +557,12 @@ class BagFilterTab(ttk.Frame):
 
         self.var_fast_skill = tk.BooleanVar(value=True)
         ttk.Checkbutton(s3, text="Đọc nhanh (kỹ năng trước)", variable=self.var_fast_skill).pack(side=tk.LEFT)
+        s3b = ttk.Frame(spd)
+        s3b.pack(fill=tk.X, pady=(2, 0))
+        self.var_frida_text = tk.BooleanVar(value=False)
+        ttk.Checkbutton(s3b, text="Đọc chữ bằng Frida (thử nghiệm)", variable=self.var_frida_text).pack(side=tk.LEFT)
+        self.var_frida_compare = tk.BooleanVar(value=True)
+        ttk.Checkbutton(s3b, text="So sánh với OCR", variable=self.var_frida_compare).pack(side=tk.LEFT, padx=(8, 0))
         s4 = ttk.Frame(spd)
         s4.pack(fill=tk.X, pady=(2, 0))
         self.var_invert = tk.BooleanVar(value=True)
@@ -626,6 +637,8 @@ class BagFilterTab(ttk.Frame):
         self.var_upscale.set(c.upscale_factor)
         self.var_invert.set(c.invert_image)
         self.var_fast_skill.set(c.fast_skill_first)
+        self.var_frida_text.set(c.frida_text_mode)
+        self.var_frida_compare.set(c.frida_text_compare)
         self.var_only_green.set(c.only_green_opts)
         self.var_ignore_diac.set(c.ignore_diacritics)
         self.var_min_matched.set(c.min_matched_rules)
@@ -671,6 +684,8 @@ class BagFilterTab(ttk.Frame):
         c.upscale_factor = min(4.0, max(1.0, float(self.var_upscale.get())))
         c.invert_image = bool(self.var_invert.get())
         c.fast_skill_first = bool(self.var_fast_skill.get())
+        c.frida_text_mode = bool(self.var_frida_text.get())
+        c.frida_text_compare = bool(self.var_frida_compare.get())
         c.only_green_opts = bool(self.var_only_green.get())
         c.ignore_diacritics = bool(self.var_ignore_diac.get())
         c.min_matched_rules = max(1, int(self.var_min_matched.get()))
@@ -1933,6 +1948,85 @@ class BagFilterTab(ttk.Frame):
             crop = image
         return self._read_bag_lines(crop), "thường"
 
+    # ---------------- Frida text (thử nghiệm) ----------------
+
+    def _text_hook(self) -> TooltipTextReader:
+        if self._text_reader is None:
+            self._text_reader = TooltipTextReader(self._log_from_thread)
+        return self._text_reader
+
+    @contextmanager
+    def _frida_text_session(self, label: str):
+        """Gắn hook đọc chữ nếu đang bật; lỗi thì chỉ ghi log và dùng OCR. Luôn gỡ khi thoát."""
+        self._frida_text_active = False
+        self._frida_dumps = 0
+        if self.config.frida_text_mode:
+            try:
+                problem = frida_problem()
+                if problem:
+                    raise ValueError(problem)
+                self._text_hook().attach(self._game_geometry()[0])
+                self._frida_text_active = True
+            except Exception as exc:
+                self._log_from_thread(f"{label} Frida text: không gắn được ({exc}) → dùng OCR.")
+        try:
+            yield
+        finally:
+            if self._frida_text_active:
+                self._frida_text_active = False
+                self._text_hook().detach(f"Xong {label}")
+
+    def _frida_text_arm(self) -> None:
+        if self._frida_text_active:
+            self._text_hook().arm()
+
+    def _dump_frida_text(self, slot: str, capture: dict, frida_lines, ocr_lines) -> None:
+        # Đủ để tìm điểm hook chính xác hơn; giới hạn mỗi lượt chạy để file không phình to.
+        if self._frida_dumps >= 60:
+            return
+        self._frida_dumps += 1
+        try:
+            LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            path = LOGS_DIR / f"frida_text_{datetime.date.today():%Y-%m-%d}.jsonl"
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(dump_line(slot, capture, frida_lines, ocr_lines) + "\n")
+        except Exception:
+            pass
+
+    def _read_tooltip_text(self, raw_img: Image.Image, slot: str) -> tuple[list[str], str]:
+        """Đọc dòng tooltip: Frida text nếu bắt được tooltip hợp lệ, không thì OCR như cũ."""
+        if not self._frida_text_active:
+            return self._read_bag_tooltip(raw_img)
+        capture = self._text_hook().take()
+        records = capture.get("records") or []
+        all_lines = tooltip_lines(records)
+        frida_lines = bag_tooltip_lines(all_lines)
+        ocr_lines = ocr_mode = None
+        if frida_lines is None or self.config.frida_text_compare:
+            ocr_lines, ocr_mode = self._read_bag_tooltip(raw_img)
+        self._dump_frida_text(slot, capture, frida_lines, ocr_lines)
+        if frida_lines is None:
+            preview = " ; ".join(all_lines[-8:]) or "không có"
+            self._log_from_thread(f"{slot} Frida text: chưa nhận ra tooltip ({len(records)} chuỗi; cuối: {preview}) "
+                                  "→ dùng OCR.")
+            return ocr_lines, ocr_mode
+        if ocr_lines is None:
+            return frida_lines, HOOK_SOURCE_LABEL
+        comparison = describe_comparison(frida_lines, ocr_lines)
+        frida_keep = self._evaluate_tooltip_lines(frida_lines).is_match
+        ocr_keep = self._evaluate_tooltip_lines(ocr_lines).is_match
+        if frida_keep != ocr_keep:
+            # Hủy không hoàn tác được: hai nguồn bất đồng thì theo bên nói GIỮ.
+            self._log_from_thread(f"⚠ {slot} Frida text và OCR kết luận khác nhau ({comparison}) → GIỮ cho an toàn. "
+                                  f"OCR ({ocr_mode}): " + " ; ".join(ocr_lines))
+            if frida_keep:
+                return frida_lines, f"{HOOK_SOURCE_LABEL}, OCR khác → giữ"
+            return ocr_lines, f"{ocr_mode}, Frida khác → giữ"
+        if comparison == f"khớp {len(frida_lines)}/{len(frida_lines)} dòng":
+            return frida_lines, f"{HOOK_SOURCE_LABEL}, OCR {comparison}"
+        self._log_from_thread(f"{slot} Frida text vs OCR: {comparison}. OCR ({ocr_mode}): " + " ; ".join(ocr_lines))
+        return frida_lines, f"{HOOK_SOURCE_LABEL}, OCR lệch chữ"
+
     def _test_first_slot(self, no_mouse: bool = False) -> None:
         self.sync_ui_to_config()
         if not self.config.bag_grid_region:
@@ -1957,6 +2051,10 @@ class BagFilterTab(ttk.Frame):
             self.root.iconify()
 
         def scan() -> None:
+            with self._frida_text_session(label):
+                scan_slot()
+
+        def scan_slot() -> None:
             if not bg:
                 time.sleep(0.25)
                 bring_window_to_front(self._resolve_game_hwnd())
@@ -1970,6 +2068,7 @@ class BagFilterTab(ttk.Frame):
             self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, client, get_monitor_rects())
             before = np.array(self._grab_tooltip(tt_reg).convert("RGB")) if no_mouse else None
             self.root.after(0, lambda: self._log(f"{label} Rê tại {(sx, sy)} px, lưới={grid} px."))
+            self._frida_text_arm()
             self._do_move(min(grid[0] + grid[2] - 1, sx + 2), sy, diagnose=True)
             time.sleep(0.03)
             self._do_move(sx, sy, diagnose=True)
@@ -1986,7 +2085,13 @@ class BagFilterTab(ttk.Frame):
                 self.root.after(0, self._log, f"{label} Vùng tooltip {tt_reg} px: chênh lệch={diff:.1f}, "
                                               f"chữ xanh={green} px → {verdict}.")
             start = time.perf_counter()
-            lines, mode = self._read_bag_tooltip(raw_img)
+            if self._frida_text_active:
+                # take() không xóa bộ ghi nên _read_tooltip_text bên dưới vẫn đọc lại được đủ.
+                records = self._text_hook().take().get("records") or []
+                found = tooltip_lines(records)
+                self.root.after(0, self._log, f"{label} Frida text: {len(records)} chuỗi, dòng chữ: "
+                                              + (" ; ".join(found) or "không có"))
+            lines, mode = self._read_tooltip_text(raw_img, label)
             elapsed = time.perf_counter() - start
             ev = self._evaluate_tooltip_lines(lines)
 
@@ -2565,6 +2670,8 @@ class BagFilterTab(ttk.Frame):
             self._ensure_bag_and_shop_positioned(starting_auto=True, snap=not no_mouse)
             if self._stop_event.is_set():
                 return
+            if c.frida_text_mode:
+                session.enter_context(self._frida_text_session("[Túi B]"))
 
             # Quy đổi lưới & nút theo khung game thực tế (chạy chuẩn trên MỌI màn hình / vị trí)
             bag_reg = self._reg(c.bag_grid_region)
@@ -2645,6 +2752,8 @@ class BagFilterTab(ttk.Frame):
                     self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, self._game_geometry()[1], get_monitor_rects())
                     before_arr = np.array(self._grab_tooltip(tt_reg).convert("RGB"))
 
+                    if c.frida_text_mode:
+                        self._frida_text_arm()
                     self._do_move(min(bag_reg[0] + bag_reg[2] - 1, sx + 2), sy)
                     time.sleep(0.015)
                     self._do_move(sx, sy)
@@ -2695,7 +2804,10 @@ class BagFilterTab(ttk.Frame):
                         idx += 1
                         continue
                     unconfirmed_streak = 0
-                    lines, mode = self._read_bag_tooltip(raw_img)
+                    if c.frida_text_mode:
+                        lines, mode = self._read_tooltip_text(raw_img, f"[{page_label}] Ô #{idx + 1}")
+                    else:
+                        lines, mode = self._read_bag_tooltip(raw_img)
 
                     # Kiểm tra lần cuối trước khi click hủy/kéo đồ xem bạn có vừa cướp chuột không
                     if self._yield_if_user_active():

@@ -197,6 +197,10 @@ class BagFilterConfig:
     upscale_factor: float = 1.8
     invert_image: bool = True
     fast_skill_first: bool = True
+    # Đọc chữ tooltip bằng hook Frida chỉ đọc (thử nghiệm, mặc định tắt); không nhận ra tooltip thì dùng OCR.
+    frida_text_mode: bool = False
+    # Khi bật Frida text: vẫn chạy OCR để so sánh và ghi log (chậm như OCR); hai bên kết luận khác nhau thì GIỮ.
+    frida_text_compare: bool = True
     only_green_opts: bool = True  # Chỉ đọc dòng OPT xanh lá ngẫu nhiên + dòng Kỹ năng (bỏ qua dòng mặc định màu trắng/xanh dương)
     ignore_diacritics: bool = True
     min_matched_rules: int = 3
@@ -324,6 +328,8 @@ class BagFilterConfig:
             upscale_factor=min(4.0, max(1.0, float(raw.get("upscale_factor", 2.0)))),
             invert_image=bool(raw.get("invert_image", True)),
             fast_skill_first=bool(raw.get("fast_skill_first", True)),
+            frida_text_mode=bool(raw.get("frida_text_mode", False)),
+            frida_text_compare=bool(raw.get("frida_text_compare", True)),
             only_green_opts=bool(raw.get("only_green_opts", True)),
             ignore_diacritics=bool(raw.get("ignore_diacritics", True)),
             min_matched_rules=max(1, int(raw.get("min_matched_rules", 3))),
