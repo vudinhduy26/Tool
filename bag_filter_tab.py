@@ -29,7 +29,11 @@ MAX_SKILL_LEVEL = 3  # Cấp kỹ năng phái trên trang bị cao nhất là +3
 RANDOM_OPT_COUNT = 4  # Số dòng opt ngẫu nhiên trên trang bị (chỉ các dòng này được xét điều kiện thuộc tính)
 # Game có thể trễ khoảng 4 s (dao động) mới xóa hẳn món vừa bấm Hủy: món vẫn hiện trong lưới và vẫn tính trong
 # 'Dùng: X/130'. Tool chờ theo ảnh lưới/số 'Dùng' tới khi khớp, mỗi trang một lần, không cộng thời gian cố định mỗi món.
-DESTROY_SETTLE_MAX_S = 10.0  # Tối đa chờ các ô vừa bấm Hủy trống hẳn; quá hạn thì DỪNG (không coi hết giờ là trống).
+DESTROY_SETTLE_MAX_S = 10.0  # Tối đa chờ các ô vừa bấm Hủy trống hẳn; không bao giờ coi hết giờ là trống.
+# Log 22/12 15:08: game bỏ qua lệnh Hủy ô #11 (34 ô khác đã xóa, 20 phút sau món vẫn còn). Chế độ Sắp xếp: hết thời gian
+# chờ thì bấm Sắp xếp rồi đọc lại cả lưới từng ô (món đạt vẫn giữ, món không đạt mới Hủy), không Hủy lại theo tọa độ
+# cũ. Tối đa chừng này lượt liên tiếp như vậy; lượt kẹt kế tiếp thì DỪNG an toàn như trước.
+DESTROY_STUCK_SORT_RETRIES = 2
 STATE_SETTLE_MAX_S = 3.0     # Tối đa chờ 'Dùng' và lưới ổn định sau Sắp xếp / trước khi mua.
 SETTLE_POLL_S = 0.3          # Khoảng giữa hai lần kiểm tra trạng thái.
 COUNTER_STABLE_MS = 400      # Bộ đếm Frida: số phải đứng yên chừng này mới coi là ổn định (log 22/12: số nhảy +1
@@ -3563,10 +3567,15 @@ class BagFilterTab(ttk.Frame):
                 log(f"Ô {cells}: rê không có tooltip, chụp lại trống, Dùng 0 → ô ảo (không có đồ); túi trống.")
                 return 0
 
-            def stop_destroy_unconfirmed(label: str, pending: list[int]) -> None:
-                cells = ", ".join(f"#{i + 1} ({slot_position(i + 1, c.bag_cols)})" for i in pending)
-                stop_safely(f"⚠ [{label}] Sau {DESTROY_SETTLE_MAX_S:.0f} s vẫn thấy đồ ở ô đã bấm Hủy {cells}: chưa "
-                            "xác nhận game đã hủy (lag/kẹt). Đã DỪNG an toàn: KHÔNG hủy lại, KHÔNG Sắp xếp, KHÔNG mua.")
+            def pending_cells(pending: list[int]) -> str:
+                return ", ".join(f"#{i + 1} ({slot_position(i + 1, c.bag_cols)})" for i in pending)
+
+            def stop_destroy_unconfirmed(label: str, pending: list[int], sorted_retries: int = 0) -> None:
+                tried = (f" (đã Sắp xếp rồi đọc lại cả lưới {sorted_retries} lượt liên tiếp mà vẫn kẹt)"
+                         if sorted_retries else "")
+                stop_safely(f"⚠ [{label}] Sau {DESTROY_SETTLE_MAX_S:.0f} s vẫn thấy đồ ở ô đã bấm Hủy "
+                            f"{pending_cells(pending)}: chưa xác nhận game đã hủy (lag/kẹt){tried}. Đã DỪNG an toàn: "
+                            "KHÔNG hủy lại, KHÔNG Sắp xếp, KHÔNG mua.")
 
             def settled_usage(expected: Optional[int] = None):
                 """'Dùng: X/130' khi đã ổn định: hai lần đọc liên tiếp giống nhau, hoặc đúng số dự kiến; có giới hạn.
@@ -4088,6 +4097,28 @@ class BagFilterTab(ttk.Frame):
                     # Sau khi dồn đồ, lưới có thể vẫn đầy dù đã lọc hết một trang.
                     before = usage
                     max_rounds = 24
+                    stuck_sorts = 0  # Số lượt Hủy kẹt LIÊN TIẾP đã xử lý bằng Sắp xếp + đọc lại.
+
+                    def sort_after_stuck(label: str, what: str) -> bool:
+                        """Hủy kẹt: Sắp xếp rồi lượt sau đọc lại cả lưới bằng tooltip (không Hủy lại theo tọa độ cũ).
+                        False = đã dừng (hết số lượt cho phép, hoặc bị dừng)."""
+                        nonlocal stuck_sorts, before
+                        if stuck_sorts >= DESTROY_STUCK_SORT_RETRIES:
+                            return False
+                        stuck_sorts += 1
+                        log(f"⚠ [{label}] {what} → bấm Sắp xếp rồi đọc lại cả lưới Túi B từng ô (món đạt vẫn giữ, "
+                            f"món không đạt mới Hủy; KHÔNG Hủy lại theo ô cũ). Lần {stuck_sorts}/"
+                            f"{DESTROY_STUCK_SORT_RETRIES}.")
+                        clear_pending_destroys()  # Món kẹt được đọc lại như món thật, không còn là 'đang chờ xóa'.
+                        self._do_click(*self._pt(c.sort_btn_point))
+                        if self._stop_event.wait(0.65):
+                            return False
+                        before = settled_usage()
+                        if self._stop_event.is_set():
+                            return False
+                        log(f"[{label}] Sau Sắp xếp: Dùng {usage_text(before)} ({usage_src()}) → lọc tiếp.")
+                        return True
+
                     for sort_round in range(1, max_rounds + 1):
                         if self._stop_event.is_set():
                             return
@@ -4107,7 +4138,11 @@ class BagFilterTab(ttk.Frame):
                         if pending is None:
                             return
                         if pending:
-                            stop_destroy_unconfirmed(label, pending)
+                            if sort_after_stuck(label, f"Sau {DESTROY_SETTLE_MAX_S:.0f} s vẫn thấy đồ ở ô đã bấm Hủy "
+                                                       f"{pending_cells(pending)} (game chưa hủy: lag/kẹt)"):
+                                continue
+                            if not self._stop_event.is_set():
+                                stop_destroy_unconfirmed(label, pending, stuck_sorts)
                             return
                         if counter is None or not counter.verified or expected is None:
                             clear_pending_destroys()  # Có bộ đếm: chỉ xóa ghi nhận sau khi số cũng khớp (bên dưới).
@@ -4123,11 +4158,19 @@ class BagFilterTab(ttk.Frame):
                         if (expected is not None and after is not None and after[0] != expected
                                 and counter is not None and counter.verified):
                             # Bộ đếm Frida chính xác: số dư = còn món chờ xóa (vị trí không biết) hoặc Hủy hụt.
+                            if sort_after_stuck(label, f"Sau khi Hủy {len(attempts)} món, Dùng (Frida) là "
+                                                       f"{after[0]}/{after[1]} thay vì {expected} (Hủy hụt/kẹt hoặc 'Dùng' "
+                                                       "trễ)"):
+                                continue
+                            if self._stop_event.is_set():
+                                return
                             stop_safely(f"⚠ [{label}] Sau khi Hủy {len(attempts)} món, Dùng (Frida) là {after[0]}/{after[1]} "
-                                        f"thay vì {expected}: 'Dùng' chưa giảm đủ (còn món chờ xóa hoặc lệnh Hủy hụt). "
+                                        f"thay vì {expected}: 'Dùng' chưa giảm đủ (còn món chờ xóa hoặc lệnh Hủy hụt), "
+                                        f"đã Sắp xếp rồi đọc lại cả lưới {stuck_sorts} lượt liên tiếp mà vẫn kẹt. "
                                         "Đã DỪNG an toàn: KHÔNG quét lại, KHÔNG hủy lại, KHÔNG mua.")
                             return
                         clear_pending_destroys()
+                        stuck_sorts = 0  # Lượt này Hủy đã được xác nhận: đếm lại số lượt kẹt liên tiếp từ đầu.
                         kept = scanned - len(attempts)
                         summary = (f"[{label}] Dùng: {usage_text(before)} → {usage_text(after)}"
                                    f" | Quét {scanned}, lệnh Hủy {len(attempts)}, Giữ {kept}")
