@@ -183,6 +183,12 @@ class MessageOrderTests(unittest.TestCase):
         self.assertEqual(downs, [bc.VK_BACK, bc.VK_DELETE] * bc.CLEAR_KEYS + [ord("1"), ord("2"), ord("0")])
         self.assertFalse([m for _h, m, _w, _l in posts if m == bc.WM_CHAR])  # Mỗi số đúng một lần nhấn phím.
 
+    def test_type_chars_sends_only_wm_char_once_per_digit(self):
+        cursorless, posts, _, _ = recorder()
+        cursorless.type_chars("100", (300, 200))
+        sent = [(m, w) for _h, m, w, _l in posts if m in (bc.WM_KEYDOWN, bc.WM_KEYUP, bc.WM_CHAR)]
+        self.assertEqual(sent, [(bc.WM_CHAR, ord("1")), (bc.WM_CHAR, ord("0")), (bc.WM_CHAR, ord("0"))])
+
     def test_run_logs_first_of_each_kind_and_tests_log_every_step(self):
         cursorless, _, log, _ = recorder()
         for _ in range(3):
@@ -471,6 +477,9 @@ class BuyQuantityTests(unittest.TestCase):
         tab._do_click = Mock(side_effect=lambda x, y: order.append(("click", (x, y))))
         tab._do_clear_number = Mock(side_effect=lambda: order.append(("clear",)))
         tab._do_type_digits = Mock(side_effect=lambda text: order.append(("type", text)))
+        tab._do_type_chars = Mock(side_effect=lambda text: order.append(("chars", text)))
+        tab._stop_event = Mock()
+        tab._stop_event.wait.return_value = False
         tab._do_type_number = Mock(side_effect=AssertionError("không được gõ nối không xóa"))
         return tab, order
 
@@ -499,7 +508,7 @@ class BuyQuantityTests(unittest.TestCase):
 
     def test_wrong_or_unclear_quantity_never_clicks_buy(self):
         cases = {"1100 (gõ lặp)": [[""], ["1100"]], "1 (chưa nhận phím)": [[""], ["1"]],
-                 "OCR không có số": [[""], ["SL:"]], "OCR rác": [[""], ["l0O"]],
+                 "OCR không có số": [[""], ["SL:"], ["SL:"], [""], ["SL:"]], "OCR rác": [[""], ["l0O"]],
                  "hai số": [[""], ["100 1100"]], "lần 2 khác": [[""], ["100"], ["1100"]]}
         for name, readings in cases.items():
             with self.subTest(name):
@@ -507,6 +516,35 @@ class BuyQuantityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Chưa bấm Mua"):
                     self.run_buy(tab)
                 self.assertNotIn(("click", (600, 600)), order)
+
+    def test_digit_keys_without_chars_are_retyped_as_chars_then_bought(self):
+        # 21/12 22:54: game nhận 19 WM_KEYDOWN nhưng chỉ 8 WM_CHAR (Backspace); ô vẫn trống sau khi gõ '100'.
+        tab, order = self.buy_tab([[""], [""], [""], [""], ["100"], ["100"]])
+        self.run_buy(tab)
+        self.assertEqual(order, [("click", (300, 100)), ("click", (500, 500)), ("clear",), ("type", "100"),
+                                 ("click", (500, 500)), ("clear",), ("chars", "100"), ("click", (600, 600))])
+        self.assertTrue(any("gõ lại bằng ký tự" in c.args[0] for c in tab._log.call_args_list))
+
+    def test_slow_box_is_read_again_before_retyping(self):
+        tab, order = self.buy_tab([[""], [""], ["100"], ["100"]])
+        self.run_buy(tab)
+        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
+
+    def test_retype_never_buys_unless_exact(self):
+        cases = {"vẫn trống": [[""], [""], [""], [""], [""]],
+                 "phím trễ cộng ký tự": [[""], [""], [""], [""], ["100100"]],
+                 "phím trễ trước khi xóa lại": [[""], [""], [""], ["100"]],
+                 "lần 2 khác": [[""], [""], [""], [""], ["100"], ["1"]]}
+        for name, readings in cases.items():
+            with self.subTest(name):
+                tab, order = self.buy_tab(readings)
+                with self.assertRaisesRegex(ValueError, "Chưa bấm Mua|chưa bấm Mua"):
+                    self.run_buy(tab)
+                self.assertNotIn(("click", (600, 600)), order)
+        tab, _ = self.buy_tab(cases["vẫn trống"])
+        with self.assertRaisesRegex(ValueError, "không có số thay vì đúng 100. Chưa bấm Mua.*bộ gõ") as caught:
+            self.run_buy(tab)
+        self.assertNotIn("Nguyên Bảo", str(caught.exception))
 
     def test_quantity_1100_is_bought_only_when_it_is_the_wanted_amount(self):
         tab, order = self.buy_tab([[""], ["1100"], ["1100"]], qty=1100)

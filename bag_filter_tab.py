@@ -1720,6 +1720,17 @@ class BagFilterTab(ttk.Frame):
         else:
             type_digits(num_str)
 
+    def _do_type_chars(self, num_str: str) -> None:
+        """Gõ lại số bằng ký tự (WM_CHAR) khi phím số không vào ô; chế độ ngầm cũ vốn đã gõ bằng WM_CHAR."""
+        if self._cursorless is not None:
+            self._cursorless.type_chars(num_str, self._focus_point())
+            return
+        hwnd = self._input_window()
+        if hwnd:
+            background_type_digits(hwnd, num_str)
+        else:
+            type_digits(num_str)
+
     def _do_scroll(self, x: int, y: int, notches: int) -> None:
         self._input_window((x, y))
         if self._cursorless is not None:
@@ -2332,7 +2343,10 @@ class BagFilterTab(ttk.Frame):
         self._verify_qty_empty(qx, qy)
         self._do_type_digits(str(qty))
         time.sleep(0.15)
-        self._verify_buy_qty(qx, qy, qty)
+        first = self._qty_box_numbers(qx, qy)
+        if not first:
+            first = self._retype_empty_qty(qx, qy, qty)
+        self._verify_buy_qty(qx, qy, qty, first=first)
         if not confirm:
             self._log_from_thread(f"[Test nhập SL] Ô số lượng đọc lại đúng {qty}. KHÔNG bấm Mua; hãy tự đóng hộp mua "
                                   "trong game (nút X/Hủy).")
@@ -2360,6 +2374,27 @@ class BagFilterTab(ttk.Frame):
         image = scale_image(self._grab_region((x, y, w, h)), self._dpi_scale())
         lines, _proc, _t = self.ocr.recognize_image(image, upscale=2.5, invert=True)
         return re.findall(r"\d+", " ".join(lines))
+
+    def _retype_empty_qty(self, qx: int, qy: int, qty: int) -> list[str]:
+        """Ô vẫn trống sau khi gõ phím số (21/12 22:54: game nhận 19 WM_KEYDOWN nhưng chỉ 8 WM_CHAR của Backspace,
+        ba phím số không ra ký tự). Chờ thêm phòng game lag; vẫn trống thì chọn lại ô, xóa, xác nhận trống rồi gõ
+        lại bằng ký tự. Không bao giờ gõ nối khi ô đã có số; Mua chỉ được bấm sau hai lần đọc đúng."""
+        prefix = LOG_PREFIX if self._cursorless is not None else "[Mua]"
+        if self._stop_event.wait(0.6):
+            raise ValueError(f"{prefix} Đã dừng khi đang nhập số lượng; chưa bấm Mua.")
+        numbers = self._qty_box_numbers(qx, qy)
+        if numbers:
+            return numbers
+        self._log_from_thread(f"{prefix} Ô số lượng vẫn trống sau khi gõ phím số {qty}: game nhận phím nhưng "
+                              "không ra chữ số. Chọn lại ô, xóa rồi gõ lại bằng ký tự (WM_CHAR).")
+        self._do_click(qx, qy)
+        time.sleep(0.15)
+        self._do_clear_number()
+        time.sleep(0.2)
+        self._verify_qty_empty(qx, qy)
+        self._do_type_chars(str(qty))
+        time.sleep(0.25)
+        return self._qty_box_numbers(qx, qy)
 
     def _verify_qty_empty(self, qx: int, qy: int) -> None:
         """Sau khi xóa, ô SL phải trống. Còn số (xóa không được hoặc game tự điền lại) thì dừng, không gõ nối thêm."""
@@ -2396,15 +2431,19 @@ class BagFilterTab(ttk.Frame):
             "không; hãy kiểm tra túi/KNB trong game."))
         return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
 
-    def _verify_buy_qty(self, qx: int, qy: int, qty: int) -> None:
+    def _verify_buy_qty(self, qx: int, qy: int, qty: int, *, first: list[str] | None = None) -> None:
         """Chỉ cho bấm Mua khi HAI lần đọc ô số lượng (hai khung hình riêng) đều đúng toàn bộ số."""
         for attempt in (1, 2):
-            ok, numbers = self._qty_reading_ok([" ".join(self._qty_box_numbers(qx, qy))], qty)
+            read = first if attempt == 1 and first is not None else self._qty_box_numbers(qx, qy)
+            ok, numbers = self._qty_reading_ok([" ".join(read)], qty)
             if not ok:
+                hint = ("" if numbers or attempt != 1 else " Đã gõ lại bằng ký tự mà ô vẫn trống: game không nhận số. Kiểm tra bộ "
+                        "gõ/ngôn ngữ bàn phím của game (tắt Unikey/IME, chuyển về ENG) và phím Ctrl/Alt/Shift không "
+                        "bị kẹt.")
                 raise ValueError(
                     f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lần {attempt} được "
-                    f"{numbers or 'không có số'} thay vì đúng {qty}. Chưa bấm Mua, đã dừng. Hãy đóng hộp mua trong "
-                    "game, kiểm tra Ô Số lượng rồi bấm 'Thử nhập SL • Không mua' để thử lại."
+                    f"{numbers or 'không có số'} thay vì đúng {qty}. Chưa bấm Mua, đã dừng.{hint} Hãy đóng hộp mua "
+                    "trong game, kiểm tra Ô Số lượng rồi bấm 'Thử nhập SL • Không mua' để thử lại."
                 )
             if attempt == 1:
                 time.sleep(0.2)
