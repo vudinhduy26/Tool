@@ -379,15 +379,15 @@ class CursorlessInput:
         return self._report(f"key{vk}", f"Phím VK=0x{int(vk):02X} (WM_KEYDOWN/WM_CHAR/WM_KEYUP) HWND={self.hwnd}, "
                                         f"{self._where(focus_point, client, fake, lp)}")
 
-    def clear_number(self, focus_point) -> str:
+    def clear_number(self, focus_point, *, pairs: int = CLEAR_KEYS) -> str:
         """Xóa sạch ô số (kể cả số 1 mặc định) bằng Backspace + Delete; KHÔNG gõ gì thêm."""
         self._aim(focus_point)
-        for _ in range(CLEAR_KEYS):
+        for _ in range(pairs):
             self._key(VK_BACK)
             self._sleep(KEY_GAP)
             self._key(VK_DELETE)
             self._sleep(KEY_GAP)
-        return self._report("clear", f"Xóa ô số ({CLEAR_KEYS} Backspace + {CLEAR_KEYS} Delete) HWND={self.hwnd}")
+        return self._report("clear", f"Xóa ô số ({pairs} Backspace + {pairs} Delete) HWND={self.hwnd}")
 
     def type_digits(self, text: str, focus_point) -> str:
         """Gõ các chữ số (mỗi số một lần nhấn phím). Gọi sau khi đã xóa và xác nhận ô trống."""

@@ -37,7 +37,7 @@ from matcher import (
     match_skill_name, split_skill_name,
 )
 from bag_tooltip import tooltip_regions
-from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
+from bag_cursorless import CLEAR_KEYS, CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta, window_pid
 from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, dump_line, parse_bag_tooltip,
                           tooltip_lines)
@@ -1736,10 +1736,10 @@ class BagFilterTab(ttk.Frame):
         else:
             select_all_and_type_number(num_str)
 
-    def _do_clear_number(self) -> None:
+    def _do_clear_number(self, *, pairs: int = CLEAR_KEYS) -> None:
         self._guard_scan_only("xóa ô số")
         if self._cursorless is not None:
-            self._cursorless.clear_number(self._focus_point())
+            self._cursorless.clear_number(self._focus_point(), pairs=pairs)
             return
         hwnd = self._input_window()
         if hwnd:
@@ -2483,21 +2483,41 @@ class BagFilterTab(ttk.Frame):
         self._do_click(qx, qy)
         time.sleep(0.15)
         # 1) Xóa sạch giá trị cũ (game điền sẵn 1), 2) đọc lại phải TRỐNG, 3) mới gõ SL, 4) đọc lại đúng toàn bộ SL.
-        self._do_clear_number()
-        time.sleep(0.2)
-        self._verify_qty_empty(qx, qy)
+        start = time.monotonic()
+        self._qty_wait(0)
+        if self._cursorless is not None:
+            quick_pairs = 2
+            self._do_clear_number(pairs=quick_pairs)
+            self._qty_wait(0.2)
+            if self._qty_box_numbers(qx, qy):
+                self._qty_wait(0)
+                self._do_clear_number(pairs=CLEAR_KEYS - quick_pairs)
+                self._qty_wait(0.2)
+                self._verify_qty_empty(qx, qy)
+        else:
+            self._do_clear_number()
+            self._qty_wait(0.2)
+            self._verify_qty_empty(qx, qy)
+        cleared = time.monotonic()
+        self._qty_wait(0)
         self._do_type_digits(str(qty))
-        time.sleep(0.15)
+        self._qty_wait(0.15)
+        typed = time.monotonic()
         first = self._qty_box_numbers(qx, qy)
         if not first:
             first = self._retype_empty_qty(qx, qy, qty)
         self._verify_buy_qty(qx, qy, qty, first=first)
+        checked = time.monotonic()
+        self._log_from_thread(f"[SL] Xóa và kiểm trống {(cleared-start)*1000:.0f} ms, "
+                              f"gõ và chờ {(typed-cleared)*1000:.0f} ms, "
+                              f"kiểm số (kể cả thử lại) {(checked-typed)*1000:.0f} ms.")
         if not confirm:
             self._log_from_thread(f"[Test nhập SL] Ô số lượng đọc lại đúng {qty}. KHÔNG bấm Mua; hãy tự đóng hộp mua "
                                   "trong game (nút X/Hủy).")
             return
         if c.buy_confirm_point:
             cfx, cfy = self._pt(c.buy_confirm_point)
+            self._qty_wait(0)
             self._do_click(cfx, cfy)
             time.sleep(0.45)
         if c.buy_toggle_j:
@@ -2518,7 +2538,14 @@ class BagFilterTab(ttk.Frame):
         y = max(cy, min(cy + ch - h, qy - h // 2))
         image = scale_image(self._grab_region((x, y, w, h)), self._dpi_scale())
         lines, _proc, _t = self.ocr.recognize_image(image, upscale=2.5, invert=True)
-        return re.findall(r"\d+", " ".join(lines))
+        value = " ".join(lines).strip()
+        if not re.fullmatch(r"(?:SL\s*:\s*)?[0-9]*", value, re.I):
+            raise ValueError("Ô số lượng đọc không rõ. Chưa bấm Mua.")
+        return re.findall(r"[0-9]+", value)
+
+    def _qty_wait(self, seconds: float) -> None:
+        if self._stop_event.wait(seconds):
+            raise ValueError("Đã dừng khi đang nhập số lượng; chưa bấm Mua.")
 
     def _retype_empty_qty(self, qx: int, qy: int, qty: int) -> list[str]:
         """Ô vẫn trống sau khi gõ phím số (21/12 22:54: game nhận 19 WM_KEYDOWN nhưng chỉ 8 WM_CHAR của Backspace,
@@ -2532,13 +2559,15 @@ class BagFilterTab(ttk.Frame):
             return numbers
         self._log_from_thread(f"{prefix} Ô số lượng vẫn trống sau khi gõ phím số {qty}: game nhận phím nhưng "
                               "không ra chữ số. Chọn lại ô, xóa rồi gõ lại bằng ký tự (WM_CHAR).")
+        self._qty_wait(0)
         self._do_click(qx, qy)
-        time.sleep(0.15)
+        self._qty_wait(0.15)
         self._do_clear_number()
-        time.sleep(0.2)
+        self._qty_wait(0.2)
         self._verify_qty_empty(qx, qy)
+        self._qty_wait(0)
         self._do_type_chars(str(qty))
-        time.sleep(0.25)
+        self._qty_wait(0.25)
         return self._qty_box_numbers(qx, qy)
 
     def _verify_qty_empty(self, qx: int, qy: int) -> None:
