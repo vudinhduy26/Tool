@@ -2558,9 +2558,11 @@ class BagFilterTab(ttk.Frame):
             return ValueError(f"{error} [{phase}] {reason}")
 
         saw_bar = False
+        # Đổi nhịp chụp để tránh liên tục gặp cùng pha nháy sau thời gian OCR.
+        bar_delays = (0.35, 0.12, 0.53, 0.23)
         if x < cx or y < cy or x + w > cx + cw or y + h > cy + ch:
             raise reject("Vùng ngoài client.")
-        for attempt in range(2):
+        for attempt in range(len(bar_delays) + 1):
             raw = self._grab_region(region)
             if not isinstance(raw, Image.Image) or raw.size != (w, h):
                 raise reject("Thiếu ảnh hoặc sai kích thước.")
@@ -2607,11 +2609,14 @@ class BagFilterTab(ttk.Frame):
             self._log_from_thread(f"[SL] Vùng {region}, ×{scale:.2f}, OCR={lines!r}.")
             value = lines[0].strip() if lines and len(lines) == 1 and isinstance(lines[0], str) else ""
             # 14:09:55: OCR '100|'. Không bỏ dấu rồi tính là một lần đúng.
-            # Chỉ chờ thêm một khung khi phần số khớp trọn vẹn số vừa gõ.
-            if attempt == 0 and expected is not None and value == f"{expected}|":
+            if expected is not None and value == f"{expected}|":
+                if attempt == len(bar_delays):
+                    raise reject(f"Vẫn có nét dọc sau {attempt + 1} khung: {lines!r}.")
                 saw_bar = True
-                self._log_from_thread("[SL] Có nét dọc cuối số, chờ ảnh mới, không gõ thêm.")
-                self._qty_wait(0.35)
+                delay = bar_delays[attempt]
+                self._log_from_thread(f"[SL] Có nét dọc cuối số, chờ {delay:.2f} s "
+                                      f"chụp lại ({attempt + 1}/{len(bar_delays)}), không gõ thêm.")
+                self._qty_wait(delay)
                 continue
             if not re.fullmatch(r"[0-9]+", value):
                 raise reject(f"OCR không phải một số duy nhất: {lines!r}.")
@@ -2697,7 +2702,7 @@ class BagFilterTab(ttk.Frame):
                     "trong game, kiểm tra Ô Số lượng rồi bấm 'Thử nhập SL • Không mua' để thử lại."
                 )
             if attempt == 1:
-                time.sleep(0.2)
+                self._qty_wait(0.2)
         self._log_from_thread(f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lại đúng "
                               f"{qty} (2 lần).")
 
