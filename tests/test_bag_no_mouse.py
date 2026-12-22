@@ -365,7 +365,7 @@ class SessionTests(unittest.TestCase):
 class ScanSafetyTests(unittest.TestCase):
     def simulate(self, *, tooltip_changes):
         tab = Mock()
-        c = tab.config = BagFilterConfig(no_mouse_mode=True, auto_arrange_windows=False)
+        c = tab.config = BagFilterConfig(no_mouse_mode=True, auto_arrange_windows=False, frida_text_mode=False)
         c.bag_grid_region = (0, 0, 200, 280)
         c.sort_btn_point = (300, 300)
         c.page_mode = "sort"

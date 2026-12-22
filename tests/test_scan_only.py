@@ -100,15 +100,28 @@ class GuardTests(unittest.TestCase):
         tab._do_move(5, 6)
         tab._cursorless.move.assert_called_once_with((5, 6))
 
-    def test_normal_build_keeps_defaults(self):
+    def test_normal_build_defaults_and_old_configs_read_with_frida(self):
         self.assertFalse(BagFilterConfig().scan_only)
-        self.assertFalse(BagFilterConfig().frida_text_mode)
+        self.assertTrue(BagFilterConfig().frida_text_mode)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bag_config.json"
             path.write_text("{}", encoding="utf-8")
             self.assertFalse(BagFilterConfig.load(path).scan_only)
+            self.assertTrue(BagFilterConfig.load(path).frida_text_mode)
             with patch("bag_config.SCAN_ONLY_FORCED", True):
                 self.assertTrue(BagFilterConfig.load(path).scan_only)
+            # Cấu hình cũ (bản thử PR #18 lưu frida_text_mode=false, chưa có số phiên bản) chuyển sang Frida.
+            path.write_text(json.dumps({"frida_text_mode": False, "sect_min_level": 3}), encoding="utf-8")
+            old = BagFilterConfig.load(path)
+            self.assertTrue(old.frida_text_mode)
+            self.assertEqual(old.sect_min_level, 3)
+            old.save(path)
+            # Đã lưu với số phiên bản: chủ tự bỏ tick Frida (chọn OCR) thì được giữ.
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["tooltip_reader_version"], 1)
+            saved["frida_text_mode"] = False
+            path.write_text(json.dumps(saved), encoding="utf-8")
+            self.assertFalse(BagFilterConfig.load(path).frida_text_mode)
 
 
 def tooltip_images():

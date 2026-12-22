@@ -200,9 +200,12 @@ class BagFilterConfig:
     upscale_factor: float = 1.8
     invert_image: bool = True
     fast_skill_first: bool = True
-    # Đọc chữ tooltip bằng hook Frida chỉ đọc (thử nghiệm, mặc định tắt); không nhận ra tooltip thì dùng OCR.
-    frida_text_mode: bool = False
-    # Khi bật Frida text: vẫn chạy OCR để so sánh và ghi log (chậm như OCR); hai bên kết luận khác nhau thì GIỮ.
+    # Đọc tooltip Túi B bằng hook Frida chỉ đọc (mặc định). F7 KHÔNG dùng OCR thay thế: Frida lỗi/không chắc thì dừng.
+    # Tắt = đọc bằng OCR như bản cũ (chủ tự chọn).
+    frida_text_mode: bool = True
+    # 1: lựa chọn Frida/OCR do người dùng lưu. Cấu hình cũ (không có số này) được chuyển sang Frida.
+    tooltip_reader_version: int = 1
+    # Chỉ dùng khi Chỉ quét thử: chạy thêm OCR để so với Frida và ghi log (chậm như OCR).
     frida_text_compare: bool = True
     # Chỉ quét thử: rê từng ô, đọc Frida + OCR, ghi quyết định DỰ KIẾN; không hủy, không chuyển, không mua.
     scan_only: bool = False
@@ -333,7 +336,8 @@ class BagFilterConfig:
             upscale_factor=min(4.0, max(1.0, float(raw.get("upscale_factor", 2.0)))),
             invert_image=bool(raw.get("invert_image", True)),
             fast_skill_first=bool(raw.get("fast_skill_first", True)),
-            frida_text_mode=bool(raw.get("frida_text_mode", False)),
+            frida_text_mode=(bool(raw.get("frida_text_mode", True)) if raw.get("tooltip_reader_version") == 1
+                             else True),
             frida_text_compare=bool(raw.get("frida_text_compare", True)),
             scan_only=bool(raw.get("scan_only", False)) or SCAN_ONLY_FORCED,
             only_green_opts=bool(raw.get("only_green_opts", True)),

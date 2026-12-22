@@ -251,6 +251,10 @@ class TooltipTextReader:
     def attached(self) -> bool:
         return self._script is not None
 
+    @property
+    def pid(self) -> Optional[int]:
+        return self._pid
+
     def _api(self):
         script = self._script
         if script is None:

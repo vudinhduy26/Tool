@@ -86,6 +86,18 @@ def frida_only_decision(lines: Optional[list[str]], *, confirmed: bool, attempts
             "ocr_summary": None, "compare": None}
 
 
+def frida_read_problem(read: dict) -> Optional[str]:
+    """Vì sao KHÔNG được hủy/chuyển ô này theo kết quả đọc Frida; None nếu đủ và chắc là của đúng ô."""
+    attempts = len(read.get("attempts") or []) or 1
+    if read.get("lines") is None:
+        return (f"Frida không bắt được tooltip đủ 4 OPT + kỹ năng sau {attempts} lần rê "
+                "(thiếu dòng, chuỗi dở dang hoặc game không hiện tooltip)")
+    if not read.get("confirmed"):
+        return (f"không chắc tooltip là của ô này: màn hình không đổi sau {attempts} lần rê "
+                "(có thể chuỗi trễ của ô trước / lẫn ô)")
+    return None
+
+
 def format_frida_row(slot: str, row: dict) -> str:
     """Một dòng log cho ô quét bằng Frida độc lập."""
     lines = row.get("frida") or []
