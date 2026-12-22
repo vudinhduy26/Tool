@@ -475,7 +475,7 @@ class BuyQuantityTests(unittest.TestCase):
         tab.ocr.recognize_image.side_effect = [(lines, None, 0) for lines in readings]
         order = []
         tab._do_click = Mock(side_effect=lambda x, y: order.append(("click", (x, y))))
-        tab._do_clear_number = Mock(side_effect=lambda: order.append(("clear",)))
+        tab._do_clear_number = Mock(side_effect=lambda **kw: order.append(("clear",)))
         tab._do_type_digits = Mock(side_effect=lambda text: order.append(("type", text)))
         tab._do_type_chars = Mock(side_effect=lambda text: order.append(("chars", text)))
         tab._stop_event = Mock()
@@ -501,10 +501,31 @@ class BuyQuantityTests(unittest.TestCase):
 
     def test_value_left_after_clearing_stops_before_typing(self):
         # Xóa không được hoặc game tự điền lại '1': không gõ thêm (tránh '1100'), không bấm Mua.
-        tab, order = self.buy_tab([["1"]])
+        tab, order = self.buy_tab([["1"], ["1"]])
         with self.assertRaisesRegex(ValueError, "vẫn đọc được \\['1'\\].*Không gõ thêm.*chưa bấm Mua"):
             self.run_buy(tab)
-        self.assertEqual([o[0] for o in order], ["click", "click", "clear"])
+        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "clear"])
+
+    def test_clear_stops_early_or_finishes_budget(self):
+        for reads, pairs in [([[""]], [2]), ([["12"], [""]], [2, 6])]:
+            tab, order = self.buy_tab(reads + [["100"], ["100"]])
+            self.run_buy(tab, confirm=False)
+            self.assertEqual([c.kwargs["pairs"] for c in tab._do_clear_number.call_args_list], pairs)
+            self.assertNotIn(("click", (600, 600)), order)
+
+    def test_stop_during_second_read_never_buys(self):
+        tab, order = self.buy_tab([[""], ["100"], ["100"]])
+        tab._stop_event.wait.side_effect = lambda seconds: tab.ocr.recognize_image.call_count >= 3
+        with self.assertRaisesRegex(ValueError, "dừng"):
+            self.run_buy(tab)
+        self.assertNotIn(("click", (600, 600)), order)
+
+    def test_unclear_text_cannot_pass_as_empty_or_exact(self):
+        for reads in [[["?"]], [[""], ["100?"]], [[""], ["100"], ["l100"]]]:
+            tab, order = self.buy_tab(reads)
+            with self.assertRaisesRegex(ValueError, "không rõ"):
+                self.run_buy(tab)
+            self.assertNotIn(("click", (600, 600)), order)
 
     def test_wrong_or_unclear_quantity_never_clicks_buy(self):
         cases = {"1100 (gõ lặp)": [[""], ["1100"]], "1 (chưa nhận phím)": [[""], ["1"]],
