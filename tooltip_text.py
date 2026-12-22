@@ -160,7 +160,7 @@ function unhook() {
 
 // Read only the focused native Edit under the calibrated point. Never scrape Lua numbers.
 let qtySeq = 0;
-function quantity(hwnd, x, y, w, h) {
+function quantity(hwnd, x, y, w, h, probe = false) {
   const user = Process.getModuleByName('user32.dll');
   const api = (name, args, ret = 'int') =>
     new NativeFunction(user.getExportByName(name), ret, args);
@@ -178,6 +178,15 @@ function quantity(hwnd, x, y, w, h) {
   const edit = focus(), buf = Memory.alloc(512), rect = Memory.alloc(16);
   const n = api('GetClassNameW',[P,P,'int'])(edit,buf,256);
   const cls = n ? buf.readUtf16String(n) : '?';
+  const infoFocus = {pid:Process.id, focus:edit.toString(), cls};
+  if (probe) return infoFocus;
+  // The game can draw its own input without a child HWND. Never treat
+  // a failed Edit read, another child or an unrelated window as this case.
+  if (edit.isNull() || edit.equals(root)) {
+    const count = api('GetClassNameW',[P,P,'int'])(root,buf,256);
+    if (count && buf.readUtf16String(count) === 'XAJHElementClient Web Window')
+      return {...infoFocus, field:'popup-image', seq:++qtySeq};
+  }
   if (cls.toLowerCase() !== 'edit' || !api('IsChild',[P,P])(root,edit) ||
       thread(edit,pid) !== tid || pid.readU32() !== Process.id ||
       !api('IsWindowVisible',[P])(edit) || !api('IsWindowEnabled',[P])(edit) ||
@@ -450,6 +459,10 @@ class TooltipTextReader:
                 return dict(self._api().take())
             except Exception as exc:
                 return {"records": [], "dropped": 0, "error": str(exc)}
+
+    def quantity_focus(self, hwnd):
+        with self._lock:
+            return self._api().quantity(int(hwnd), 0, 0, 0, 0, True)
 
     def quantity(self, hwnd, x, y, width, height):
         with self._lock:
