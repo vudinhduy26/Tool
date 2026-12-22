@@ -496,6 +496,7 @@ class BuyQuantityTests(unittest.TestCase):
         tab._stop_event = Mock()
         tab._stop_event.wait.return_value = False
         tab._do_type_number = Mock(side_effect=AssertionError("không được gõ nối không xóa"))
+        tab._qty_total_value = Mock(return_value=None)  # Dòng 'Nguyên Bảo' không đọc được trừ khi test đặt.
         return tab, order
 
     def run_buy(self, tab, **kwargs):
@@ -660,6 +661,57 @@ class BuyQuantityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.run_buy(tab)
             self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
+
+    def test_caret_stuck_is_confirmed_by_total_line(self):
+        # 22/12 17:39: ô '100|' suốt 5 khung, hộp Mua ghi 'Nguyên Bảo: 100'. Mỗi lần xác nhận: 3 khung '100|' +
+        # hai lần đọc tổng 100 → Mua; vẫn đủ hai lần xác nhận riêng.
+        tab, order = self.buy_tab([[""]] + [["100|"]] * 6)
+        tab._qty_total_value = Mock(return_value=100)
+        self.run_buy(tab)
+        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
+        self.assertEqual(order[-1], ("click", (600, 600)))
+        self.assertEqual(tab._qty_total_value.call_count, 4)
+        logs = [c.args[0] for c in tab._log.call_args_list]
+        self.assertEqual(sum("dòng Nguyên Bảo 100 (2 lần) = 1 × 100" in line for line in logs), 2)
+
+    def test_caret_stuck_with_unclear_total_never_buys(self):
+        for totals in ([None, None], [100, 99], [1000, 1000], [1001, 1001], [0, 0], [150, 150]):
+            with self.subTest(totals=totals):
+                tab, order = self.buy_tab([[""]] + [["100|"]] * 5)
+                tab._qty_total_value = Mock(side_effect=totals)
+                with self.assertRaisesRegex(ValueError, "Vẫn có nét dọc sau 5 khung.*Nguyên Bảo"):
+                    self.run_buy(tab)
+                self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
+
+    def test_total_line_is_not_used_for_short_or_other_values(self):
+        for reads in (["10|"] * 5, ["1100|"] * 5, ["100|", "100|", "1100"]):
+            tab, order = self.buy_tab([[""]] + [[v] for v in reads])
+            tab._qty_total_value = Mock(return_value=100)
+            with self.assertRaises(ValueError):
+                self.run_buy(tab)
+            self.assertNotIn(("click", (600, 600)), order)
+
+    def test_total_unambiguous_rule(self):
+        ok = BagFilterTab._qty_total_unambiguous
+        self.assertTrue(ok(100, 100))
+        self.assertTrue(ok(500, 100))
+        self.assertFalse(ok(1000, 100))  # Giá 10 × 100 hay giá 1 × 1000: không phân biệt được.
+        self.assertFalse(ok(1001, 100))
+        self.assertFalse(ok(99, 100))
+        self.assertFalse(ok(0, 100))
+
+    def test_total_line_region_and_reading(self):
+        tab, _ = self.buy_tab([])
+        del tab._qty_total_value
+        tab._game_geometry.return_value = (HWND, (170, 131, 1581, 900))
+        tab._dpi_scale = Mock(return_value=1)
+        for lines, value in ((["100"], 100), (["100 "], 100), (["1OO"], None), (["100", "8"], None), ([], None)):
+            tab._grab_region = Mock(return_value=Image.new("RGB", (70, 18)))
+            tab.ocr.recognize_image = Mock(return_value=(lines, None, 0))
+            self.assertEqual(tab._qty_total_value(897, 591), value)
+            tab._grab_region.assert_called_once_with((917, 615, 70, 18))
+        tab._game_geometry.return_value = (HWND, (0, 0, 900, 600))
+        self.assertIsNone(tab._qty_total_value(897, 591))  # Vùng ngoài client: không đọc.
 
     @patch.dict("os.environ", TNGH_QTY_DIAG="1")
     def test_diagnostic_only_saves_quantity_and_blocks_purchase(self):

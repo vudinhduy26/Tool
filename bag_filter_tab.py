@@ -2579,6 +2579,7 @@ class BagFilterTab(ttk.Frame):
             return ValueError(f"{error} [{phase}] {reason}")
 
         saw_bar = False
+        total_note = None
         # Đổi nhịp chụp để tránh liên tục gặp cùng pha nháy sau thời gian OCR.
         bar_delays = (0.35, 0.12, 0.53, 0.23)
         if x < cx or y < cy or x + w > cx + cw or y + h > cy + ch:
@@ -2631,8 +2632,17 @@ class BagFilterTab(ttk.Frame):
             value = lines[0].strip() if lines and len(lines) == 1 and isinstance(lines[0], str) else ""
             # 14:09:55: OCR '100|'. Không bỏ dấu rồi tính là một lần đúng.
             if expected is not None and value == f"{expected}|":
+                if attempt == 2 and total_note is None:
+                    # 22/12 17:39: con trỏ không tắt suốt 5 khung (~4 s) dù ô đúng '100'. Xác nhận thêm bằng dòng
+                    # 'Nguyên Bảo: <tổng>' của hộp Mua (game tính = giá × số trong ô).
+                    total_note = self._qty_total_confirms(qx, qy, expected)
+                    if total_note.startswith("OK"):
+                        self._log_from_thread(f"[SL] Ô '{expected}' + con trỏ qua {attempt + 1} khung; {total_note}. "
+                                              f"Tính là một lần đọc đúng {expected}.")
+                        return [str(expected)]
                 if attempt == len(bar_delays):
-                    raise reject(f"Vẫn có nét dọc sau {attempt + 1} khung: {lines!r}.")
+                    raise reject(f"Vẫn có nét dọc sau {attempt + 1} khung: {lines!r}."
+                                 + (f" {total_note}." if total_note else ""))
                 saw_bar = True
                 delay = bar_delays[attempt]
                 self._log_from_thread(f"[SL] Có nét dọc cuối số, chờ {delay:.2f} s "
@@ -2645,6 +2655,40 @@ class BagFilterTab(ttk.Frame):
                 raise reject(f"Số đổi sau nét dọc: {value}.")
             return [value]
         raise reject("Hết lượt đọc.")
+
+    @staticmethod
+    def _qty_total_unambiguous(total: int, qty: int) -> bool:
+        """Tổng 'Nguyên Bảo' chỉ khớp ô đúng qty, không khớp nếu sau qty còn một chữ số bị con trỏ che (qty×10+d)."""
+        return total > 0 and total % qty == 0 and all(total % (qty * 10 + d) for d in range(10))
+
+    def _qty_total_value(self, qx: int, qy: int) -> Optional[int]:
+        """Số trên dòng 'Nguyên Bảo: <tổng>' ngay dưới ô SL của hộp Mua thương thành (tổng tiền lần mua, KHÔNG phải
+        số dư). None nếu không đọc ra đúng một số."""
+        _, (cx, cy, cw, ch) = self._game_geometry()
+        scale = self._dpi_scale()
+        region = (qx + scale_length(20, scale), qy + scale_length(24, scale), scale_length(70, scale),
+                  scale_length(18, scale))
+        x, y, w, h = region
+        if x < cx or y < cy or x + w > cx + cw or y + h > cy + ch:
+            return None
+        raw = self._grab_region(region)
+        if not isinstance(raw, Image.Image) or raw.size != (w, h):
+            return None
+        lines, _, _ = self.ocr.recognize_image(raw, upscale=2.5, invert=True)
+        self._log_from_thread(f"[SL] Dòng Nguyên Bảo vùng {region}: OCR={lines!r}.")
+        value = lines[0].strip() if lines and len(lines) == 1 and isinstance(lines[0], str) else ""
+        return int(value) if re.fullmatch(r"[0-9]{1,9}", value) else None
+
+    def _qty_total_confirms(self, qx: int, qy: int, qty: int) -> str:
+        """Đọc dòng tổng Nguyên Bảo hai khung riêng. Trả 'OK ...' khi hai lần giống nhau và chỉ khớp đúng qty."""
+        first = self._qty_total_value(qx, qy)
+        self._qty_wait(0.12)
+        second = self._qty_total_value(qx, qy)
+        if first is None or second != first:
+            return f"Dòng Nguyên Bảo đọc {first!r}/{second!r}: không xác nhận được"
+        if not self._qty_total_unambiguous(first, qty):
+            return f"Dòng Nguyên Bảo {first} không chắc ứng với đúng {qty} món: không xác nhận được"
+        return f"OK: dòng Nguyên Bảo {first} (2 lần) = {first // qty} × {qty}"
 
     def _qty_wait(self, seconds: float) -> None:
         if self._stop_event.wait(seconds):
