@@ -39,7 +39,7 @@ class WeaponRetryTests(unittest.TestCase):
         self.clicks = []
         self.reads = []
         self.target = (123, (0, 0, 600, 400), (10, 10, 120, 120), (20, 20))
-        self.cfg = AppConfig(click_point=(200, 200), weapon_use_opts=False,
+        self.cfg = AppConfig(weapon_frida=False, click_point=(200, 200), weapon_use_opts=False,
                              weapon_skill_filter=WeaponSkillFilter(True, "Hoa Sơn", "Hữu Phong", 3))
 
     def run_simulation(self, level_at, *, recognize_level=None, blur=False):

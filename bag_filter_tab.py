@@ -3002,8 +3002,11 @@ class BagFilterTab(ttk.Frame):
                 return {"lines": None, "confirmed": False, "image": image, "attempts": attempts, "empty": True,
                         "wait_ms": wait_ms, "confirm_ms": confirm_ms, "retries": 0,
                         "slot_ms": round((time.perf_counter() - slot_start) * 1000)}
-            if lines is not None and (confirmed or (not same_as_previous and attempt > 1)):
-                # Đủ và chắc: màn hình đổi, hoặc đã thử lại từ trạng thái trống và chuỗi khác ô trước.
+            fresh = attempt > 1  # Đã rê ra dòng 'Dùng' (tooltip cũ tắt) trước lần rê này.
+            if lines is not None and ((confirmed and (fresh or not same_as_previous))
+                                      or (fresh and not same_as_previous)):
+                # Đủ và chắc: màn hình đổi và chuỗi khác ô trước; hoặc đã thử lại từ trạng thái trống (rê ra dòng
+                # 'Dùng'). Chuỗi giống ô trước ở lần rê đầu có thể là chuỗi trễ của ô trước dù màn hình đã đổi.
                 confirmed = True
                 break
             # Thiếu chuỗi, hoặc màn hình không đổi (tooltip cùng chỗ / chuỗi có thể của ô trước): thử lại cho chắc.

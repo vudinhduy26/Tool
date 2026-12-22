@@ -174,7 +174,7 @@ class BagScaleTests(unittest.TestCase):
 class TuLinhScaleTests(unittest.TestCase):
     def test_tooltip_image_is_normalized_and_logged(self):
         tab = object.__new__(TuLinhTab)
-        tab.config = TuLinhConfig(no_mouse_mode=False, hover_after_click=False, green_only_ocr=False)
+        tab.config = TuLinhConfig(frida_mode=False, no_mouse_mode=False, hover_after_click=False, green_only_ocr=False)
         tab.root = Mock()
         tab._log = Mock()
         tab._stop_event = threading.Event()
@@ -206,7 +206,7 @@ class WeaponScaleTests(unittest.TestCase):
         self.target = (123, (-1094, 210, 1054, 600), (-900, 300, 160, 134), (-950, 400))
 
     def test_capture_and_selection_are_scaled_together(self):
-        cfg = AppConfig(weapon_capture_mode="wgc", weapon_hover_mode="background")
+        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", weapon_hover_mode="background")
         seen = {}
         wgc = Mock()
         wgc.grab.side_effect = lambda bounds, stop: weapon_tooltip(1 / 1.5).resize(bounds[2:])
@@ -232,7 +232,7 @@ class WeaponScaleTests(unittest.TestCase):
         detected = (30, 45, 240, 200)
         image = crop_rect(scene, detected)
         reading = WeaponReading(image, image, [], None, detected=detected, scale=1.5)
-        cfg = AppConfig(weapon_capture_mode="wgc", weapon_hover_mode="background")
+        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", weapon_hover_mode="background")
         wgc = Mock()
         wgc.grab.side_effect = lambda bounds, stop: frame
         AutoTayLuyenApp._confirm_weapon_wgc(self.app, cfg, self.target, reading, wgc, Event())
@@ -241,7 +241,7 @@ class WeaponScaleTests(unittest.TestCase):
         self.assertEqual((bands, clipped), (6, False))
 
     def test_primary_monitor_keeps_reading_untouched(self):
-        cfg = AppConfig(weapon_capture_mode="wgc", weapon_hover_mode="background")
+        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", weapon_hover_mode="background")
         image = weapon_tooltip()
         reading = WeaponReading(image, image, [], None)
         wgc = Mock()
@@ -264,7 +264,7 @@ class WeaponScaleTests(unittest.TestCase):
         self.app._weapon_click_point = Mock(return_value=(-700, 500))
         self.app._post_weapon_run = Mock()
         with self.assertRaises(WindowGeometryChanged):
-            AutoTayLuyenApp._auto_loop(self.app, AppConfig(), self.target, Event())
+            AutoTayLuyenApp._auto_loop(self.app, AppConfig(weapon_frida=False), self.target, Event())
         self.app._post_weapon_run.assert_not_called()
 
     def test_waits_until_window_stops_moving(self):

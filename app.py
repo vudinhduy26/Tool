@@ -23,7 +23,7 @@ from PIL import Image, ImageTk
 from pynput import keyboard
 
 from bag_filter_tab import BagFilterTab
-from app_logger import write_log
+from app_logger import LOGS_DIR, write_log
 from bag_config import ALL_12_SECTS, SCAN_ONLY_FORCED
 from scan_only import SCAN_ONLY_TITLE
 from config import (
@@ -36,10 +36,11 @@ from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
 from tu_linh_tab import TuLinhTab
 from virtual_hover import VirtualHoverError, VirtualHoverHook, frida_problem
+from frida_tooltip import FridaTabReader, describe_read, parse_latest
 from weapon_scan import (
     OPT_COUNT, WeaponEvaluation, WeaponFrameUnavailable, WeaponReading, contains_region, crop_rect,
     evaluate_weapon_reading, filter_green_text, inspect_weapon_hover_frames, nearby_tooltip_candidates,
-    read_weapon_tooltip, recognize_weapon_sect, resolve_weapon_region, same_green_ink,
+    parse_weapon_skill, read_weapon_tooltip, recognize_weapon_sect, resolve_weapon_region, same_green_ink,
     skill_filter_error, weapon_search_region, weapon_skill_rule_warning,
 )
 from weapon_skill_catalog import weapon_skill_catalog
@@ -130,6 +131,7 @@ class AutoTayLuyenApp:
         self._target_hwnd: Optional[int] = None
         self._window_map: dict[str, int] = {}
         self._virtual_hover = VirtualHoverHook(self._log_from_thread)
+        self._frida_weapon: Optional[FridaTabReader] = None
         self._hover_mode_before_virtual = "background"
         # Game cả 3 tab điều khiển (chọn PID ở nút 🎮 trên cùng; trống = tự dò như cũ).
         self.game_target = GameTarget.load(auto_detect=auto_detect_tngh_game_hwnd)
@@ -408,6 +410,9 @@ class AutoTayLuyenApp:
 
         self.var_invert = tk.BooleanVar(value=False)
         ttk.Checkbutton(row_b, text="Đảo màu ảnh", variable=self.var_invert).pack(side=tk.LEFT, padx=(0, 10))
+        self.var_weapon_frida = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row_b, text="Đọc bằng Frida (bỏ tick = OCR)",
+                        variable=self.var_weapon_frida).pack(side=tk.LEFT, padx=(0, 10))
 
         row_modes = ttk.Frame(cfg_frame)
         row_modes.pack(fill=tk.X, pady=2)
@@ -579,6 +584,7 @@ class AutoTayLuyenApp:
         self.var_weapon_change_retries.set(c.weapon_change_retries)
         self.var_upscale.set(c.upscale_factor)
         self.var_invert.set(c.invert_image)
+        self.var_weapon_frida.set(c.weapon_frida)
         self.var_click_mode.set(CLICK_MODE_TO_LABEL.get(c.click_mode, CLICK_MODE_TO_LABEL["background"]))
         self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[c.effective_weapon_hover_mode])
         self.var_weapon_capture_mode.set(WEAPON_CAPTURE_LABELS[c.weapon_capture_mode])
@@ -619,6 +625,8 @@ class AutoTayLuyenApp:
         except Exception:
             c.upscale_factor = 2.5
         c.invert_image = bool(self.var_invert.get())
+        c.weapon_frida = bool(self.var_weapon_frida.get())
+        c.weapon_reader_version = 1
         c.click_mode = LABEL_TO_CLICK_MODE.get(self.var_click_mode.get(), "background")
         c.beep_on_match = bool(self.var_beep.get())
         c.save_match_screenshot = bool(self.var_save_ss.get())
@@ -1204,6 +1212,9 @@ class AutoTayLuyenApp:
                                   f"Đã chờ {elapsed:.2f}/{cfg.weapon_change_timeout:.2f}s, "
                                   f"đọc lại {attempt} lần. {status}")
 
+        if cfg.weapon_frida:
+            return self._read_weapon_frida(cfg, hwnd, region, hover_weapon, capture, stop, previous, scale)
+
         selection = scale_rect((region[0] - nearby[0], region[1] - nearby[1], *region[2:]), scale)
         baseline = capture(nearby) if wgc is not None and background_hover and previous is None and not stop.is_set() else None
         reading = read_weapon_tooltip(
@@ -1225,6 +1236,49 @@ class AutoTayLuyenApp:
             result = reading.issue or "đã xác nhận đủ 5 OPT và kỹ năng"
             self.root.after(0, self._log, f"Dò quanh vùng {region}: {(nearby[0] + x, nearby[1] + y, w, h)} · {result}.")
         return reading if reading is None or reading.scale == scale else replace(reading, scale=scale)
+
+    def _weapon_frida_reader(self) -> FridaTabReader:
+        if self._frida_weapon is None:
+            samples = (lambda: LOGS_DIR / f"frida_mau_{datetime.date.today():%Y-%m-%d}.jsonl") if SCAN_ONLY_FORCED else None
+            self._frida_weapon = FridaTabReader("Vũ Khí", self._log_from_thread, samples_path=samples)
+        return self._frida_weapon
+
+    def _read_weapon_frida(self, cfg: AppConfig, hwnd: int, region, hover_weapon, capture, stop: threading.Event,
+                           previous, scale: float) -> Optional[WeaponReading]:
+        """Đọc 5 OPT + kỹ năng của vũ khí bằng Frida. Không OCR. Lỗi/không chắc → reading.issue để luồng gọi DỪNG."""
+        blank = Image.new("RGB", (max(1, region[2]), max(1, region[3])), (15, 23, 42))
+        reader = self._weapon_frida_reader()
+        try:
+            reader.ensure(hwnd)
+        except Exception as exc:
+            return WeaponReading(blank, blank, [], None, issue=(
+                f"Frida không gắn được vào game: {exc}. Không dùng OCR thay thế; đã dừng, không bấm tẩy. "
+                "Bỏ tick 'Đọc bằng Frida' để dùng OCR."), scale=scale)
+
+        def shows_tooltip():
+            try:
+                image = capture(region)
+            except WeaponFrameUnavailable:
+                return False, None
+            _ink, bands, _clipped = filter_green_text(image)
+            return bands > 0, image
+
+        read = reader.read(
+            hwnd, hover_weapon, wait=stop.wait,
+            parse=lambda records: parse_latest(records, opt_count=OPT_COUNT, need_skill=True),
+            shows_tooltip=shows_tooltip, previous_key=(previous.text_key or None) if previous is not None else None,
+            deadline_s=cfg.weapon_change_timeout if previous is not None else 0.0)
+        if read is None:
+            return None
+        self.root.after(0, self._log, describe_read("Vũ Khí", read))
+        image = read.image if read.image is not None else blank
+        if read.problem or read.item is None:
+            return WeaponReading(image, image, [], None, read.wait_ms / 1000,
+                                 issue=f"[Frida] {read.problem}. Đã dừng, không bấm tẩy tiếp.", scale=scale)
+        skill = parse_weapon_skill(read.item.skill or "")
+        issue = "" if skill else f"[Frida] không tách được tên/cấp kỹ năng «{read.item.skill}». Đã dừng."
+        return WeaponReading(image, image, list(read.item.opts), skill, read.wait_ms / 1000, issue, scale=scale,
+                             text_key=read.item.key)
 
     def _log_from_thread(self, msg: str) -> None:
         try:
@@ -1256,6 +1310,9 @@ class AutoTayLuyenApp:
         messagebox.showerror("Rê ảo thất bại", error)
 
     def _test_click(self) -> None:
+        if SCAN_ONLY_FORCED:
+            self._log("Bản QUÉT THỬ: không bấm tẩy thử (chỉ đọc). Dùng 'Test OCR'/'Test rê ảo' để đọc bằng Frida.")
+            return
         if self._running or self._weapon_testing:
             return
         if not self.config.click_point:
@@ -1477,7 +1534,16 @@ class AutoTayLuyenApp:
                     self.lbl_weapon_skill_filter.configure(text=f"{ev.skill_summary}\n{warning}")
                 error = ev.issue
                 summary = ev.summary
-                self._log(f"{label} {error or ev.summary} | vùng {region}")
+                verdict = ("" if error else "DỰ KIẾN DỪNG (đạt) | " if getattr(ev, "is_match", False)
+                           else "DỰ KIẾN tẩy tiếp (chưa đạt) | ")
+                source = "Frida" if cfg.weapon_frida else "OCR"
+                skill = getattr(reading, "skill", None)
+                parts = list(getattr(reading, "lines", None) or [])
+                if skill is not None and hasattr(skill, "level"):
+                    parts.append(f"{skill.sect} {skill.name} +{skill.level}")
+                elapsed = getattr(reading, "elapsed", 0.0) or 0.0
+                self._log(f"{label} [{source} {elapsed:.2f}s] {verdict}{error or ev.summary} | vùng {region}"
+                          + (f" | {' ; '.join(map(str, parts))}" if parts else ""))
             else:
                 self._log(f"{label if foreground_hover or virtual_hover else '[Lỗi OCR]'} {error}")
             self._set_status(error or summary, "#b91c1c" if error else "#15803d")
@@ -1507,7 +1573,9 @@ class AutoTayLuyenApp:
                 with self._weapon_capture_session(cfg, scan_target) as wgc:
                     if foreground_hover and wgc is None:
                         raise ValueError("Test rê ngầm tiền cảnh cần Windows Graphics Capture (WGC).")
-                    if wgc is not None and cfg.effective_weapon_hover_mode == "background":
+                    # Frida: Test OCR đọc bằng Frida như lúc chạy thật; riêng nút chẩn đoán rê ngầm tiền cảnh vẫn soi ảnh/OCR.
+                    if (wgc is not None and cfg.effective_weapon_hover_mode == "background"
+                            and (foreground_hover or not cfg.weapon_frida)):
                         reading = self._test_background_weapon_hover(cfg, scan_target, stop, wgc,
                                                                      foreground=foreground_hover)
                     else:
@@ -1561,7 +1629,8 @@ class AutoTayLuyenApp:
 
     def start_auto(self) -> None:
         if SCAN_ONLY_FORCED:
-            self._log("Bản QUÉT THỬ: tẩy luyện vũ khí bị tắt, chỉ dùng tab Túi B (F7 quét thử).")
+            self._log("Bản QUÉT THỬ: không chạy tẩy luyện (chỉ đọc). Bấm 'Test OCR' hoặc 'Test rê ảo' để đọc "
+                      "vũ khí bằng Frida và xem kết luận dự kiến.")
             return
         if self._running or self._weapon_testing or (self._worker_thread and self._worker_thread.is_alive()):
             return
@@ -1932,7 +2001,8 @@ class AutoTayLuyenApp:
         def on_press(key: keyboard.Key | keyboard.KeyCode | None) -> None:
             if SCAN_ONLY_FORCED and key in (keyboard.Key.f5, keyboard.Key.f9):
                 # Bản quét thử: chỉ Túi B (F7, luôn chỉ quét); Tứ Linh và tẩy luyện bị tắt để không thao tác đồ.
-                self.root.after(0, self._log, "Bản QUÉT THỬ: F5/F9 bị tắt, chỉ dùng F7 (quét thử Túi B) và F8/ESC.")
+                self.root.after(0, self._log, "Bản QUÉT THỬ: F5/F9 không chạy tẩy/rèn. Túi B: F7 quét thử; Vũ Khí và "
+                                              "Tứ Linh: bấm 'Test OCR' (đọc bằng Frida, không bấm gì).")
             elif key == keyboard.Key.f5:
                 self.root.after(0, self.tulinh_tab.start_auto)
             elif key == keyboard.Key.f6:

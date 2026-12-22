@@ -204,7 +204,7 @@ class WeaponClickGateTests(unittest.TestCase):
         self.app._evaluate_weapon = Mock(return_value=SimpleNamespace(issue="", is_match=False))
         self.app.root = Mock()
         self.target = (123, (-500, 0, 600, 400), (-490, 10, 120, 120), (-480, 20))
-        self.cfg = AppConfig(weapon_capture_mode="wgc", click_point=(-100, 200), max_clicks=1)
+        self.cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", click_point=(-100, 200), max_clicks=1)
         image = Image.new("RGB", (120, 120), "#142a48")
         draw = ImageDraw.Draw(image)
         for y in range(12, 102, 15):
@@ -340,7 +340,7 @@ class WeaponClickGateTests(unittest.TestCase):
         self.wgc.grab.assert_called_once_with(client, stop)
 
     def test_foreground_ocr_button_uses_ephemeral_modes_and_dispatches_only_the_diagnostic(self):
-        cfg = AppConfig(weapon_capture_mode="screen", weapon_hover_mode="quick_restore")
+        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="screen", weapon_hover_mode="quick_restore")
         self.app._running = self.app._weapon_testing = False
         self.app._weapon_test_stop = self.stop
         self.app.bag_tab = self.app.tulinh_tab = SimpleNamespace(is_running=False)

@@ -140,8 +140,10 @@ class SlotTests(unittest.TestCase):
         # Chuỗi ô #5 (ITEM_A) đến trễ sau khi rê ô #6 (ITEM_B): phải ra ITEM_B, không phải ITEM_A.
         game = FakeGame({4: ITEM_A, 5: ITEM_B}, stale=ITEM_A, build_polls=3)
         game.hover = 4
-        _tab, row = self.slot(game, 5, previous=None)
+        prev = ["Khí hải + 172", "Sinh Lực + 8495", "Kháng Thổ+ 20%", "Lực Đạo + 204", "[Hoa Sơn]Tiêu Sử+2"]
+        _tab, row = self.slot(game, 5, previous=prev)  # Vòng quét luôn truyền dòng của ô trước.
         self.assertEqual(row["frida"][-1], "[Hành Sơn]Khinh Ngâm +1")
+        self.assertEqual(row["retries"], 1)  # Chuỗi trễ giống ô trước → rê lại từ dòng 'Dùng'.
 
     def test_late_string_with_frozen_screen_is_retried_then_kept(self):
         game = FakeGame({4: ITEM_A, 5: ITEM_B}, stale=ITEM_A, frozen_screen=True, never={5})
