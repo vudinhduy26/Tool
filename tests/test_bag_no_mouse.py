@@ -496,7 +496,7 @@ class BuyQuantityTests(unittest.TestCase):
 
     def buy_tab(self, readings, qty=100, *, qty_point=(0.5, 0.5)):
         """readings: lần lượt các dòng OCR ô SL (sau khi xóa, rồi 2 lần sau khi gõ)."""
-        tab = make_tab(BagFilterConfig(buy_qty_point=qty_point, buy_confirm_point=(0.6, 0.6), buy_qty_value=qty))
+        tab = make_tab(BagFilterConfig(frida_text_mode=False, buy_qty_point=qty_point, buy_confirm_point=(0.6, 0.6), buy_qty_value=qty))
         tab._cursorless = Mock()
         tab._get_current_buy_point = Mock(return_value=(0.3, 0.1))
         tab._pt = Mock(side_effect=lambda p: (int(p[0] * 1000), int(p[1] * 1000)))
@@ -518,6 +518,46 @@ class BuyQuantityTests(unittest.TestCase):
     def run_buy(self, tab, **kwargs):
         with patch("bag_filter_tab.time.sleep"):
             tab._perform_buy_batch(**kwargs)
+
+    def frida_buy_tab(self, last):
+        tab, order = self.buy_tab([])
+        tab.config.frida_text_mode = True
+        tab._frida_text_active = True
+        tab._text_reader = Mock(pid=60480, attached=True)
+        tab._dpi_scale = Mock(return_value=1)
+        first = dict(pid=60480, field="0x12", seq=2, text="100")
+        tab._text_reader.quantity.side_effect = [
+            dict(first, seq=1, text=""), first,
+            dict(first, seq=3) | last if isinstance(last, dict) else last]
+        return tab, order
+
+    @patch("bag_filter_tab.window_pid", return_value=60480)
+    def test_frida_buy_without_ocr(self, pid):
+        for confirm in (True, False):
+            tab, order = self.frida_buy_tab({})
+            with patch("bag_filter_tab.time.sleep"):
+                tab._test_buy_batch(confirm)
+            self.assertEqual(tab._text_reader.quantity.call_args_list, [call(HWND, 500, 500, 120, 28)] * 3)
+            self.assertEqual(("click", (600, 600)) in order, confirm)
+            tab._grab_region.assert_not_called()
+            tab.ocr.recognize_image.assert_not_called()
+
+    @patch("bag_filter_tab.window_pid", return_value=60480)
+    def test_frida_buy_rejects_uncertain_second_read(self, pid):
+        for last in ({"text": "1100"}, {"text": "100 "}, {"text": ""}, {"pid": 123},
+                     {"field": "0x13"}, {"seq": 2}, RuntimeError("detached"), None):
+            tab, order = self.frida_buy_tab(last)
+            with self.subTest(last=last), self.assertRaisesRegex(ValueError, "Chưa bấm Mua"):
+                self.run_buy(tab)
+            self.assertNotIn(("click", (600, 600)), order)
+            tab._grab_region.assert_not_called()
+
+    @patch("bag_filter_tab.window_pid", return_value=60481)
+    def test_frida_buy_wrong_pid(self, pid):
+        tab, order = self.frida_buy_tab({})
+        with self.assertRaisesRegex(ValueError, "60481"):
+            self.run_buy(tab)
+        self.assertEqual(order, [])
 
     def test_missing_or_ambiguous_frame_cannot_authorize_typing(self):
         flat = quantity_frame(False)
