@@ -203,6 +203,8 @@ class BagFilterConfig:
     # Đọc tooltip Túi B bằng hook Frida chỉ đọc (mặc định). F7 KHÔNG dùng OCR thay thế: Frida lỗi/không chắc thì dừng.
     # Tắt = đọc bằng OCR như bản cũ (chủ tự chọn).
     frida_text_mode: bool = True
+    # Đọc 'Dùng X/130' của Túi B bằng bộ đếm Frida (chỉ đọc, kiểm chứng với OCR trước khi tin). Tắt = chỉ OCR.
+    frida_usage_counter: bool = True
     # 1: lựa chọn Frida/OCR do người dùng lưu. Cấu hình cũ (không có số này) được chuyển sang Frida.
     tooltip_reader_version: int = 1
     # Chỉ dùng khi Chỉ quét thử: chạy thêm OCR để so với Frida và ghi log (chậm như OCR).
@@ -339,6 +341,7 @@ class BagFilterConfig:
             frida_text_mode=(bool(raw.get("frida_text_mode", True)) if raw.get("tooltip_reader_version") == 1
                              else True),
             frida_text_compare=bool(raw.get("frida_text_compare", True)),
+            frida_usage_counter=bool(raw.get("frida_usage_counter", True)),
             scan_only=bool(raw.get("scan_only", False)) or SCAN_ONLY_FORCED,
             only_green_opts=bool(raw.get("only_green_opts", True)),
             ignore_diacritics=bool(raw.get("ignore_diacritics", True)),

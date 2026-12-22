@@ -31,6 +31,12 @@ RANDOM_OPT_COUNT = 4  # Số dòng opt ngẫu nhiên trên trang bị (chỉ cá
 DESTROY_SETTLE_MAX_S = 10.0  # Tối đa chờ các ô vừa bấm Hủy trống hẳn; quá hạn thì DỪNG (không coi hết giờ là trống).
 STATE_SETTLE_MAX_S = 3.0     # Tối đa chờ 'Dùng' và lưới ổn định sau Sắp xếp / trước khi mua.
 SETTLE_POLL_S = 0.3          # Khoảng giữa hai lần kiểm tra trạng thái.
+COUNTER_STABLE_MS = 400      # Bộ đếm Frida: số phải đứng yên chừng này mới coi là ổn định.
+
+
+def _int_attr(obj, name: str) -> int:
+    value = getattr(obj, name, 0)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 from bag_config import (
     SCAN_ONLY_FORCED, ALL_12_SECTS, POINT_LABELS, REGION_LABELS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR,
     compute_grid_centers, contains_region, default_hoa_son_bag_rules, pixel_region,
@@ -47,6 +53,7 @@ from virtual_hover import VirtualHoverHook, describe_messages, format_trace, fri
 from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, dump_line, parse_bag_tooltip,
                           tooltip_lines)
 import scan_only as so
+from bag_counter import BagCounter
 from scan_only import (ScanOnlyBlocked, format_frida_row, format_scan_row, frida_only_decision, frida_read_problem,
                        scan_only_decision, slot_position)
 from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_length, tooltip_scale
@@ -3241,6 +3248,42 @@ class BagFilterTab(ttk.Frame):
             def settle_polls(max_s: float) -> int:
                 return max(1, int(round(max_s / SETTLE_POLL_S)))
 
+            # Bộ đếm 'Dùng X/130' bằng Frida: chỉ dùng sau khi kiểm chứng đúng nguồn Túi B với OCR.
+            counter = None
+            if c.frida_text_mode and getattr(c, "frida_usage_counter", False) is True and self._frida_text_active is True:
+                counter = BagCounter(self._text_hook(), log, self._stop_event.wait)
+
+            def ocr_usage():
+                return self._read_bag_usage(bag_reg)
+
+            def frida_sample():
+                """Số Frida MỚI của Túi B. Đã kiểm chứng mà không còn số mới (túi đóng, game không vẽ, sai PID) →
+                DỪNG an toàn: không dùng số cũ, không coi thiếu là 0, không quay về OCR giữa chừng."""
+                if counter is None or not counter.verified:
+                    return None
+                problem = self._frida_guard_problem()
+                sample = None if problem else counter.read()
+                if sample is None and not self._stop_event.is_set():
+                    stop_safely("⚠ Bộ đếm Frida 'Dùng' của Túi B không còn số mới"
+                                + (f" ({problem})" if problem else " (Túi B đóng, game thu nhỏ/không vẽ hoặc mất hook)")
+                                + ". Đã DỪNG an toàn: KHÔNG hủy, KHÔNG mua. Mở lại Túi B rồi chạy lại.")
+                return sample
+
+            def read_usage():
+                """'Dùng X/T': bộ đếm Frida nếu đã kiểm chứng (thử kiểm chứng tối đa vài lần), nếu không thì OCR."""
+                if counter is not None and not counter.verified and counter.tries < 3:
+                    if self._frida_guard_problem() is None:
+                        counter.verify(ocr_usage)
+                    if self._stop_event.is_set():
+                        return None
+                if counter is not None and counter.verified:
+                    sample = frida_sample()
+                    return sample.pair() if sample is not None else None
+                return ocr_usage()
+
+            def usage_src() -> str:
+                return "Frida" if counter is not None and counter.verified else "OCR"
+
             def grid_empty_now() -> Optional[list[bool]]:
                 """Ô nào trống NGAY LÚC NÀY: rê ra dòng 'Dùng' (tắt tooltip) rồi chụp lưới. None = bị dừng."""
                 if c.frida_text_mode:
@@ -3250,15 +3293,28 @@ class BagFilterTab(ttk.Frame):
                     return None
                 return [bool(self._is_slot_empty_fast(x, y)) for x, y in bag_slots]
 
-            def wait_destroyed_cleared(label: str, coords) -> Optional[list[int]]:
+            def wait_destroyed_cleared(label: str, coords, expected_used: Optional[int] = None) -> Optional[list[int]]:
                 """Chờ các ô vừa bấm Hủy trống hẳn trước khi Sắp xếp/đếm/chuyển đợt.
 
-                Trả về số thứ tự (0-based) các ô VẪN còn đồ sau thời gian chờ tối đa ([] = đã trống hết); None = bị dừng.
+                Có bộ đếm Frida và biết số dự kiến: chờ số 'Dùng' giảm tới số đó (theo sự kiện, mỗi 0,1 s) rồi mới chụp
+                lưới xác nhận; ảnh lưới vẫn là điều kiện cuối. Trả về số thứ tự (0-based) các ô VẪN còn đồ sau thời gian
+                chờ tối đa ([] = đã trống hết); None = bị dừng.
                 """
                 wanted = sorted({bag_slots.index(p) for p in coords if p in bag_slots})
                 if not wanted:
                     return []
                 start = time.monotonic()
+                if counter is not None and counter.verified and expected_used is not None:
+                    while time.monotonic() - start < DESTROY_SETTLE_MAX_S:
+                        sample = frida_sample()
+                        if sample is None:
+                            return None
+                        if sample.used <= expected_used:
+                            log(f"[{label}] Chờ {time.monotonic() - start:.1f} s cho 'Dùng' (Frida) giảm về "
+                                f"{expected_used} (món vừa Hủy biến mất hẳn).")
+                            break
+                        if self._stop_event.wait(0.1):
+                            return None
                 for poll in range(settle_polls(DESTROY_SETTLE_MAX_S) + 1):
                     grid = grid_empty_now()
                     if grid is None or self._stop_event.is_set():
@@ -3275,13 +3331,105 @@ class BagFilterTab(ttk.Frame):
                         return None
                 return pending
 
+            def note_destroy() -> None:
+                self._last_destroy_at = time.monotonic()
+                self._unconfirmed_destroys = _int_attr(self, "_unconfirmed_destroys") + 1
+
+            def wait_previous_destroys() -> bool:
+                """F7 trước dừng giữa trang: món đã bấm Hủy có thể còn chờ game xóa (~4 s) và bị Sắp xếp dồn lên ô #1.
+                Chờ (một lần, có giới hạn) tới khi chúng hết thời gian chờ xóa, không đọc/hủy lại. False = bị dừng."""
+                pending = _int_attr(self, "_unconfirmed_destroys")
+                last = getattr(self, "_last_destroy_at", None)
+                if not pending or not isinstance(last, (int, float)):
+                    return True
+                remaining = DESTROY_SETTLE_MAX_S - (time.monotonic() - last)
+                if remaining > 0:
+                    log(f"Lần chạy trước vừa bấm Hủy {pending} món chưa xác nhận biến mất: chờ tối đa {remaining:.1f} s "
+                        "cho game xóa hẳn trước khi đọc túi (không đọc/hủy lại các món đó).")
+                    if self._stop_event.wait(remaining):
+                        return False
+                self._unconfirmed_destroys = 0
+                return True
+
+            def recheck_ghost_slots(usage) -> Optional[int]:
+                """'Dùng' = 0 mà lưới thấy vài ô có đồ (VD 12:23: chuột thật/con trỏ game che ô #10).
+
+                Chờ chuột thật rời game, chụp lại; còn ô 'có đồ' thì CHỈ dò đúng các ô đó (không rê ô trống, không
+                Sắp xếp). Trả 0 khi đã xác nhận túi trống, số ô có đồ nếu 'Dùng' thật ra > 0, None khi dừng/mâu thuẫn.
+                """
+                total = usage[1]
+                log(f"Dùng 0/{total} ({usage_src()}) nhưng lưới thấy ô có đồ → chờ chuột thật rời game, chụp lại lưới "
+                    "và chỉ kiểm tra các ô đó.")
+                usage2 = settled_usage(expected=0)
+                if self._stop_event.is_set():
+                    return None
+                if usage2 is not None and usage2[0] > 0:
+                    return self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+                if no_mouse and self._wait_real_cursor_off_game():
+                    return None
+                grid = grid_empty_now()
+                if grid is None or self._stop_event.is_set():
+                    return None
+                ghosts = [i for i, empty in enumerate(grid) if not empty]
+                if not ghosts:
+                    log("Chụp lại: lưới trống, khớp Dùng 0 → túi trống.")
+                    return 0
+                cells = ", ".join(f"#{i + 1}" for i in ghosts)
+                if not (c.frida_text_mode and self._frida_text_active is True):
+                    stop_safely(f"⚠ Dùng 0/{total} nhưng chụp lại vẫn thấy đồ ở ô {cells}. Đã DỪNG an toàn: KHÔNG mua, "
+                                "KHÔNG hủy. Kiểm tra túi (có cửa sổ/con trỏ che lưới?) rồi chạy lại.")
+                    return None
+                for i in ghosts:
+                    problem = self._frida_guard_problem()
+                    if problem:
+                        stop_safely(f"⚠ Ô #{i + 1}: {problem}. Đã DỪNG an toàn: KHÔNG mua, KHÔNG hủy.")
+                        return None
+                    read = self._frida_read_slot(i, bag_slots[i][0], bag_slots[i][1], bag_reg, suspect_empty=True)
+                    if read is None:
+                        return None
+                    if not read.get("empty"):
+                        stop_safely(f"⚠ Dùng 0/{total} nhưng rê ô #{i + 1} thấy tooltip/màn hình đổi: dữ liệu mâu thuẫn. "
+                                    "Đã DỪNG an toàn: KHÔNG mua, KHÔNG hủy.")
+                        return None
+                grid = grid_empty_now()
+                if grid is None or self._stop_event.is_set():
+                    return None
+                still = [i for i in ghosts if not grid[i]]
+                usage3 = settled_usage(expected=0)
+                if self._stop_event.is_set():
+                    return None
+                if still or usage3 is None or usage3[0] != 0:
+                    stop_safely(f"⚠ Dùng {usage3[0] if usage3 else '?'}/{total} nhưng ảnh lưới vẫn thấy đồ ở ô "
+                                + ", ".join(f"#{i + 1}" for i in still) + " dù rê không có tooltip: chưa xác minh được. "
+                                "Đã DỪNG an toàn: KHÔNG mua, KHÔNG hủy.")
+                    return None
+                log(f"Ô {cells}: rê không có tooltip, chụp lại trống, Dùng 0 → ô ảo (không có đồ); túi trống.")
+                return 0
+
             def stop_destroy_unconfirmed(label: str, pending: list[int]) -> None:
                 cells = ", ".join(f"#{i + 1} ({slot_position(i + 1, c.bag_cols)})" for i in pending)
                 stop_safely(f"⚠ [{label}] Sau {DESTROY_SETTLE_MAX_S:.0f} s vẫn thấy đồ ở ô đã bấm Hủy {cells}: chưa "
                             "xác nhận game đã hủy (lag/kẹt). Đã DỪNG an toàn: KHÔNG hủy lại, KHÔNG Sắp xếp, KHÔNG mua.")
 
             def settled_usage(expected: Optional[int] = None):
-                """'Dùng: X/130' khi đã ổn định: hai lần đọc liên tiếp giống nhau, hoặc đúng số dự kiến; có giới hạn."""
+                """'Dùng: X/130' khi đã ổn định: hai lần đọc liên tiếp giống nhau, hoặc đúng số dự kiến; có giới hạn.
+
+                Bộ đếm Frida: số phải đứng yên ≥ COUNTER_STABLE_MS (và đúng số dự kiến nếu có), hỏi mỗi 0,1 s.
+                """
+                if counter is not None and not counter.verified:
+                    read_usage()  # Thử kiểm chứng bộ đếm.
+                if counter is not None and counter.verified:
+                    start = time.monotonic()
+                    last = None
+                    while True:
+                        sample = frida_sample()
+                        if sample is None:
+                            return None
+                        last = sample.pair()
+                        if sample.stable_ms >= COUNTER_STABLE_MS and (expected is None or sample.used == expected):
+                            return last
+                        if time.monotonic() - start >= STATE_SETTLE_MAX_S or self._stop_event.wait(0.1):
+                            return last
                 last = self._read_bag_usage(bag_reg)
                 start = time.monotonic()
                 for _ in range(settle_polls(STATE_SETTLE_MAX_S)):
@@ -3317,6 +3465,7 @@ class BagFilterTab(ttk.Frame):
                         if self._is_slot_empty_fast(sx, sy):
                             continue
                         self._perform_destroy_slot(sx, sy)
+                        note_destroy()
                         destroyed_here.append((sx, sy))
                         self._destroyed_count += 1
                         cleared_any = True
@@ -3330,6 +3479,7 @@ class BagFilterTab(ttk.Frame):
                     if pending:
                         stop_destroy_unconfirmed(f"Hủy nhanh {clear_round}", pending)
                         return
+                    self._unconfirmed_destroys = 0
                     if c.page_mode == "sort" and c.sort_btn_point:
                         self._do_click(*self._pt(c.sort_btn_point))
                         if self._stop_event.wait(0.65):
@@ -3343,10 +3493,18 @@ class BagFilterTab(ttk.Frame):
                     return grid, set()
 
                 def odd(cells):
+                    """(ô trống cần dò, thiếu?) Sắp xếp dồn đồ liền từ ô #1 nên ô #1..#min(Dùng, 35) phải có đồ.
+                    Lưới thấy NHIỀU hơn 'Dùng' (VD chuột/con trỏ che ô): không dò ô trống, ô 'có đồ' vẫn được đọc
+                    bình thường từng ô (không có tooltip thì kiểm tra lại rồi dừng), nên không bỏ sót món thật."""
                     last_filled = max((i for i, e in enumerate(cells) if not e), default=-1)
-                    gaps = [i for i in range(last_filled) if cells[i]]
-                    expected = min(int(usage_hint[0]), len(cells)) if usage_hint is not None else None
-                    return gaps, expected is not None and cells.count(False) < expected
+                    filled = cells.count(False)
+                    if usage_hint is None:
+                        return [i for i in range(last_filled) if cells[i]], False
+                    expected = min(int(usage_hint[0]), len(cells))
+                    if filled > expected:
+                        return [], False
+                    limit = max(expected, last_filled + 1)
+                    return [i for i in range(limit) if cells[i]], filled < expected
 
                 gaps, short = odd(grid)
                 start = time.monotonic()
@@ -3361,7 +3519,7 @@ class BagFilterTab(ttk.Frame):
                     gaps, short = odd(grid)
                 if not (gaps or short):
                     return grid, set()
-                suspects = {i for i, e in enumerate(grid) if e} if short else set(gaps)
+                suspects = set(gaps)
                 used_txt = f"{usage_hint[0]}/{usage_hint[1]}" if usage_hint is not None else "?"
                 log(f"⚠ [{page_label}] Ảnh lưới chưa khớp (Dùng {used_txt}, thấy {grid.count(False)} ô có đồ"
                     + (", có ô trống xen giữa" if gaps else "") + "): sẽ rê kiểm tra các ô "
@@ -3581,6 +3739,7 @@ class BagFilterTab(ttk.Frame):
                             return items_found
                     else:
                         self._perform_destroy_slot(sx, sy)
+                        note_destroy()
                         if destroy_attempts is not None:
                             destroy_attempts.append((sx, sy))
                         self._destroyed_count += 1
@@ -3598,10 +3757,21 @@ class BagFilterTab(ttk.Frame):
             def buy_and_wait_for_items(prev_filled: int) -> Optional[int]:
                 return self._buy_and_wait_for_items(bag_reg, prev_filled)
 
+            if not wait_previous_destroys():
+                return
             while not self._stop_event.is_set():
                 # 1. Đọc số ô đang dùng 'Dùng: X/130' và đếm số ô đang hiện trên 35 ô đầu
-                usage = self._read_bag_usage(bag_reg)
+                usage = settled_usage() if counter is not None else self._read_bag_usage(bag_reg)
+                if self._stop_event.is_set():
+                    return
                 filled_now = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+                if usage is not None and usage[0] == 0 and filled_now > 0:
+                    filled_now = recheck_ghost_slots(usage)
+                    if filled_now is None or self._stop_event.is_set():
+                        return
+                    usage = read_usage() if filled_now else usage
+                    if self._stop_event.is_set():
+                        return
 
                 if usage is not None:
                     used_cnt, total_cap = usage
@@ -3640,8 +3810,25 @@ class BagFilterTab(ttk.Frame):
                         if self._stop_event.is_set():
                             return
                         filled2 = self._count_filled_visible_slots(bag_reg, c.bag_rows, c.bag_cols)
+                        if filled2 and usage2 is not None and usage2[0] == 0:
+                            filled2 = recheck_ghost_slots(usage2)
+                            if filled2 is None or self._stop_event.is_set():
+                                return
                         if filled2:
                             continue  # Lưới lại thấy đồ → lọc tiếp, không mua.
+                        if counter is not None and counter.verified and usage2 is not None:
+                            # Trước khi MUA: OCR (nếu đọc được) phải khớp bộ đếm Frida.
+                            ocr_now = ocr_usage()
+                            if ocr_now is not None and ocr_now != usage2:
+                                if self._stop_event.wait(0.5):
+                                    return
+                                usage2, ocr_now = settled_usage(expected=0), ocr_usage()
+                                if self._stop_event.is_set():
+                                    return
+                                if ocr_now is not None and ocr_now != usage2:
+                                    stop_safely(f"⚠ Trước khi mua: Frida 'Dùng' {usage2} khác OCR {ocr_now}. "
+                                                "Đã DỪNG an toàn: KHÔNG mua, KHÔNG hủy.")
+                                    return
                         if usage2 is None or usage2[0] != 0:
                             u_txt = f"{usage2[0]}/{usage2[1]}" if usage2 is not None else "không đọc được"
                             if usage2 is not None and c.page_mode == "sort" and c.sort_btn_point and not buy_guard_sorted:
@@ -3751,22 +3938,31 @@ class BagFilterTab(ttk.Frame):
                         self._exit_destroy_mode()
                         # Bộ đếm Hủy chỉ ghi nhận lệnh; game trễ vài giây mới xóa hẳn món. Chờ (có giới hạn) tới khi
                         # mọi ô vừa Hủy trống hẳn rồi mới Sắp xếp, để món đang chờ xóa không bị dồn lên và đọc lại.
-                        pending = wait_destroyed_cleared(label, attempts)
+                        expected = None
+                        if before is not None and c.keep_move_mode == "leave":
+                            expected = before[0] - len(attempts)
+                        pending = wait_destroyed_cleared(label, attempts, expected)
                         if pending is None:
                             return
                         if pending:
                             stop_destroy_unconfirmed(label, pending)
                             return
+                        self._unconfirmed_destroys = 0
                         removed = bool(attempts)
-                        if not switch_to_next_item:
+                        nothing_to_sort = scanned == 0 and before is not None and before[0] == 0
+                        if not switch_to_next_item and not nothing_to_sort:
                             self._do_click(*self._pt(c.sort_btn_point))
                             if self._stop_event.wait(0.65):
                                 return
-                        expected = None
-                        if before is not None and c.keep_move_mode == "leave":
-                            expected = before[0] - len(attempts)
                         after = settled_usage(expected)
                         if self._stop_event.is_set():
+                            return
+                        if (expected is not None and after is not None and after[0] != expected
+                                and counter is not None and counter.verified):
+                            # Bộ đếm Frida chính xác: còn số dư = món chờ xóa (game dồn lên ô #1) hoặc Hủy hụt.
+                            stop_safely(f"⚠ [{label}] Sau khi Hủy {len(attempts)} món, Dùng (Frida) là {after[0]}/{after[1]} "
+                                        f"thay vì {expected}: có thể còn món chờ xóa bị dồn lên ô #1 hoặc lệnh Hủy hụt. "
+                                        "Đã DỪNG an toàn: KHÔNG quét lại, KHÔNG hủy lại, KHÔNG mua.")
                             return
                         kept = scanned - len(attempts)
                         summary = (f"[{label}] Dùng: {usage_text(before)} → {usage_text(after)}"

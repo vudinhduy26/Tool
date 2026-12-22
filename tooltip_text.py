@@ -81,6 +81,67 @@ function onEnter(args) {
   state.records.push({ fn: 'luaS_newlstr', fmt: null, out: s, ra: modOff(this.returnAddress), t: Date.now() });
 }
 
+// ---------------- Bộ đếm 'Dùng X/130' ----------------
+// Giao diện túi (mã C++) ghép số ô bằng _vswprintf(buf, L"%%d/%%d", va_list) của msvcr80 MỖI KHUNG HÌNH khi cửa sổ
+// đang vẽ (bản dò 22/12: "13/130" tại xajh.exe+0x98c55, Túi Đế Vương "0/100" tại chỗ gọi khác). Hai số đọc thẳng từ
+// va_list ngay lúc vào hàm: không cần onLeave, không sửa gì. Chỉ gắn khi tool hỏi và tự gỡ sau ttl không hỏi.
+// Nguồn (chỗ gọi) phải được Python đối chiếu với 'Dùng' OCR trước khi tin.
+const CRT = Process.findModuleByName('msvcr80.dll');
+let VSWP = null;
+try { if (CRT) VSWP = CRT.getExportByName('_vswprintf'); } catch (e) {}
+const MAX_SOURCES = 64;
+const ctr = { listener: null, ra: null, timer: null, armedAt: 0, fmtOk: new Map(), src: {}, nsrc: 0, calls: 0,
+              errors: 0, lastError: '' };
+
+function pairFmt(p) {
+  const k = p.toString();
+  let ok = ctr.fmtOk.get(k);
+  if (ok === undefined) {
+    try { ok = p.readUtf16String(6) === '%%d/%%d'; } catch (e) { ok = false; }
+    if (ctr.fmtOk.size < 4096) ctr.fmtOk.set(k, ok);
+  }
+  return ok;
+}
+function ctrOnEnter(args) {
+  ctr.calls++;
+  const ra = this.returnAddress;
+  if (ctr.ra !== null) { if (!ra.equals(ctr.ra)) return; } else if (!pairFmt(args[1])) return;
+  let a, b;
+  try { const va = args[2]; a = va.readS32(); b = va.add(4).readS32(); } catch (e) { ctr.errors++; ctr.lastError = String(e); return; }
+  const now = Date.now();
+  const key = ra.toString();
+  const out = a + '/' + b;
+  let s = ctr.src[key];
+  if (!s) {
+    if (ctr.nsrc >= MAX_SOURCES) return;
+    ctr.nsrc++;
+    s = ctr.src[key] = { ra: modOff(ra), addr: key, out: out, n: 0, first: now, last: now, changed: now, changes: 0,
+                         values: {} };
+  }
+  s.n++; s.last = now;
+  if (s.out !== out) { s.out = out; s.changed = now; s.changes++; }
+  if (ctr.ra === null && (s.values[out] !== undefined || Object.keys(s.values).length < 16)) s.values[out] = (s.values[out] || 0) + 1;
+}
+function ctrUnhook() {
+  if (ctr.timer !== null) { clearTimeout(ctr.timer); ctr.timer = null; }
+  if (ctr.listener !== null) { ctr.listener.detach(); ctr.listener = null; }
+}
+// Gắn (nếu chưa) và gia hạn ttl. Gắn mới thì xóa số cũ: chỉ trả số game vẽ SAU lúc gắn.
+function ctrArm(ttl) {
+  if (VSWP === null) return false;
+  if (ctr.listener === null) {
+    ctr.src = {}; ctr.nsrc = 0; ctr.armedAt = Date.now();
+    ctr.listener = Interceptor.attach(VSWP, { onEnter: ctrOnEnter });
+  }
+  if (ctr.timer !== null) clearTimeout(ctr.timer);
+  ctr.timer = setTimeout(ctrUnhook, Math.max(500, ttl | 0));
+  return true;
+}
+function ctrSnapshot() {
+  return { now: Date.now(), armedAt: ctr.armedAt, hooked: ctr.listener !== null, calls: ctr.calls, errors: ctr.errors,
+           lastError: ctr.lastError, sources: Object.keys(ctr.src).map(k => ctr.src[k]) };
+}
+
 function unhook() {
   state.armed = false;
   if (state.timer !== null) { clearTimeout(state.timer); state.timer = null; }
@@ -106,8 +167,18 @@ rpc.exports = {
   },
   // Lấy chuỗi đã ghi từ lúc arm(); vẫn ghi tiếp tới lần arm()/disarm() hoặc hết ARM_TTL_MS.
   take() { return { seq: state.seq, records: state.records.slice(), dropped: state.dropped }; },
-  disarm() { unhook(); state.records = []; return true; },
-  stats() { return { calls: state.calls, errors: state.errors, lastError: state.lastError, seq: state.seq }; },
+  disarm() { unhook(); ctrUnhook(); state.records = []; return true; },
+  // ----- Bộ đếm '%%d/%%d' -----
+  counterProblem() { return VSWP === null ? 'không thấy msvcr80!_vswprintf' : ''; },
+  // Ghi MỌI chỗ gọi '%%d/%%d' (để tìm và kiểm chứng nguồn Túi B). Xóa số cũ.
+  counterDiscover(ttl) { ctrUnhook(); ctr.ra = null; try { return ctrArm(ttl); } catch (e) { ctr.lastError = String(e); return false; } },
+  // Chỉ ghi đúng một chỗ gọi đã kiểm chứng (so trực tiếp địa chỉ trả về). Xóa số cũ.
+  counterWatch(addr, ttl) { ctrUnhook(); ctr.ra = ptr(addr); try { return ctrArm(ttl); } catch (e) { ctr.lastError = String(e); return false; } },
+  // Gia hạn (gắn lại nếu đã tự gỡ) và trả số mới nhất của từng nguồn, kèm giờ trong game (ms).
+  counterRead(ttl) { try { ctrArm(ttl); } catch (e) { ctr.lastError = String(e); } return ctrSnapshot(); },
+  counterStop() { ctrUnhook(); return true; },
+  stats() { return { calls: state.calls, errors: state.errors + ctr.errors, lastError: state.lastError || ctr.lastError,
+                     seq: state.seq, counterCalls: ctr.calls }; },
 };
 """ % {"max_records": MAX_RECORDS, "max_chars": MAX_CHARS, "arm_ttl_ms": ARM_TTL_MS}
 
@@ -313,6 +384,14 @@ class TooltipTextReader:
                 return dict(self._api().take())
             except Exception as exc:
                 return {"records": [], "dropped": 0, "error": str(exc)}
+
+    def counter_call(self, name: str, *args):
+        """Gọi hàm bộ đếm trong agent (counter_discover/watch/read/stop/problem). Lỗi → {'error': ...}, không ném."""
+        with self._lock:
+            try:
+                return getattr(self._api(), name)(*args)
+            except Exception as exc:
+                return {"error": f"{type(exc).__name__}: {exc}"}
 
     def detach(self, reason: str = "") -> str:
         with self._lock:
