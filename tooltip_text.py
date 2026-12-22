@@ -90,8 +90,11 @@ const CRT = Process.findModuleByName('msvcr80.dll');
 let VSWP = null;
 try { if (CRT) VSWP = CRT.getExportByName('_vswprintf'); } catch (e) {}
 const MAX_SOURCES = 64;
-const ctr = { listener: null, ra: null, timer: null, armedAt: 0, fmtOk: new Map(), src: {}, nsrc: 0, calls: 0,
-              errors: 0, lastError: '' };
+// Chỗ gọi của Túi B là hàm ghép chuỗi DÙNG CHUNG: cùng địa chỉ trả về còn ghép '%%d', '%%I64d', '^%%02X%%02X%%02X'
+// (màu, VD ^FFFFFF = 255,255,255)... (bản dò 08:09). Nên LUÔN lọc định dạng '%%d/%%d', và khi theo dõi lọc cả sức chứa.
+const RECENT_MAX = 8;
+const ctr = { listener: null, ra: null, total: null, timer: null, armedAt: 0, fmtOk: new Map(), src: {}, nsrc: 0,
+              calls: 0, errors: 0, lastError: '' };
 
 function pairFmt(p) {
   const k = p.toString();
@@ -105,9 +108,11 @@ function pairFmt(p) {
 function ctrOnEnter(args) {
   ctr.calls++;
   const ra = this.returnAddress;
-  if (ctr.ra !== null) { if (!ra.equals(ctr.ra)) return; } else if (!pairFmt(args[1])) return;
+  if (ctr.ra !== null && !ra.equals(ctr.ra)) return;
+  if (!pairFmt(args[1])) return;
   let a, b;
   try { const va = args[2]; a = va.readS32(); b = va.add(4).readS32(); } catch (e) { ctr.errors++; ctr.lastError = String(e); return; }
+  if (ctr.total !== null && b !== ctr.total) return;  // Cùng chỗ gọi, '%%d/%%d' của ô chứa khác (sức chứa khác).
   const now = Date.now();
   const key = ra.toString();
   const out = a + '/' + b;
@@ -120,6 +125,11 @@ function ctrOnEnter(args) {
   }
   s.n++; s.last = now;
   if (s.out !== out) { s.out = out; s.changed = now; s.changes++; }
+  if (ctr.ra !== null) {  // Theo dõi: lần vẽ gần nhất của từng giá trị, để Python thấy nếu hai số cùng được vẽ.
+    if (!s.recent) s.recent = {};
+    if (s.recent[out] === undefined && Object.keys(s.recent).length >= RECENT_MAX) s.recent = {};
+    s.recent[out] = now;
+  }
   if (ctr.ra === null && (s.values[out] !== undefined || Object.keys(s.values).length < 16)) s.values[out] = (s.values[out] || 0) + 1;
 }
 function ctrUnhook() {
@@ -171,9 +181,9 @@ rpc.exports = {
   // ----- Bộ đếm '%%d/%%d' -----
   counterProblem() { return VSWP === null ? 'không thấy msvcr80!_vswprintf' : ''; },
   // Ghi MỌI chỗ gọi '%%d/%%d' (để tìm và kiểm chứng nguồn Túi B). Xóa số cũ.
-  counterDiscover(ttl) { ctrUnhook(); ctr.ra = null; try { return ctrArm(ttl); } catch (e) { ctr.lastError = String(e); return false; } },
-  // Chỉ ghi đúng một chỗ gọi đã kiểm chứng (so trực tiếp địa chỉ trả về). Xóa số cũ.
-  counterWatch(addr, ttl) { ctrUnhook(); ctr.ra = ptr(addr); try { return ctrArm(ttl); } catch (e) { ctr.lastError = String(e); return false; } },
+  counterDiscover(ttl) { ctrUnhook(); ctr.ra = null; ctr.total = null; try { return ctrArm(ttl); } catch (e) { ctr.lastError = String(e); return false; } },
+  // Chỉ ghi đúng một chỗ gọi đã kiểm chứng (so địa chỉ trả về), đúng định dạng '%%d/%%d' và đúng sức chứa. Xóa số cũ.
+  counterWatch(addr, ttl, total) { ctrUnhook(); ctr.ra = ptr(addr); ctr.total = total ? (total | 0) : null; try { return ctrArm(ttl); } catch (e) { ctr.lastError = String(e); return false; } },
   // Gia hạn (gắn lại nếu đã tự gỡ) và trả số mới nhất của từng nguồn, kèm giờ trong game (ms).
   counterRead(ttl) { try { ctrArm(ttl); } catch (e) { ctr.lastError = String(e); } return ctrSnapshot(); },
   counterStop() { ctrUnhook(); return true; },
