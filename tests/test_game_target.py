@@ -63,6 +63,15 @@ class GameTargetTests(unittest.TestCase):
         self.games = [g for g in self.games if g.pid != 5000] + [game(6000, GAME_A), game(7000, GAME_A)]
         self.assertIsNone(target.resolve_hwnd())
 
+    def test_reused_pid_of_another_install_is_not_taken(self):
+        target = self.target()
+        target.select(self.games[0])
+        # Game A thoát; Windows cấp lại PID 2816 cho game ở thư mục khác (nhân vật khác).
+        self.games = [game(2816, GAME_B), game(16872, GAME_B)]
+        self.assertIsNone(target.resolve_hwnd())
+        self.games.append(game(31600, GAME_A))  # Game A mở lại: nhận đúng game A theo đường dẫn exe.
+        self.assertEqual(target.resolve_hwnd(), 316000)
+
     def test_selected_game_gone_never_falls_back_to_another_game(self):
         target = self.target()
         target.select(self.games[0])

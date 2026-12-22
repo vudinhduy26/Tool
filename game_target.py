@@ -134,7 +134,8 @@ class GameTarget:
         games = self._processes()
         if self.pid is not None:
             for game in games:
-                if game.pid == self.pid:
+                # Windows dùng lại PID: PID cũ giờ có thể là game ở thư mục khác (nhân vật khác) → không nhận.
+                if game.pid == self.pid and (not self.exe or game.exe.lower() == self.exe.lower()):
                     return game
         if self.exe:
             same_exe = [g for g in games if g.exe.lower() == self.exe.lower()]
