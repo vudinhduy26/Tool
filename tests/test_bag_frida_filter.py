@@ -65,6 +65,9 @@ def simulate(bag, *, reads=None, guard=None, frida_active=True, keep_mode="leave
         events.append(("read", idx))
         if reads and idx in reads:
             return reads[idx]
+        if bag[idx] is None:  # Ô trống thật: không có tooltip.
+            return {"lines": None, "confirmed": False, "image": None, "attempts": [{}], "empty": suspect_empty,
+                    "wait_ms": 600, "confirm_ms": 0, "retries": 0, "slot_ms": 600}
         return {"lines": parse_bag_tooltip([{"out": bag[idx]}]), "confirmed": True, "image": Image.new("RGB", (4, 4)),
                 "attempts": [{}], "empty": False, "wait_ms": 600, "confirm_ms": 120, "retries": 0, "slot_ms": 800}
 
@@ -110,8 +113,8 @@ class FridaFilterTests(unittest.TestCase):
         _tab, events, _reason = simulate(bag)
         reads = sorted({e[1] for e in events if e[0] == "read"})
         self.assertIn(5, reads)
-        self.assertNotIn(1, reads)
-        self.assertIn(("keep", 5), events)
+        # Sắp xếp phải dồn đồ liền từ ô #1: ô trống xen giữa chỉ được rê kiểm tra, không bấm gì.
+        self.assertEqual([e for e in events if e[0] != "read"][:2], [("destroy", 0), ("keep", 5)])
 
     def test_missing_lines_stop_without_destroying_that_slot(self):
         bad = {"lines": None, "confirmed": False, "image": None, "attempts": [{}, {}, {}], "empty": False,

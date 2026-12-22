@@ -22,6 +22,7 @@ class BagSortTest(unittest.TestCase):
         events = []
         tab._batch_count = tab._scanned_count = tab._empty_count = tab._destroyed_count = 0
         tab._stop_event.is_set.return_value = tab._stop_event.wait.return_value = False
+        tab._stop_event.set.side_effect = lambda: setattr(tab._stop_event.is_set, "return_value", True)
         tab._yield_if_user_active.return_value = tab._sleep_with_yield.return_value = False
         tab.root.after.side_effect = lambda delay, callback: callback()
         tab._reg.side_effect = tab._pt.side_effect = lambda point: point
@@ -74,12 +75,14 @@ class BagSortTest(unittest.TestCase):
     def test_failed_destroy_stops_without_blind_clear(self):
         events, reason, rounds = self.simulate(stuck=True)
         self.assertIn("kẹt", reason)
-        self.assertEqual(rounds, 1)
+        self.assertIn("KHÔNG hủy lại", reason)
+        self.assertEqual(rounds, 0)  # Chưa xác nhận đã hủy thì không Sắp xếp.
         self.assertEqual(events, [(action, i) for i in range(35)
                                   for action in ("ocr", "destroy")])
 
     def test_failed_ocr_leaves_bag_intact(self):
         events, reason, rounds = self.simulate(missed=True)
-        self.assertIn("kẹt", reason)
+        self.assertIn("không đọc được tooltip", reason)
+        self.assertIn("KHÔNG hủy", reason)
         self.assertEqual(events, [])
-        self.assertEqual(rounds, 1)
+        self.assertEqual(rounds, 0)
