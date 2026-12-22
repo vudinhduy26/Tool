@@ -91,9 +91,11 @@ rpc.exports = {
   hooked() { return hooked; },
   problem() { return newlstr.error || ''; },
   // Mở cửa sổ ghi mới (xóa chuỗi cũ) và gắn hook Lua. Gọi ngay trước khi rê vào ô.
-  arm() {
+  // clear=false: chỉ gia hạn hook, GIỮ chuỗi đã ghi (tooltip dựng muộn sau lần chờ trước vẫn còn).
+  arm(clear) {
     if (!newlstr.addr) return 0;
-    state.records = []; state.dropped = 0; state.seq++;
+    if (clear !== false) { state.records = []; state.dropped = 0; }
+    state.seq++;
     try {
       if (listener === null) listener = Interceptor.attach(newlstr.addr, { onEnter: onEnter });
     } catch (e) { fail(e); return 0; }
@@ -297,11 +299,11 @@ class TooltipTextReader:
         self._log(message)
         return message
 
-    def arm(self) -> None:
-        """Bắt đầu ghi cho một lần rê. Lỗi không ném ra: Frida text chỉ là nguồn phụ."""
+    def arm(self, clear: bool = True) -> None:
+        """Bắt đầu ghi cho một lần rê (clear=False: giữ chuỗi đã ghi, chỉ gia hạn hook). Lỗi không ném ra."""
         with self._lock:
             try:
-                self._api().arm()
+                self._api().arm(bool(clear))
             except Exception:
                 pass
 

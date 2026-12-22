@@ -2235,6 +2235,9 @@ class BagFilterTab(ttk.Frame):
         if self._running:
             messagebox.showwarning(NO_MOUSE_LABEL, "Hãy dừng lọc Túi B trước khi bấm nút thử.", parent=self.root)
             return
+        if self._session_lock.locked():
+            self._log(f"⚠ {label} Đang có một phiên Không chiếm chuột khác chạy; đợi nó xong rồi bấm lại.")
+            return
         self._stop_event.clear()
         self._log(f"{label} Bắt đầu (không chiếm chuột, game không cần ở tiền cảnh)...")
 

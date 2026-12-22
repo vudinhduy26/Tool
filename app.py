@@ -1184,8 +1184,13 @@ class AutoTayLuyenApp:
                 raise WeaponFrameUnavailable(f"Ảnh màn hình {raw.size} không đủ vùng yêu cầu {bounds[2:]}.")
             return scale_image(raw, scale)
 
+        def neutral() -> None:
+            # Chỗ trống để tooltip vũ khí tắt trước lần rê lại (game chỉ dựng lại tooltip khi chuột vào lại biểu tượng).
+            move_hover((client[0] + 8, client[1] + 8))
+
         with quick_hover_context() if mode == "quick_restore" else nullcontext():
-            return self._read_weapon_frida(cfg, hwnd, region, hover_weapon, capture, stop, previous, scale)
+            return self._read_weapon_frida(cfg, hwnd, region, hover_weapon, capture, stop, previous, scale,
+                                           neutral=neutral)
 
     def _weapon_frida_reader(self) -> FridaTabReader:
         if self._frida_weapon is None:
@@ -1194,7 +1199,7 @@ class AutoTayLuyenApp:
         return self._frida_weapon
 
     def _read_weapon_frida(self, cfg: AppConfig, hwnd: int, region, hover_weapon, capture, stop: threading.Event,
-                           previous, scale: float) -> Optional[WeaponReading]:
+                           previous, scale: float, *, neutral=None) -> Optional[WeaponReading]:
         """Đọc 5 OPT + kỹ năng của vũ khí bằng Frida. Không OCR. Lỗi/không chắc → reading.issue để luồng gọi DỪNG."""
         blank = Image.new("RGB", (max(1, region[2]), max(1, region[3])), (15, 23, 42))
         reader = self._weapon_frida_reader()
@@ -1217,6 +1222,7 @@ class AutoTayLuyenApp:
             hwnd, hover_weapon, wait=stop.wait,
             parse=lambda records: parse_latest(records, opt_count=OPT_COUNT, need_skill=True),
             shows_tooltip=shows_tooltip, previous_key=(previous.text_key or None) if previous is not None else None,
+            neutral=neutral,
             deadline_s=cfg.weapon_change_timeout if previous is not None else 0.0)
         if read is None:
             return None

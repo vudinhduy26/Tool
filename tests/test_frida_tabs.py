@@ -95,7 +95,7 @@ class FakeReader:
     def detach(self, reason=""):
         self.attached = False
 
-    def arm(self):
+    def arm(self, clear=True):
         self.arms += 1
         self.current = self.builds[min(self.arms, len(self.builds)) - 1]
         self.polls = 0
@@ -300,7 +300,7 @@ class WeaponHoverTests(unittest.TestCase):
         app.ocr = Mock()
         app.ocr.capture_region.return_value = GREEN
 
-        def read(cfg, hwnd, region, hover, capture, stop, previous, scale):
+        def read(cfg, hwnd, region, hover, capture, stop, previous, scale, **_kwargs):
             hover()
             return "đọc"
 

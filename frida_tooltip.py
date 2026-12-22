@@ -26,7 +26,9 @@ _SET_SECTION_RE = re.compile(r"^(thuộc tính trang phục|trang bị\s*\d+\s*m
 
 POLL_S = 0.02          # Hỏi chuỗi mỗi 20 ms.
 STABLE_S = 0.04        # Mô tả phải giữ nguyên chừng này (chống chuỗi đang dựng dở).
-TIMEOUT_S = 2.0        # Tối đa chờ một mô tả đủ cho mỗi lần rê.
+TIMEOUT_S = 2.0        # Tối đa chờ một mô tả đủ cho mỗi lần rê lại.
+FIRST_TIMEOUT_S = 3.0  # Lần rê đầu: game có lúc dựng tooltip muộn (log 22/12 11:11:27, Vũ Khí).
+CLOSE_TIMEOUT_S = 1.5  # Sau khi rê ra chỗ trống, chờ tối đa chừng này để thấy tooltip cũ tắt.
 ATTEMPTS = 3           # Số lần rê tối thiểu trước khi kết luận lỗi.
 NEUTRAL_WAIT_S = 0.25  # Rê ra chỗ trống chờ tooltip cũ tắt trước lần thử lại.
 
@@ -101,9 +103,11 @@ def parse_latest(records: list[dict], **kwargs) -> Optional[TooltipItem]:
 
 
 def wait_for_item(take: Callable[[], dict], parse: Callable[[list], Optional[TooltipItem]], *, timeout: float,
-                  wait: Callable[[float], bool], stable: float = STABLE_S, poll: float = POLL_S,
+                  wait: Callable[[float], bool], stable: float | None = None, poll: float | None = None,
                   clock: Callable[[], float] = time.perf_counter):
     """Chờ tới khi có mô tả đủ và giữ nguyên qua `stable` giây. Trả (item|None, records, ms) hoặc None nếu bị dừng."""
+    stable = STABLE_S if stable is None else stable
+    poll = POLL_S if poll is None else poll
     start = clock()
     seen, since, records = None, 0.0, []
     while True:
@@ -175,13 +179,16 @@ class FridaTabReader:
     def read(self, hwnd: int, hover: Callable[[], None], *, wait: Callable[[float], bool],
              parse: Callable[[list], Optional[TooltipItem]], shows_tooltip: Callable[[], tuple[bool, object]],
              previous_key: Optional[str] = None, neutral: Callable[[], None] | None = None,
-             attempts: int = ATTEMPTS, deadline_s: float = 0.0, timeout: float = TIMEOUT_S,
+             attempts: int = ATTEMPTS, deadline_s: float = 0.0, timeout: float | None = None,
+             first_timeout: float | None = None,
              clock: Callable[[], float] = time.perf_counter) -> Optional[FridaItemRead]:
         """Rê và đọc một mô tả mới của đúng món. None nếu bị dừng.
 
         shows_tooltip(): (tooltip có hiện trong vùng của tab không, ảnh) sau khi Frida đọc xong.
         previous_key: khóa kết quả trước lần bấm; đọc lại y hệt = kết quả cũ, thử lại tới `deadline_s` rồi báo lỗi.
         """
+        timeout = TIMEOUT_S if timeout is None else timeout
+        first_timeout = FIRST_TIMEOUT_S if first_timeout is None else first_timeout
         start = clock()
         log: list[dict] = []
         last_item, image, records = None, None, []
@@ -193,13 +200,22 @@ class FridaTabReader:
             problem = self.problem(hwnd)
             if problem:
                 break
+            # Lần thử lại: rê ra chỗ trống và chờ tooltip cũ TẮT rồi mới xóa chuỗi đã ghi và rê lại. Không thấy tắt
+            # (hoặc tab không có chỗ trống) thì GIỮ chuỗi: game có thể vừa dựng muộn sau lần chờ trước — trước đây
+            # arm() xóa mất chuỗi đó và rê lại tại chỗ không làm game dựng lại (lỗi lần đầu 22/12).
+            closed = None
             if attempt > 1 and neutral is not None:
                 neutral()
                 if wait(NEUTRAL_WAIT_S):
                     return None
-            self._reader.arm()
+                closed = self._wait_closed(shows_tooltip, wait, clock)
+                if closed is None:
+                    return None
+            clear = attempt == 1 or closed is True
+            self._reader.arm(clear=clear)
             hover()
-            waited = wait_for_item(self._reader.take, parse, timeout=timeout, wait=wait, clock=clock)
+            waited = wait_for_item(self._reader.take, parse, wait=wait, clock=clock,
+                                   timeout=max(timeout, first_timeout) if attempt == 1 else timeout)
             if waited is None:
                 return None
             item, records, ms = waited
@@ -207,7 +223,8 @@ class FridaTabReader:
             visible, image = shows_tooltip()
             same = item is not None and previous_key is not None and item.key == previous_key
             log.append({"attempt": attempt, "wait_ms": ms, "records": len(records), "complete": item is not None,
-                        "tooltip_visible": visible, "same_as_previous": same})
+                        "tooltip_visible": visible, "same_as_previous": same,
+                        "closed_before": closed, "cleared": clear})
             last_item = item
             if item is not None and visible and not same:
                 problem = self.problem(hwnd)
@@ -227,6 +244,19 @@ class FridaTabReader:
         if problem or self._samples_path is not None:
             self._save_sample(result, records)
         return result
+
+    @staticmethod
+    def _wait_closed(shows_tooltip, wait, clock) -> Optional[bool]:
+        """Tooltip cũ đã tắt trong vùng của tab chưa (chờ tối đa CLOSE_TIMEOUT_S). None nếu bị dừng."""
+        start = clock()
+        while True:
+            visible, _image = shows_tooltip()
+            if not visible:
+                return True
+            if clock() - start >= CLOSE_TIMEOUT_S:
+                return False
+            if wait(0.05):
+                return None
 
     def _save_sample(self, result: FridaItemRead, records: list) -> None:
         """Lưu chuỗi thô để thu mẫu/chẩn đoán (luôn khi lỗi; mọi lần đọc khi có samples_path)."""
@@ -250,6 +280,14 @@ def describe_read(tab: str, read: FridaItemRead) -> str:
     """Một dòng log: dòng đọc được, thời gian, số lần rê, lỗi."""
     tries = len(read.attempts)
     head = f"[Frida {tab}] chờ {read.wait_ms} ms, rê {tries} lần"
+    if tries > 1:
+        # Chẩn đoán từng lượt: thời gian chờ, số chuỗi, tooltip có hiện, tooltip cũ đã tắt trước khi rê lại chưa.
+        def closed(a):
+            return {True: "đã tắt", False: "CHƯA tắt (giữ chuỗi)", None: "—"}[a.get("closed_before")]
+        head += " (" + "; ".join(
+            f"lần {a['attempt']}: {a['wait_ms']} ms, {a['records']} chuỗi, "
+            f"{'đủ dòng' if a['complete'] else 'chưa đủ'}, tooltip {'hiện' if a['tooltip_visible'] else 'không hiện'}, "
+            f"trước khi rê: {closed(a)}" for a in read.attempts) + ")"
     if read.problem:
         return f"{head} | LỖI: {read.problem}"
     item = read.item

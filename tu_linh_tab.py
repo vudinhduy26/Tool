@@ -24,7 +24,7 @@ import win32gui
 from PIL import Image, ImageTk
 
 from bag_config import BAG_CONFIG_PATH, CLIENT_COORDINATES, TEMPLATES_DIR, to_screen_pixels
-from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, cursorless_session, wgc_problem
+from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, cursorless_session, wgc_problem
 from app_logger import LOGS_DIR, write_log
 from frida_tooltip import FridaTabReader, describe_read, parse_latest
 from config import APP_DIR, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
@@ -1343,15 +1343,17 @@ class TuLinhTab(ttk.Frame):
         client = get_physical_client_rect(hwnd)
         if not client:
             raise ValueError("Không đọc được vùng client game. Hãy mở cửa sổ game và thử lại.")
-        try:
-            with cursorless_session(self._virtual_hook(), hwnd, client, self._log_from_thread, label,
-                                    open_wgc_window, verbose=verbose) as (cursorless, wgc):
-                self._cursorless, self._wgc, self._game_client = cursorless, wgc, client
+        # Chỉ phiên ĐÃ lấy được khóa mới được đặt/xóa trạng thái. Trước đây finally bọc cả bước xin khóa nên lần bấm
+        # Test thứ hai (bị từ chối vì đang có phiên) xóa luôn WGC của phiên đang chạy (log 22/12 11:10:14).
+        with cursorless_session(self._virtual_hook(), hwnd, client, self._log_from_thread, label,
+                                open_wgc_window, verbose=verbose) as (cursorless, wgc):
+            self._cursorless, self._wgc, self._game_client = cursorless, wgc, client
+            try:
                 yield cursorless
-        finally:
-            self._cursorless = None
-            self._wgc = None
-            self._game_client = None
+            finally:
+                self._cursorless = None
+                self._wgc = None
+                self._game_client = None
 
     def _grab_wgc(self, reg: Tuple[int, int, int, int]) -> Image.Image:
         bounds = tuple(int(v) for v in reg)
@@ -1492,6 +1494,10 @@ class TuLinhTab(ttk.Frame):
         """Chạy một bước thử trong phiên hook + WGC riêng; không cần game ở tiền cảnh, không ẩn tool."""
         if self._running:
             messagebox.showwarning(NO_MOUSE_LABEL, "Hãy dừng tẩy Tứ Linh trước khi bấm nút Test.", parent=self.root)
+            return
+        if SESSION_LOCK.locked():
+            # Đang có phiên Test/chạy khác: từ chối ngay, không xóa cờ dừng hay trạng thái của phiên đó.
+            self._log(f"⚠ {label} Đang có một phiên Không chiếm chuột khác chạy; đợi nó xong rồi bấm lại.")
             return
         if not self._confirm_no_mouse():
             return
