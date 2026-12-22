@@ -2202,6 +2202,12 @@ class BagFilterTab(ttk.Frame):
                                default=messagebox.NO, parent=self.root):
             self._test_buy(confirm=True)
 
+    def _test_buy_batch(self, confirm):
+        with ExitStack() as stack:
+            if self.config.frida_text_mode and not self._frida_text_active:
+                stack.enter_context(self._frida_text_session("[Test SL]"))
+            self._perform_buy_batch(confirm=confirm)
+
     def _test_buy(self, confirm: bool = True) -> None:
         self.sync_ui_to_config()
         if not self._get_current_buy_point():
@@ -2221,7 +2227,7 @@ class BagFilterTab(ttk.Frame):
             return
         if self.config.no_mouse_mode:
             def buy() -> None:
-                self._perform_buy_batch(confirm=confirm)
+                self._test_buy_batch(confirm)
                 self._log_from_thread(f"Đã thực hiện xong {name} (không chiếm chuột).")
 
             self._start_no_mouse_test(f"[{name}]", buy)
@@ -2235,7 +2241,7 @@ class BagFilterTab(ttk.Frame):
         def worker() -> None:
             if not bg:
                 time.sleep(0.35)
-            self._perform_buy_batch(confirm=confirm)
+            self._test_buy_batch(confirm)
             self.root.after(0, lambda: ((None if bg else self.root.deiconify()), self._log(f"Đã thực hiện xong {name}.")))
 
         self._start_test_worker(worker, restore_window=not bg)
@@ -2507,6 +2513,45 @@ class BagFilterTab(ttk.Frame):
         qty = int(c.buy_qty_value)
         if qty < 1:
             raise ValueError(f"SL mua {qty} không hợp lệ; KHÔNG mua.")
+        reader = None
+        if c.frida_text_mode:
+            problem = self._frida_guard_problem()
+            reader = self._text_reader
+            if problem or not reader.pid:
+                raise ValueError(f"[SL Frida] {problem or 'Thiếu PID'}. Chưa bấm Mua.")
+            hwnd = self._game_geometry()[0]
+            pid = reader.pid
+            field, seq = None, 0
+
+        def guard():
+            problem = self._frida_guard_problem()
+            if (problem or reader is not self._text_reader or reader.pid != pid
+                    or self._game_geometry()[0] != hwnd or self._pt(c.buy_qty_point) != (qx, qy)):
+                raise ValueError(f"[SL Frida PID={pid}] {problem or 'Đổi nguồn hoặc ô SL'}. Chưa bấm Mua.")
+
+        def read_field(expected, phase):
+            nonlocal field, seq
+            self._qty_wait(0)
+            guard()
+            scale = self._dpi_scale()
+            _, (cx, cy, cw, ch) = self._game_geometry()
+            w, h = scale_length(120, scale), scale_length(28, scale)
+            if not (cx <= qx - w // 2 <= cx + cw - w and cy <= qy - h // 2 <= cy + ch - h):
+                raise ValueError("[SL Frida] Vùng ngoài client. Chưa bấm Mua.")
+            prefix = f"[SL Frida PID={pid} ({qx},{qy}) {phase}]"
+            try:
+                sample = reader.quantity(hwnd, qx, qy, w, h)
+                if (sample['pid'] != pid or not sample['field'] or field and field != sample['field']
+                        or type(sample['seq']) is not int or sample['seq'] <= seq):
+                    raise ValueError("Sai PID, đổi ô hoặc mẫu cũ")
+                field, seq = sample['field'], sample['seq']
+                if sample['text'] != expected:
+                    raise ValueError(f"Đọc {sample['text']!r}, cần {expected!r}")
+            except Exception as exc:
+                raise ValueError(f"{prefix} {exc}. Chưa bấm Mua.") from exc
+            guard()
+            self._log_from_thread(f"{prefix} Edit={field} mẫu {seq} đúng {expected!r}.")
+
         buy_pt = self._get_current_buy_point()
         if c.buy_toggle_j:
             self._do_press_vk(ord("J"))
@@ -2521,7 +2566,12 @@ class BagFilterTab(ttk.Frame):
         # 1) Xóa sạch giá trị cũ (game điền sẵn 1), 2) đọc lại phải TRỐNG, 3) mới gõ SL, 4) đọc lại đúng toàn bộ SL.
         start = time.monotonic()
         self._qty_wait(0)
-        if self._cursorless is not None:
+        if reader is not None:
+            guard()
+            self._do_clear_number()
+            self._qty_wait(0.2)
+            read_field("", "kiểm trống")
+        elif self._cursorless is not None:
             quick_pairs = 2
             self._do_clear_number(pairs=quick_pairs)
             self._qty_wait(0.2)
@@ -2539,10 +2589,15 @@ class BagFilterTab(ttk.Frame):
         self._do_type_digits(str(qty))
         self._qty_wait(0.15)
         typed = time.monotonic()
-        first = self._qty_box_numbers(qx, qy, expected=qty)
-        if not first:
-            first = self._retype_empty_qty(qx, qy, qty)
-        self._verify_buy_qty(qx, qy, qty, first=first)
+        if reader is not None:
+            read_field(str(qty), "1/2")
+            self._qty_wait(0.2)
+            read_field(str(qty), "2/2")
+        else:
+            first = self._qty_box_numbers(qx, qy, expected=qty)
+            if not first:
+                first = self._retype_empty_qty(qx, qy, qty)
+            self._verify_buy_qty(qx, qy, qty, first=first)
         checked = time.monotonic()
         self._log_from_thread(f"[SL] Xóa và kiểm trống {(cleared-start)*1000:.0f} ms, "
                               f"gõ và chờ {(typed-cleared)*1000:.0f} ms, "
@@ -2554,6 +2609,8 @@ class BagFilterTab(ttk.Frame):
         if c.buy_confirm_point:
             cfx, cfy = self._pt(c.buy_confirm_point)
             self._qty_wait(0)
+            if reader is not None:
+                guard()
             self._do_click(cfx, cfy)
             time.sleep(0.45)
         if c.buy_toggle_j:

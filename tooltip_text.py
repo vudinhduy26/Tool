@@ -158,7 +158,49 @@ function unhook() {
   if (listener !== null) { listener.detach(); listener = null; }
 }
 
+// Read only the focused native Edit under the calibrated point. Never scrape Lua numbers.
+let qtySeq = 0;
+function quantity(hwnd, x, y, w, h) {
+  const user = Process.getModuleByName('user32.dll');
+  const api = (name, args, ret = 'int') =>
+    new NativeFunction(user.getExportByName(name), ret, args);
+  const P = 'pointer', U = 'uint', size = Process.pointerSize;
+  const root = ptr(hwnd), pid = Memory.alloc(4);
+  const thread = api('GetWindowThreadProcessId', [P,P], U);
+  const tid = thread(root, pid);
+  if (!tid || pid.readU32() !== Process.id) throw Error('PID/HWND game không khớp');
+  const info = Memory.alloc(24 + 6 * size);
+  info.writeU32(24 + 6 * size);
+  function focus() {
+    if (!api('GetGUIThreadInfo',[U,P])(tid,info)) throw Error('GetGUIThreadInfo');
+    return info.add(8 + size).readPointer();
+  }
+  const edit = focus(), buf = Memory.alloc(512), rect = Memory.alloc(16);
+  const n = api('GetClassNameW',[P,P,'int'])(edit,buf,256);
+  const cls = n ? buf.readUtf16String(n) : '?';
+  if (cls.toLowerCase() !== 'edit' || !api('IsChild',[P,P])(root,edit) ||
+      thread(edit,pid) !== tid || pid.readU32() !== Process.id ||
+      !api('IsWindowVisible',[P])(edit) || !api('IsWindowEnabled',[P])(edit) ||
+      !api('GetWindowRect',[P,P])(edit,rect))
+    throw Error('Không thấy Edit con đang nhập, focus=' + edit + ' class=' + cls);
+  const [l,t,r,b] = [0,4,8,12].map(i => rect.add(i).readS32());
+  if (x < l || x >= r || y < t || y >= b || r-l > w*2 || b-t > h*2 ||
+      r-l < h || b-t < h/2) throw Error('Edit ngoài ô SL: ' + [l,t,r,b]);
+  const result = Memory.alloc(size);
+  const send = api('SendMessageTimeoutW',[P,U,P,P,U,U,P],P);
+  function read(msg, count, dst) {
+    if (send(edit,msg,ptr(count),dst,34,250,result).isNull()) throw Error('WM_GETTEXT timeout');
+    return result.readU32();
+  }
+  const len = read(14,0,ptr(0));
+  if (len > 32 || read(13,256,buf) !== len || read(14,0,ptr(0)) !== len ||
+      !focus().equals(edit)) throw Error('Edit thay đổi hoặc quá dài');
+  return {pid:Process.id, field:edit.toString(), seq:++qtySeq,
+          text:len ? buf.readUtf16String(len) : ''};
+}
+
 rpc.exports = {
+  quantity,
   hooked() { return hooked; },
   problem() { return newlstr.error || ''; },
   // Mở cửa sổ ghi mới (xóa chuỗi cũ) và gắn hook Lua. Gọi ngay trước khi rê vào ô.
@@ -408,6 +450,10 @@ class TooltipTextReader:
                 return dict(self._api().take())
             except Exception as exc:
                 return {"records": [], "dropped": 0, "error": str(exc)}
+
+    def quantity(self, hwnd, x, y, width, height):
+        with self._lock:
+            return self._api().quantity(int(hwnd), x, y, width, height)
 
     def counter_call(self, name: str, *args):
         """Gọi hàm bộ đếm trong agent (counter_discover/watch/read/stop/problem). Lỗi → {'error': ...}, không ném."""
