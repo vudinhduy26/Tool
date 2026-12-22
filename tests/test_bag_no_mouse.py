@@ -636,8 +636,25 @@ class BuyQuantityTests(unittest.TestCase):
             self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
             tab._stop_event.wait.assert_any_call(0.35)
 
+    def test_repeated_bars_require_two_clean_frames(self):
+        reads = [["100|"]] * 4 + [["100"]]
+        tab, order = self.buy_tab([[""]] + reads * 2)
+        self.run_buy(tab)
+        self.assertEqual(tab._grab_region.call_count, 11)
+        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
+        tab._stop_event.wait.assert_any_call(0.12)
+
+    def test_stop_during_bar_retry(self):
+        tab, order = self.buy_tab([[""], ["100|"], ["100|"], ["100"], ["100"]])
+        tab._stop_event.wait.side_effect = lambda seconds: seconds == 0.12
+        with self.assertRaisesRegex(ValueError, "dừng"):
+            self.run_buy(tab)
+        self.assertEqual(tab._grab_region.call_count, 3)
+        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
+
     def test_bar_never_allows_retyping_or_uncertain_confirmation(self):
-        for reads in (["100|", ""], ["100|", "100|"], ["100|", "1100"],
+        for reads in (["100|", ""], ["100|"] * 5, ["100"] + ["100|"] * 5,
+                      ["100|", "100|", "1100"], ["100|", "100|", "100I"], ["100|", "1100"],
                       ["100|", "100", "1"], ["100", "100|", ""], ["1100|"], ["100I"]):
             tab, order = self.buy_tab([[""]] + [[v] for v in reads])
             with self.assertRaises(ValueError):
