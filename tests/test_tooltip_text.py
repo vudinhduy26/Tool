@@ -160,6 +160,15 @@ class ReaderTests(unittest.TestCase):
         script.unload.assert_called_once()
         self.assertFalse(reader.attached)
 
+    def test_out_of_address_space_suggests_restarting_the_game(self):
+        reader, _api, script, session, _log = self.make()
+        frida = Mock()
+        frida.attach.side_effect = RuntimeError("unable to allocate target memory")
+        reader._frida_loader = lambda: frida
+        with self.assertRaisesRegex(VirtualHoverError, "khởi động lại game"):
+            reader.attach(100)
+        self.assertEqual(tt.attach_hint(RuntimeError("process not found")), "")
+
     def test_attach_failure_cleans_up(self):
         reader, _api, script, session, _log = self.make(fail=True)
         with self.assertRaises(VirtualHoverError):

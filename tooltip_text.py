@@ -222,6 +222,16 @@ def describe_comparison(frida: list[str], ocr: list[str]) -> str:
 
 # ---------------- Phiên hook trong game ----------------
 
+def attach_hint(exc: BaseException) -> str:
+    """Gợi ý cách xử lý cho lỗi gắn đã gặp trên game thật."""
+    if "allocate target memory" in str(exc):
+        # Frida nạp agent vào game bằng một vùng nhớ liền; game 32-bit chạy lâu, gắn/gỡ hook nhiều lần
+        # (mỗi lượt F7 Không chiếm chuột) thì không gian địa chỉ bị chia vụn, không còn chỗ đủ lớn.
+        return (" Game 32-bit không còn vùng nhớ trống đủ lớn để nạp Frida (thường sau nhiều giờ chơi và nhiều lần "
+                "gắn/gỡ hook). Hãy khởi động lại game rồi thử lại.")
+    return ""
+
+
 class TooltipTextReader:
     """Một phiên Frida riêng (không đụng phiên rê ảo) chỉ ghi chuỗi; gắn khi chạy F7, gỡ khi dừng/thoát."""
 
@@ -274,7 +284,8 @@ class TooltipTextReader:
                     except Exception:
                         pass
             raise VirtualHoverError(
-                f"Gắn Frida text vào {self._describe(pid)} thất bại: {type(exc).__name__}: {exc}. Dùng OCR."
+                f"Gắn Frida text vào {self._describe(pid)} thất bại: {type(exc).__name__}: {exc}."
+                f"{attach_hint(exc)} Dùng OCR."
             ) from exc
         with self._lock:
             self._session, self._script, self._pid = session, script, pid
