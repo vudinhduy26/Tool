@@ -21,7 +21,8 @@ GRID = 35
 
 
 class Bag:
-    """Túi B 130 ô; 35 ô đầu hiện trên lưới. Mỗi ô: None hoặc {'desc', 'gone_at'} (gone_at: lúc game xóa hẳn)."""
+    """Túi B 130 ô; 35 ô đầu hiện trên lưới. Mỗi ô: None hoặc {'desc', 'gone_at'} (gone_at: lúc game xóa hẳn).
+    delays() trả None: game bỏ qua lệnh Hủy đó (món vẫn còn, không chờ xóa)."""
 
     def __init__(self, items, *, delays=None, ghost=0):
         self.now = 0.0
@@ -115,8 +116,12 @@ def run(bag, *, keep_mode="leave", reads=None, max_batches=1):
         if cell["gone_at"] is not None:
             ev.append(("double_destroy", idx))
             return
-        cell["gone_at"] = bag.now + bag.delays()
+        delay = bag.delays()
         ev.append(("destroy", idx))
+        if delay is None:
+            ev.append(("ignored", idx))  # Game bỏ qua lệnh Hủy này (log 22/12 15:08, ô #11).
+            return
+        cell["gone_at"] = bag.now + delay
 
     def keep(idx, sx, sy, raw_img, ev_, keep_slots):
         ev.append(("keep", idx))
@@ -193,12 +198,42 @@ class LastSlotsTests(unittest.TestCase):
         self.assertEqual(len(waits), 3)
         self.assertIn("Lượt 3", waits[2])
 
-    def test_destroy_never_confirmed_stops_without_sort_rehit_or_buy(self):
-        bag = Bag([LOW_SKILL] * 40, delays=lambda: 60.0)
-        reason, _logs = run(bag)
+    def test_game_ignores_one_destroy_sorts_rereads_and_keeps_filtering(self):
+        # Log 22/12 15:08: 34 ô đã xóa, game bỏ qua lệnh Hủy ô #11 (20 phút sau món vẫn còn). Chủ: bấm Sắp xếp rồi lọc tiếp.
+        order = iter([4.0] * 10 + [None] + [4.0] * 100)
+        bag = Bag([LOW_SKILL] * 40, delays=lambda: next(order))
+        reason, logs = run(bag)
         self.assert_safe(bag)
-        self.assertEqual(len(kinds(bag, "destroy")), 35)
-        self.assertEqual(kinds(bag, "sort", "buy"), [])
+        self.assertEqual(kinds(bag, "ignored"), [("ignored", 10)])
+        self.assertEqual(len(kinds(bag, "destroy")), 41)  # 40 món + Hủy lại đúng một lần món kẹt, SAU khi đọc lại.
+        self.assertEqual(kinds(bag, "buy"), [])
+        self.assertIn("Đã hoàn thành 1 đợt", reason)
+        self.assertEqual(bag.used(), 0)
+        stuck = [line for line in logs if "bấm Sắp xếp rồi đọc lại cả lưới" in line]
+        self.assertEqual(len(stuck), 1)
+        self.assertIn("#11 (hàng 3 cột 1)", stuck[0])
+        # Sau Sắp xếp món kẹt dồn về ô #1 và được rê đọc tooltip lại trước khi Hủy, không Hủy mù theo ô #11 cũ.
+        after_sort = bag.events[bag.events.index(kinds(bag, "sort")[0]):]
+        self.assertLess(after_sort.index(("read", 0)), after_sort.index(("destroy", 0)))
+
+    def test_good_item_is_reread_and_kept_after_stuck_sort(self):
+        # Món kẹt được đọc lại và đánh giá như bình thường: món đạt vẫn giữ, không bị Hủy.
+        items = [LOW_SKILL] * 40
+        items[20] = GOOD
+        order = iter([4.0] * 10 + [None] + [4.0] * 100)
+        bag = Bag(items, delays=lambda: next(order))
+        reason, logs = run(bag)
+        self.assert_safe(bag)
+        self.assertGreaterEqual(len(kinds(bag, "keep")), 2)  # Món ngon được đọc lại sau Sắp xếp và vẫn Giữ.
+        self.assertEqual([c["desc"] for c in bag.cells if c], [GOOD])
+
+    def test_destroy_never_confirmed_sorts_twice_then_stops_without_buy(self):
+        bag = Bag([LOW_SKILL] * 40, delays=lambda: None)  # Game không nhận lệnh Hủy nào.
+        reason, logs = run(bag)
+        self.assertEqual(kinds(bag, "double_destroy", "destroy_empty", "read_pending", "buy"), [])
+        self.assertEqual(len(kinds(bag, "sort")), 2)  # Tối đa 2 lần Sắp xếp + đọc lại liên tiếp.
+        self.assertEqual(len(kinds(bag, "destroy")), 3 * 35)  # Mỗi lượt đều đọc tooltip từng ô rồi mới Hủy.
+        self.assertIn("2 lượt liên tiếp", reason)
         self.assertIn("KHÔNG hủy lại", reason)
         self.assertIn("KHÔNG mua", reason)
 

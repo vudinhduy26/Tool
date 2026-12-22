@@ -8,7 +8,8 @@ from bag_filter_tab import BagFilterTab
 
 
 class BagSortTest(unittest.TestCase):
-    def simulate(self, *, stuck=False, readable=True, missed=False):
+    def simulate(self, *, stuck=False, readable=True, missed=False, stuck_items=None):
+        stuck_items = dict(stuck_items or {})  # món -> số lần game bỏ qua lệnh Hủy món đó.
         tab = Mock()
         c = tab.config = BagFilterConfig(frida_text_mode=False)  # Đường OCR cũ.
         c.bag_grid_region = (0, 0, 200, 280)
@@ -46,8 +47,10 @@ class BagSortTest(unittest.TestCase):
         def destroy(x, y):
             idx = slots.index((x, y))
             events.append(("destroy", bag[idx]))
-            if not stuck:
-                bag[idx] = None
+            if stuck or stuck_items.get(bag[idx], 0) > 0:
+                stuck_items[bag[idx]] = stuck_items.get(bag[idx], 0) - 1
+                return
+            bag[idx] = None
 
         def compact(x, y):
             bag[:] = [item for item in bag if item is not None]
@@ -60,6 +63,7 @@ class BagSortTest(unittest.TestCase):
         with patch("bag_filter_tab.time.sleep"), patch("bag_filter_tab.get_monitor_rects"), \
                 patch("bag_filter_tab.enable_thread_dpi_awareness"):
             BagFilterTab._auto_loop(tab)
+        self.tab = tab
         tab.stop_auto.assert_called_once()
         return events, tab.stop_auto.call_args.args[0], tab._do_click.call_count
 
@@ -72,13 +76,36 @@ class BagSortTest(unittest.TestCase):
                 self.assertEqual(events, [(action, i) for i in range(120)
                                           for action in ("ocr", "destroy")])
 
-    def test_failed_destroy_stops_without_blind_clear(self):
+    def test_failed_destroy_sorts_rereads_then_stops(self):
         events, reason, rounds = self.simulate(stuck=True)
         self.assertIn("kẹt", reason)
         self.assertIn("KHÔNG hủy lại", reason)
-        self.assertEqual(rounds, 0)  # Chưa xác nhận đã hủy thì không Sắp xếp.
-        self.assertEqual(events, [(action, i) for i in range(35)
+        self.assertIn("2 lượt liên tiếp", reason)
+        self.assertEqual(rounds, 2)  # Sắp xếp tối đa 2 lần rồi mới dừng.
+        # Mỗi lần đều đọc lại tooltip từng ô rồi mới Hủy, không Hủy mù theo ô cũ.
+        self.assertEqual(events, [(action, i) for _ in range(3) for i in range(35)
                                   for action in ("ocr", "destroy")])
+
+    def test_one_stuck_destroy_sorts_and_keeps_filtering(self):
+        # Log 22/12 15:08: game bỏ qua lệnh Hủy ô #11, 34 ô khác đã xóa.
+        events, reason, rounds = self.simulate(stuck_items={10: 1})
+        self.assertIn("Đã lọc xong", reason)
+        self.assertEqual(events.count(("ocr", 10)), 2)  # Đọc lại món kẹt sau khi Sắp xếp rồi mới Hủy lại.
+        self.assertEqual(events.count(("destroy", 10)), 2)
+        self.assertEqual({i for action, i in events if action == "destroy"}, set(range(120)))
+        log = " ".join(str(call.args[0]) for call in self.tab._log.call_args_list)
+        self.assertIn("bấm Sắp xếp rồi đọc lại cả lưới", log)
+
+    def test_stuck_count_resets_after_a_clean_round(self):
+        events, reason, rounds = self.simulate(stuck_items={10: 1, 80: 1})
+        self.assertIn("Đã lọc xong", reason)
+        self.assertEqual(events.count(("ocr", 80)), 2)
+
+    def test_same_item_stuck_three_times_stops(self):
+        events, reason, rounds = self.simulate(stuck_items={10: 3})
+        self.assertIn("vẫn thấy đồ ở ô đã bấm Hủy #1", reason)
+        self.assertIn("2 lượt liên tiếp", reason)
+        self.assertEqual(events.count(("ocr", 10)), 3)
 
     def test_failed_ocr_leaves_bag_intact(self):
         events, reason, rounds = self.simulate(missed=True)

@@ -624,15 +624,26 @@ class F7CounterTests(unittest.TestCase):
         self.assertIn("Đã hoàn thành 1 đợt", reason)
         self.assertTrue(any("Dùng: 100/130 → 65/130" in line for line in logs))
 
-    def test_count_not_dropping_after_sort_stops(self):
-        # Món biến mất khỏi lưới nhưng 'Dùng' vẫn tính quá thời gian chờ: không quét lại, không hủy lại.
+    def test_count_not_dropping_after_sort_sorts_and_rereads(self):
+        # Món biến mất khỏi lưới nhưng 'Dùng' vẫn tính quá thời gian chờ: Sắp xếp rồi đọc lại cả lưới bằng tooltip
+        # (không Hủy lại theo ô cũ), lọc tiếp tới hết.
         bag = GameBag([LOW_SKILL] * 40)
         bag.count_lag = {34: 30.0}
-        reason, _logs, _tab = run(bag)
-        self.assertEqual(len(kinds(bag, "destroy")), 35)
-        self.assertEqual(kinds(bag, "buy"), [])
-        self.assertIn("thay vì 5", reason)
-        self.assertIn("KHÔNG hủy lại", reason)
+        reason, logs, _tab = run(bag)
+        self.assertEqual(len(kinds(bag, "destroy")), 40)
+        self.assertEqual(kinds(bag, "double_destroy", "destroy_empty", "buy"), [])
+        self.assertIn("Đã hoàn thành 1 đợt", reason)
+        self.assertTrue(any("thay vì 5" in line and "bấm Sắp xếp rồi đọc lại cả lưới" in line for line in logs))
+
+    def test_count_never_matching_sorts_once_then_stops(self):
+        # 'Dùng' luôn dư 1 dù lưới đã trống: Sắp xếp + đọc lại một lượt, không có tiến triển thì DỪNG, không mua.
+        bag = GameBag([LOW_SKILL] * 40)
+        bag.count_lag = {34: 1e9}
+        reason, logs, _tab = run(bag)
+        self.assertEqual(len(kinds(bag, "destroy")), 40)
+        self.assertEqual(kinds(bag, "double_destroy", "destroy_empty", "buy"), [])
+        self.assertIn("kẹt", reason)
+        self.assertEqual(sum("bấm Sắp xếp rồi đọc lại cả lưới" in line for line in logs), 1)
 
     BAD_READ = {"lines": None, "confirmed": False, "image": None, "attempts": [{}, {}, {}], "empty": False,
                 "wait_ms": 6000, "confirm_ms": 1200, "retries": 2, "slot_ms": 7400}
