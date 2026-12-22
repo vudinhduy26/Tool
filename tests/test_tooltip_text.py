@@ -9,6 +9,10 @@ from virtual_hover import VirtualHoverError
 
 OPTS = ["Lực Đạo +206", "Nội Lực +442", "Sinh Lực +111", "Ngoại Công +255"]
 SKILL = "[Hoa Sơn] Hữu Phong +3"
+# Chuỗi Lua thật lấy từ bản dò trên game (probe 22/12, quét bộ nhớ): 2 dòng xanh dương cố định, 4 OPT xanh lá, kỹ năng.
+GAME_DESC = ("^1EFF00^6ab3ffSinh Lực + 7876\rNội Lực + 3873\r^1EFF00Khí hải + 172\rSinh Lực + 8495\r"
+             "Kháng Thổ+ 20%\rLực Đạo + 204\r^BBBBBB[Hoa Sơn]Tiêu Sử+2")
+GAME_LINES = ["Khí hải + 172", "Sinh Lực + 8495", "Kháng Thổ+ 20%", "Lực Đạo + 204", "[Hoa Sơn]Tiêu Sử+2"]
 
 
 def rec(out, fn="_snwprintf", fmt="%s"):
@@ -61,6 +65,27 @@ class BagTooltipLinesTests(unittest.TestCase):
         self.assertEqual(tt.bag_tooltip_lines(lines), lines)
 
 
+class ParseBagTooltipTests(unittest.TestCase):
+    def test_real_game_description(self):
+        self.assertEqual(tt.parse_bag_tooltip([rec(GAME_DESC, fn="luaS_newlstr")]), GAME_LINES)
+
+    def test_latest_full_description_wins(self):
+        older = "^1EFF00" + "\r".join(OPTS) + "\r^BBBBBB[Hoa Sơn] Hữu Phong +3"
+        records = [rec(older), rec("Lực Đạo + 204"), rec("Hoa Sơn"), rec(GAME_DESC), rec("[Hoa Sơn]")]
+        self.assertEqual(tt.parse_bag_tooltip(records), GAME_LINES)
+
+    def test_repeated_opt_inside_one_description_is_kept(self):
+        desc = "\r".join(["Lực Đạo + 204", "Lực Đạo + 204", "Nội Lực + 15", "Sinh Lực + 88", "[Hoa Sơn]Tiêu Sử+2"])
+        self.assertEqual(tt.parse_bag_tooltip([rec(desc)])[:2], ["Lực Đạo + 204", "Lực Đạo + 204"])
+
+    def test_pieces_fall_back_to_merged_lines(self):
+        self.assertEqual(tt.parse_bag_tooltip([rec(line) for line in OPTS + [SKILL]]), OPTS + [SKILL])
+
+    def test_only_skill_line_is_not_enough(self):
+        records = [rec("^BBBBBB[Hoa Sơn]Tiêu Sử+2"), rec("Hoa Sơn"), rec("Tiêu Sử")]
+        self.assertIsNone(tt.parse_bag_tooltip(records))
+
+
 class CompareTests(unittest.TestCase):
     def test_ignores_accents_and_spaces(self):
         ocr = ["Luc Dao + 206", "Nội Lực + 442", "Sinh Luc+111", "Ngoai Cong + 255", "[Hoa Son]Huu Phong+3"]
@@ -79,8 +104,13 @@ class FakeApi:
         self.records = list(records)
         self.armed = 0
 
+    problem_text = ""
+
     def hooked(self):
-        return ["msvcr80!_snwprintf"]
+        return ["luaS_newlstr@xajh.exe+0x69c0"]
+
+    def problem(self):
+        return self.problem_text
 
     def arm(self):
         self.armed += 1
@@ -97,8 +127,9 @@ class FakeApi:
 
 
 class ReaderTests(unittest.TestCase):
-    def make(self, fail=False):
+    def make(self, fail=False, problem=""):
         api = FakeApi([rec(SKILL)])
+        api.problem_text = problem
         script = Mock(exports_sync=api)
         if fail:
             script.load.side_effect = RuntimeError("bị chặn")
@@ -121,6 +152,13 @@ class ReaderTests(unittest.TestCase):
         session.detach.assert_called_once()
         self.assertFalse(reader.attached)
         self.assertEqual(reader.take()["records"], [])  # Đã gỡ: không ném lỗi.
+
+    def test_missing_lua_function_refuses_to_attach(self):
+        reader, _api, script, session, _log = self.make(problem="tìm thấy 0 chỗ")
+        with self.assertRaisesRegex(VirtualHoverError, "game có thể đã cập nhật"):
+            reader.attach(100)
+        script.unload.assert_called_once()
+        self.assertFalse(reader.attached)
 
     def test_attach_failure_cleans_up(self):
         reader, _api, script, session, _log = self.make(fail=True)
@@ -145,6 +183,14 @@ def make_tab(records, ocr_lines, compare=True):
 
 
 class ReadTooltipTextTests(unittest.TestCase):
+    def test_real_game_description_keeps_good_item(self):
+        tab = make_tab([rec(GAME_DESC)], [], compare=False)
+        lines, mode = tab._read_tooltip_text(None, "[Ô #1]")
+        self.assertEqual((lines, mode), (GAME_LINES, tt.HOOK_SOURCE_LABEL))
+        tab.config.sect_min_level = 2
+        tab.config.sect_skills = {"Hoa Sơn": ""}  # Mặc định chỉ nhận Hữu Phong; món dò được là Tiêu Sử.
+        self.assertTrue(tab._evaluate_tooltip_lines(lines).is_match)
+
     def test_uses_frida_lines_when_they_agree_with_ocr(self):
         tab = make_tab([rec(line) for line in OPTS + [SKILL]], OPTS + [SKILL])
         lines, mode = tab._read_tooltip_text(None, "[Ô #1]")

@@ -1,9 +1,13 @@
-"""Đọc chữ tooltip bằng Frida (thử nghiệm): ghi lại chuỗi game định dạng khi tooltip hiện, thay cho OCR.
+"""Đọc chữ tooltip bằng Frida (thử nghiệm): ghi lại chuỗi Lua game tạo khi tooltip hiện, thay cho OCR.
 
 Game (engine Angelica) vẽ chữ bằng Direct3D + font FreeType riêng (FTDriver3.dll), không qua DrawText/TextOut
-của Windows. Nên hook chỉ ĐỌC kết quả các hàm tạo chuỗi mà game gọi từ DLL hệ thống: họ swprintf/sprintf của
-msvcr80.dll, wsprintfW và MultiByteToWideChar. Hook không sửa bộ nhớ, không đổi kết quả trả về, chỉ ghi khi tool
-"mở cửa sổ ghi" quanh một lần rê ô. Không bắt được tooltip hợp lệ thì tool dùng OCR như cũ.
+của Windows. Mô tả món đồ được dựng bằng script Lua 5.1 (UTF-8): 4 dòng OPT ghép bằng toán tử '..', chỉ số
+định dạng bằng string.format. Bản dò trên game thật (22/12) cho thấy họ sprintf của msvcr80 chỉ thấy dòng kỹ
+năng và từng con số, không thấy dòng OPT; MultiByteToWideChar chỉ thấy tên file GBK. Nên hook đặt ở luaS_newlstr
+(hàm Lua tạo mọi chuỗi, kể cả kết quả '..' và string.format), tìm theo chữ ký byte ở luaV_concat.
+
+Hook chỉ ĐỌC (không sửa bộ nhớ, không đổi kết quả), chỉ gắn trong lúc tool rê một ô (arm → take) và tự gỡ sau
+ARM_TTL_MS. Không bắt được tooltip hợp lệ thì tool dùng OCR như cũ.
 """
 from __future__ import annotations
 
@@ -17,16 +21,20 @@ from typing import Callable, Iterable, Optional
 from virtual_hover import VirtualHoverError, load_frida, process_description, window_pid
 
 HOOK_SOURCE_LABEL = "Frida text"
-# Mỗi lần rê giữ tối đa chừng này chuỗi (đủ cho một tooltip vài lần dựng lại); vượt thì bỏ, đếm vào 'dropped'.
+# Giữ chừng này chuỗi MỚI NHẤT mỗi lần rê (vòng tròn: tooltip dựng sau cùng không bị mất); cũ hơn bị bỏ.
 MAX_RECORDS = 400
-MAX_CHARS = 600
+MAX_CHARS = 4000
+# Hook Lua tự gỡ nếu tool không lấy kết quả trong thời gian này (tool treo/dừng giữa chừng).
+ARM_TTL_MS = 10000
 
 AGENT_SOURCE = r"""
 'use strict';
 const MAX_RECORDS = %(max_records)d;
 const MAX_CHARS = %(max_chars)d;
-const state = { armed: false, seq: 0, records: [], dropped: 0, errors: 0, lastError: '', calls: 0 };
+const ARM_TTL_MS = %(arm_ttl_ms)d;
+const state = { armed: false, seq: 0, records: [], dropped: 0, errors: 0, lastError: '', calls: 0, timer: null };
 const hooked = [];
+const main = Process.enumerateModules()[0];
 
 function modOff(p) {
   try {
@@ -34,85 +42,72 @@ function modOff(p) {
     return m ? m.name + '+0x' + p.sub(m.base).toString(16) : p.toString();
   } catch (e) { return String(p); }
 }
-function readW(p, n) { try { return p.isNull() ? null : p.readUtf16String(n); } catch (e) { return null; } }
-function readA(p, n) { try { return p.isNull() ? null : p.readAnsiString(n); } catch (e) { return null; } }
 // Chỉ giữ chuỗi có thể là dòng tooltip: có chữ ngoài ASCII (tiếng Việt) hoặc dấu '+', '%%', '['.
 function interesting(s) { return !!s && s.length >= 2 && /[^\x00-\x7f]|[+%%\[]/.test(s); }
-
-function push(fn, fmt, out, ra) {
-  state.calls++;
-  if (!interesting(out)) return;
-  if (state.records.length >= MAX_RECORDS) { state.dropped++; return; }
-  state.records.push({ fn: fn, fmt: fmt, out: out, ra: modOff(ra), t: Date.now() });
-}
 function fail(e) { state.errors++; state.lastError = String(e); }
 
-const crt = Process.findModuleByName('msvcr80.dll');
-// [tên export, vị trí buf, vị trí fmt, chữ rộng?]
-const PRINTF = [
-  ['_vsnwprintf', 0, 2, true], ['_snwprintf', 0, 2, true], ['_swprintf', 0, 1, true], ['_vswprintf', 0, 1, true],
-  ['swprintf_s', 0, 2, true], ['vswprintf_s', 0, 2, true], ['_vsnwprintf_s', 0, 3, true], ['_snwprintf_s', 0, 3, true],
-  ['swprintf', 0, 1, true], ['vswprintf', 0, 1, true],
-  ['sprintf', 0, 1, false], ['vsprintf', 0, 1, false], ['_snprintf', 0, 2, false], ['_vsnprintf', 0, 2, false],
-  ['sprintf_s', 0, 2, false], ['vsprintf_s', 0, 2, false], ['_vsnprintf_s', 0, 3, false],
-];
-if (crt !== null) {
-  for (const [name, bi, fi, wide] of PRINTF) {
-    const addr = crt.findExportByName(name);
-    if (addr === null) continue;
-    Interceptor.attach(addr, {
-      onEnter(args) {
-        this.on = state.armed;
-        if (this.on) { this.buf = args[bi]; this.fmt = args[fi]; }
-      },
-      onLeave() {
-        if (!this.on) return;
-        try {
-          const rd = wide ? readW : readA;
-          push(name, rd(this.fmt, 200), rd(this.buf, MAX_CHARS), this.returnAddress);
-        } catch (e) { fail(e); }
-      }
-    });
-    hooked.push('msvcr80!' + name);
+// luaV_concat: 'call luaS_newlstr; add esp,0xc; mov [ebx],eax; mov dword [ebx+8],LUA_TSTRING'. Duy nhất trong exe.
+const CONCAT_SITE = 'e8 ?? ?? ?? ?? 83 c4 0c 89 03 c7 43 08 04 00 00 00';
+// Đầu luaS_newlstr có bước băm Lua 5.1: 'step = (l >> 5) + 1' = 'shr ecx,5; add ecx,1'.
+const HASH_STEP = [0xc1, 0xe9, 0x05, 0x83, 0xc1, 0x01];
+
+function findNewlstr() {
+  const sites = [];
+  for (const r of main.enumerateRanges('r-x')) {
+    for (const m of Memory.scanSync(r.base, r.size, CONCAT_SITE)) sites.push(m.address);
   }
+  if (sites.length !== 1) return { error: 'tìm thấy ' + sites.length + ' chỗ gọi luaS_newlstr trong luaV_concat (cần đúng 1)' };
+  const target = sites[0].add(5).add(sites[0].add(1).readS32());
+  const head = new Uint8Array(target.readByteArray(0x30));
+  for (let i = 0; i + HASH_STEP.length <= head.length; i++) {
+    if (HASH_STEP.every((b, j) => head[i + j] === b)) return { addr: target, site: sites[0] };
+  }
+  return { error: 'hàm tại ' + modOff(target) + ' không giống luaS_newlstr' };
 }
-const user32 = Process.getModuleByName('user32.dll');
-Interceptor.attach(user32.getExportByName('wsprintfW'), {
-  onEnter(args) { this.on = state.armed; if (this.on) { this.buf = args[0]; this.fmt = args[1]; } },
-  onLeave() {
-    if (!this.on) return;
-    try { push('wsprintfW', readW(this.fmt, 200), readW(this.buf, MAX_CHARS), this.returnAddress); } catch (e) { fail(e); }
-  }
-});
-hooked.push('user32!wsprintfW');
-const kernel32 = Process.getModuleByName('kernel32.dll');
-Interceptor.attach(kernel32.getExportByName('MultiByteToWideChar'), {
-  onEnter(args) {
-    this.on = state.armed;
-    if (this.on) { this.cp = args[0].toInt32(); this.out = args[4]; this.cap = args[5].toInt32(); }
-  },
-  onLeave(retval) {
-    if (!this.on) return;
-    try {
-      const n = retval.toInt32();
-      if (this.out.isNull() || this.cap === 0 || n <= 1) return;
-      push('MultiByteToWideChar', 'cp' + this.cp, this.out.readUtf16String(Math.min(n, MAX_CHARS)), this.returnAddress);
-    } catch (e) { fail(e); }
-  }
-});
-hooked.push('kernel32!MultiByteToWideChar');
+
+const newlstr = findNewlstr();
+let listener = null;
+if (newlstr.addr) hooked.push('luaS_newlstr@' + modOff(newlstr.addr));
+
+function onEnter(args) {
+  if (!state.armed) return;
+  state.calls++;
+  const len = args[2].toInt32();
+  if (len < 4 || len > MAX_CHARS) return;
+  let s;
+  try { s = args[1].readUtf8String(len); } catch (e) { return; }  // Chuỗi GBK (tên file...) không phải UTF-8: bỏ.
+  if (!interesting(s)) return;
+  if (state.records.length >= MAX_RECORDS) { state.records.shift(); state.dropped++; }
+  state.records.push({ fn: 'luaS_newlstr', fmt: null, out: s, ra: modOff(this.returnAddress), t: Date.now() });
+}
+
+function unhook() {
+  state.armed = false;
+  if (state.timer !== null) { clearTimeout(state.timer); state.timer = null; }
+  if (listener !== null) { listener.detach(); listener = null; }
+}
 
 rpc.exports = {
   hooked() { return hooked; },
-  // Mở cửa sổ ghi mới (xóa chuỗi cũ). Gọi ngay trước khi rê vào ô.
-  arm() { state.records = []; state.dropped = 0; state.armed = true; state.seq++; return state.seq; },
-  // Lấy chuỗi đã ghi từ lúc arm(); vẫn ghi tiếp tới lần arm()/disarm() sau.
+  problem() { return newlstr.error || ''; },
+  // Mở cửa sổ ghi mới (xóa chuỗi cũ) và gắn hook Lua. Gọi ngay trước khi rê vào ô.
+  arm() {
+    if (!newlstr.addr) return 0;
+    state.records = []; state.dropped = 0; state.seq++;
+    try {
+      if (listener === null) listener = Interceptor.attach(newlstr.addr, { onEnter: onEnter });
+    } catch (e) { fail(e); return 0; }
+    state.armed = true;
+    if (state.timer !== null) clearTimeout(state.timer);
+    state.timer = setTimeout(unhook, ARM_TTL_MS);
+    return state.seq;
+  },
+  // Lấy chuỗi đã ghi từ lúc arm(); vẫn ghi tiếp tới lần arm()/disarm() hoặc hết ARM_TTL_MS.
   take() { return { seq: state.seq, records: state.records.slice(), dropped: state.dropped }; },
-  disarm() { state.armed = false; state.records = []; return true; },
+  disarm() { unhook(); state.records = []; return true; },
   stats() { return { calls: state.calls, errors: state.errors, lastError: state.lastError, seq: state.seq }; },
 };
-""" % {"max_records": MAX_RECORDS, "max_chars": MAX_CHARS}
-
+""" % {"max_records": MAX_RECORDS, "max_chars": MAX_CHARS, "arm_ttl_ms": ARM_TTL_MS}
 
 # ---------------- Phân tích chuỗi (thuần Python, có unittest) ----------------
 
@@ -177,6 +172,20 @@ def bag_tooltip_lines(lines: list[str], opt_count: int = RANDOM_OPT_COUNT) -> Op
     if len(stats) < opt_count:
         return None
     return stats[-opt_count:] + [lines[skill_idx]]
+
+
+def parse_bag_tooltip(records: list[dict]) -> Optional[list[str]]:
+    """Dòng OPT + kỹ năng của tooltip dựng SAU CÙNG trong lần rê.
+
+    Ưu tiên một chuỗi duy nhất chứa đủ tooltip (Lua ghép cả mô tả bằng '..'), xét từ chuỗi mới nhất về trước;
+    không có thì ghép các mảnh của mọi chuỗi theo thứ tự (dòng tạo riêng lẻ).
+    """
+    for record in reversed(records):
+        lines = [line for line in clean_text(record.get("out") or "") if _is_text_line(line)]
+        found = bag_tooltip_lines(lines)
+        if found:
+            return found
+    return bag_tooltip_lines(tooltip_lines(records))
 
 
 def _norm(line: str) -> str:
@@ -254,6 +263,9 @@ class TooltipTextReader:
             session.on("detached", lambda reason, *rest: self._on_detached(session, reason))
             api = getattr(script, "exports_sync", None) or script.exports
             hooked = list(api.hooked())
+            problem = api.problem()
+            if problem:
+                raise RuntimeError(f"không tìm thấy hàm Lua để hook ({problem}); game có thể đã cập nhật")
         except Exception as exc:
             for cleanup in (getattr(script, "unload", None), getattr(session, "detach", None)):
                 if cleanup is not None:
@@ -329,6 +341,7 @@ class TooltipTextReader:
 
 def dump_line(slot: str, capture: dict, frida_lines: Optional[list[str]], ocr_lines: Optional[list[str]]) -> str:
     """Một dòng JSONL để chẩn đoán: chuỗi thô (kèm hàm, format, địa chỉ gọi) + kết quả phân tích + OCR."""
+    # 80 chuỗi cuối là đủ thấy tooltip dựng sau cùng; giữ file log nhỏ.
     return json.dumps({"slot": slot, "dropped": capture.get("dropped", 0), "error": capture.get("error"),
-                       "records": capture.get("records", []), "frida": frida_lines, "ocr": ocr_lines},
+                       "records": (capture.get("records") or [])[-80:], "frida": frida_lines, "ocr": ocr_lines},
                       ensure_ascii=False)

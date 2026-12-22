@@ -38,7 +38,7 @@ from matcher import (
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta
-from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, bag_tooltip_lines, describe_comparison, dump_line,
+from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, dump_line, parse_bag_tooltip,
                           tooltip_lines)
 from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_length, tooltip_scale
 from wgc_capture import WgcCaptureError, open_wgc_window
@@ -2000,7 +2000,7 @@ class BagFilterTab(ttk.Frame):
         capture = self._text_hook().take()
         records = capture.get("records") or []
         all_lines = tooltip_lines(records)
-        frida_lines = bag_tooltip_lines(all_lines)
+        frida_lines = parse_bag_tooltip(records)
         ocr_lines = ocr_mode = None
         if frida_lines is None or self.config.frida_text_compare:
             ocr_lines, ocr_mode = self._read_bag_tooltip(raw_img)
