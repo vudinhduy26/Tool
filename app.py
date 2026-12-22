@@ -139,7 +139,11 @@ class AutoTayLuyenApp:
         self._build_ui()
         self._load_config_to_ui()
         self._start_hotkey_listener()
-        self._warmup_ocr_async()
+        if SCAN_ONLY_FORCED:
+            # Bản quét thử: Túi B đọc bằng Frida; OCR chỉ tải khi thật sự cần (bật 'So sánh với OCR' hoặc nút thử).
+            self._log("Bản QUÉT THỬ: không tải OCR lúc khởi động.")
+        else:
+            self._warmup_ocr_async()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
