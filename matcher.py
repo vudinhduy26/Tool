@@ -205,7 +205,8 @@ def _fix_digit_in_word(norm_text: str) -> str:
 
 
 def normalize_text(text: str, ignore_diacritics: bool = True) -> str:
-    s = text.strip().lower()
+    # NFC: tên nhập/dán có thể là Unicode tổ hợp (chữ + dấu rời), chuỗi Frida của game là dựng sẵn.
+    s = unicodedata.normalize("NFC", text).strip().lower()
     if ignore_diacritics:
         s = strip_diacritics(s)
     # Giữ chữ, số và khoảng trắng

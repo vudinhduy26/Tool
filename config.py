@@ -216,10 +216,6 @@ class AppConfig:
     weapon_capture_mode: str = "screen"
     weapon_change_timeout: float = DEFAULT_WEAPON_CHANGE_TIMEOUT
     weapon_change_retries: int = DEFAULT_WEAPON_CHANGE_RETRIES
-    # Đọc tooltip vũ khí bằng hook Frida chỉ đọc (mặc định); không có OCR dự phòng. Tắt = OCR như bản cũ.
-    weapon_frida: bool = True
-    # 1: lựa chọn Frida/OCR do người dùng lưu. Cấu hình cũ (không có số này) được chuyển sang Frida.
-    weapon_reader_version: int = 1
 
     @property
     def effective_weapon_hover_mode(self) -> str:
@@ -349,5 +345,4 @@ class AppConfig:
             weapon_capture_mode=capture_mode if capture_mode in WEAPON_CAPTURE_MODES else "screen",
             weapon_change_timeout=weapon_change_timeout(raw.get("weapon_change_timeout")),
             weapon_change_retries=weapon_change_retries(raw.get("weapon_change_retries")),
-            weapon_frida=(bool(raw.get("weapon_frida", True)) if raw.get("weapon_reader_version") == 1 else True),
         )

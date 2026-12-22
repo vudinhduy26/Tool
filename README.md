@@ -1,6 +1,6 @@
 # HƯỚNG DẪN SỬ DỤNG TOOL AUTO TIẾU NGẠO GIANG HỒ (TNGH)
 
-Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & chữ tiếng Việt offline (**RapidOCR**), **không can thiệp bộ nhớ game**, gồm 3 tính năng chính:
+Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ tooltip qua hook **Frida chỉ đọc** (Túi B, Tứ Linh, Vũ Khí; RapidOCR chỉ còn dùng ở Túi B cho dòng 'Dùng' và ô số lượng khi mua), **không sửa bộ nhớ game**, gồm 3 tính năng chính:
 1. **Mua Thương Thành (`J`) & Lọc Túi `B`** (mua đồ theo hàng đợi, lọc OPT xanh + kỹ năng 12 môn phái, cất đồ ngon vào Túi Đế Vương, tự hủy đồ rác & sắp xếp).
 2. **Tẩy Luyện Tứ Linh (`Đúc lại Truyền Kỳ`)**: tự mở bảng Đúc lại, tẩy lần lượt cả **4 món Tứ Linh** với 4 bộ OPT riêng biệt, xong món này tự click phải đổi sang món tiếp theo.
 3. **Tẩy Luyện Vũ Khí**: tự bấm tẩy và dừng khi ra đủ dòng thuộc tính mong muốn.
@@ -22,7 +22,7 @@ Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & ch�
 - Tool đưa ảnh tooltip của cả 3 tab về đúng cỡ như khi game nằm trên **màn chính** trước khi tách dòng và OCR (hệ số = DPI màn chính / DPI màn chứa game). Tab Túi B đổi luôn **Rộng/Cao tooltip** và các lề cố định theo hệ số đó. Trên màn chính hệ số luôn là ×1.00, không đổi gì.
 - Nhật ký có dòng `[DPI] màn chứa game=… DPI=… | màn chính DPI=… | game không hỗ trợ DPI, DPI cửa sổ=96 | client=… | hệ số chuẩn hóa tooltip=×…` và `ảnh tooltip W×H px → chuẩn hóa … px`. Nếu vẫn đọc sai, gửi lại các dòng này cùng mức Scale và độ phân giải của từng màn hình.
 - Tab Vũ Khí (F9): kéo game sang màn khác khi đang chạy thì tool không bấm theo tọa độ cũ, chờ game đứng yên 0,6 giây rồi đo lại vùng quét, điểm rê, điểm bấm và đọc lại từ đầu. Tab Túi B và Tứ Linh: khi chạy với chế độ Không chiếm chuột (WGC) hoặc khi Túi B đã khóa vị trí game, tool dừng và báo đổi vị trí; bấm chạy lại sau khi kéo xong.
-- Nên chọn vùng và điểm (Test OCR, lưới Túi B…) khi game đang ở **màn chính**.
+- Nên chọn vùng và điểm (Test đọc, lưới Túi B…) khi game đang ở **màn chính**.
 
 ## 1. Cài đặt lần đầu (cho máy mới)
 
@@ -129,6 +129,8 @@ Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual
 
 ## 4. Hướng dẫn Tab 2: Tẩy Luyện Tứ Linh (`F5` / `F6`)
 
+> **Đọc bằng Frida (PR #18):** tab Tứ Linh và Vũ Khí đọc OPT và kỹ năng từ chuỗi chữ của game qua hook Frida chỉ đọc, không dùng OCR. Cần mở tool bằng quyền Admin. Đọc thiếu, ra kết quả cũ sau khi bấm, mất hook hoặc sai PID thì tool dừng, không bấm tiếp. Ảnh chụp vùng quét chỉ dùng để xác nhận tooltip đang hiện.
+
 Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `Cấp T.Bị` → `Truyền Kỳ` → `Đúc lại Truyền Kỳ` → tẩy lần lượt từng món Tứ Linh → xong món này tự click phải đổi sang món tiếp theo**.
 
 ### Bước 1: Thiết lập bộ OPT riêng cho từng món (Mục 1 & Mục 3)
@@ -143,14 +145,14 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 ### Bước 2: Kiểm tra thao tác mở & đọc OPT xanh (Mục 2)
 - Các tọa độ chuẩn (`Cấp T.Bị`, `Truyền Kỳ`, `Đúc lại TK`, `Rèn lại`, 4 ô món Tứ Linh) đã được lưu sẵn theo hệ tọa độ tương đối.
 - Bấm **`Test mở Đúc lại`** để kiểm tra tool tự mở bảng `Đúc lại Truyền Kỳ`.
-- Bấm **`Test OCR`** để kiểm tra tool tự trỏ chuột vào ô Tứ Linh, đợi tooltip hiện và cắt riêng **5 dòng OPT xanh lá** (tự bỏ dòng xanh dương cố định `Thể Phách + 142 / Căn Cốt + 142`, bỏ ngọc khảm và bỏ bảng `Thuộc tính bộ` bên phải).
+- Bấm **`Test đọc`** để kiểm tra tool tự trỏ chuột vào ô Tứ Linh, đợi tooltip hiện và cắt riêng **5 dòng OPT xanh lá** (tự bỏ dòng xanh dương cố định `Thể Phách + 142 / Căn Cốt + 142`, bỏ ngọc khảm và bỏ bảng `Thuộc tính bộ` bên phải).
 - Bấm **`BẮT ĐẦU TỨ LINH (F5)`** để chạy tự động cả 4 linh! Khi trúng món nào, tool sẽ kêu bíp, tự lưu ảnh vào thư mục `matches/` rồi tự click phải sang món kế tiếp.
 
 ### Bước 3 (thử nghiệm): Không chiếm chuột (rê ảo + click ngầm + WGC)
 > **Rủi ro tài khoản:** giống Túi B và tab Vũ Khí, chế độ này gắn Frida vào `xajh.exe` (có Perfect Protector). Chỉ dùng trên game/server bạn tự quản lý. Cần cài `requirements-hook.txt` và `requirements-wgc.txt`, chạy tool cùng mức quyền Admin với game.
 
-- Tích **`Không chiếm chuột (rê ảo + click ngầm + WGC)`** ở khung **Tốc độ, OCR & Tự nhường chuột** (mặc định tắt). Cơ chế dùng chung với Túi B: rê vào ô Tứ Linh bằng vị trí giả của hook; click **Rèn lại**, **Xác nhận**, chuột phải chọn món, kéo bảng bằng `PostMessage`; phím `B` bằng `WM_KEYDOWN/WM_CHAR/WM_KEYUP`; mọi ảnh chụp (tooltip, tìm tiêu đề Túi B/Nâng cấp) bằng WGC theo HWND game. Tool không ẩn mình, không đưa game lên trước, bỏ **Tự nhường chuột**.
-- Khi chế độ đang bật, các nút **`Test OCR`**, **`Test mở Đúc lại`**, **`Test Click`** chạy ngầm, mỗi nút gắn hook rồi gỡ khi xong. Thử theo thứ tự đó trước khi chạy F5. Lưu ý **`Test Click`** bấm Rèn lại thật một lần, như khi tắt chế độ.
+- Tích **`Không chiếm chuột (rê ảo + click ngầm + WGC)`** ở khung **Tốc độ & Tự nhường chuột** (mặc định tắt). Cơ chế dùng chung với Túi B: rê vào ô Tứ Linh bằng vị trí giả của hook; click **Rèn lại**, **Xác nhận**, chuột phải chọn món, kéo bảng bằng `PostMessage`; phím `B` bằng `WM_KEYDOWN/WM_CHAR/WM_KEYUP`; mọi ảnh chụp (tooltip, tìm tiêu đề Túi B/Nâng cấp) bằng WGC theo HWND game. Tool không ẩn mình, không đưa game lên trước, bỏ **Tự nhường chuột**.
+- Khi chế độ đang bật, các nút **`Test đọc`**, **`Test mở Đúc lại`**, **`Test Click`** chạy ngầm, mỗi nút gắn hook rồi gỡ khi xong. Thử theo thứ tự đó trước khi chạy F5. Lưu ý **`Test Click`** bấm Rèn lại thật một lần, như khi tắt chế độ.
 - Khi game không nhận một bước ngầm, tool dừng thay vì tẩy mù:
   - Trước mỗi lần đọc, chuột ảo đứng ở nút Rèn lại để chụp ảnh nền, rồi mới rê vào ô món. Rê 3 lần mà tooltip không đổi thì tool dừng và không bấm Rèn lại nữa.
   - Click ngầm Rèn lại 3 lần liền mà OPT đọc được không đổi thì tool dừng (game có thể không nhận click, đang hiện hộp xác nhận hoặc hết nguyên liệu).
@@ -164,17 +166,17 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 
 1. Bấm **`Làm mới`** ở ô **`Cửa sổ game:`** và chọn đúng cửa sổ `LouLx Game - VN - ...`.
 2. Bấm **`Chọn điểm`** cho **`Nút Tẩy Luyện`** và **`Chọn vùng`** kéo bọc vùng hiển thị dòng thuộc tính vũ khí.
-3. Bấm **`Test OCR`** để kiểm tra độ chính xác.
+3. Bấm **`Test đọc`** để kiểm tra độ chính xác.
 4. Cài điều kiện dòng mong muốn ở Mục 2 → bấm **`BẮT ĐẦU (F9)`** (`F10` hoặc `ESC` để dừng).
 
-### Chụp OCR khi game bị che
+### Chụp ảnh xác nhận khi game bị che
 
 - WGC cần Python 3.11 trở lên, Windows 10 phiên bản 2004 trở lên hoặc Windows 11, và GPU hỗ trợ WGC. Cài thêm `python -m pip install -r requirements-wgc.txt` bằng Python dùng để chạy tool.
-- Trong tab **Vũ Khí**, bấm **Làm mới**, chọn đúng cửa sổ game có `[ID:…]`, rồi chọn **Windows Graphics Capture (HWND)** ở **Kiểu chụp OCR**. Tuỳ chọn này được lưu cho **Test OCR** và **F9**. Chọn **Màn hình (tiền cảnh)** để về cách chụp mặc định.
-- Để thử khi game bị che, giữ game ở chế độ cửa sổ, chọn **Rê ngầm**, che vùng OCR bằng cửa sổ khác rồi bấm **Test OCR**. Mở **Xem ảnh gốc và khung quét** và kiểm tra ảnh thuộc đúng cửa sổ, đủ 5 OPT và dòng kỹ năng. Game cần tiếp tục dựng ảnh và nhận rê ngầm để hiện tooltip. Test OCR chỉ thử rê và đọc ảnh.
+- Trong tab **Vũ Khí**, bấm **Làm mới**, chọn đúng cửa sổ game có `[ID:…]`, rồi chọn **Windows Graphics Capture (HWND)** ở **Chụp ảnh xác nhận**. Tuỳ chọn này được lưu cho **Test đọc** và **F9**. Chọn **Màn hình (tiền cảnh)** để về cách chụp mặc định.
+- Để thử khi game bị che, giữ game ở chế độ cửa sổ, chọn **Rê ngầm**, che vùng quét bằng cửa sổ khác rồi bấm **Test đọc**. Mở **Xem ảnh gốc và khung quét** và kiểm tra ảnh thuộc đúng cửa sổ, đủ 5 OPT và dòng kỹ năng. Game cần tiếp tục dựng ảnh và nhận rê ngầm để hiện tooltip. Test đọc chỉ thử rê và đọc bằng Frida.
 - Trước khi thử, mở đúng mục **Tẩy Luyện**, chọn điểm rê ở tâm biểu tượng vũ khí, chọn vùng chứa đủ 5 OPT và dòng kỹ năng, rồi để tooltip đóng. Với **WGC + Rê ngầm**, tool chụp trước khi gửi và kiểm tra tooltip ở hai frame mới sau khi gửi. Nhật ký báo riêng việc gửi thông điệp và việc xác nhận tooltip. Nếu báo **Win32 5 (Access denied)**, kiểm tra tool và game đang chạy ở mức quyền nào. Tool dừng ở lỗi gửi và giữ nguyên quyền đang chạy.
-- Để đối chiếu khi game ở tiền cảnh, mở lại tool bằng `run_tool_admin.bat` nếu cần, chọn đúng cửa sổ game, rồi bấm **Test OCR rê ngầm (tiền cảnh)** một lần. Tool yêu cầu Windows đưa game lên trước, dùng WGC và chạy cùng đường rê sáu bước bằng thông điệp cửa sổ. Để con trỏ thật cách xa biểu tượng và giữ game ở tiền cảnh trong lúc thử. Xem các dòng `[Test OCR tiền cảnh]` trong nhật ký để biết số bước gửi và kết quả tooltip.
-- Với WGC, rê hoặc click bằng chuột thật vẫn cần game ở tiền cảnh và điểm thao tác phải nhìn thấy. Khi dùng F9, tool kiểm tra lại tooltip từ frame mới trước mỗi lần bấm. Nếu ảnh đen, frame không cập nhật, cửa sổ bị thu nhỏ, mất hoặc đổi khung, hay tooltip thiếu hoặc đổi, hãy xem thông báo dừng và chạy lại Test OCR.
+- Để đối chiếu khi game ở tiền cảnh, mở lại tool bằng `run_tool_admin.bat` nếu cần, chọn đúng cửa sổ game, rồi bấm **Test đọc rê ngầm (tiền cảnh)** một lần. Tool yêu cầu Windows đưa game lên trước, dùng WGC và chạy cùng đường rê sáu bước bằng thông điệp cửa sổ. Để con trỏ thật cách xa biểu tượng và giữ game ở tiền cảnh trong lúc thử. Xem các dòng `[Test đọc tiền cảnh]` trong nhật ký để biết số bước gửi và kết quả tooltip.
+- Với WGC, rê hoặc click bằng chuột thật vẫn cần game ở tiền cảnh và điểm thao tác phải nhìn thấy. Khi dùng F9, tool kiểm tra lại tooltip từ frame mới trước mỗi lần bấm. Nếu ảnh đen, frame không cập nhật, cửa sổ bị thu nhỏ, mất hoặc đổi khung, hay tooltip thiếu hoặc đổi, hãy xem thông báo dừng và chạy lại Test đọc.
 
 ### Rê ảo (hook, thử nghiệm)
 
@@ -182,7 +184,7 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 
 - Kiểu này mặc định **tắt**. Khi bật, game đọc vị trí chuột do tool đặt thay cho chuột thật: tool hook `user32!GetCursorPos`, `GetActiveWindow` và `GetFocus` trong game, rồi gửi `WM_MOUSEMOVE` tại cùng điểm rê. Chuột thật đứng yên.
 - Cài thêm Frida bằng chính Python dùng để chạy tool: `python -m pip install -r requirements-hook.txt`. Python 64-bit cài Frida 64-bit vẫn gắn được game 32-bit. Không cần cài Python 32-bit.
-- Mở tool bằng `run_tool_admin.bat`. Chọn đúng cửa sổ game, chọn điểm rê và vùng OCR như bình thường, rồi bấm **Test rê ảo (hook, không bấm tẩy)**. Nút này chỉ gắn hook, rê một lần, chụp, OCR rồi gỡ hook. Nút không bấm tẩy và không đổi kiểu rê đã lưu.
+- Mở tool bằng `run_tool_admin.bat`. Chọn đúng cửa sổ game, chọn điểm rê và vùng quét như bình thường, rồi bấm **Test rê ảo (hook, không bấm tẩy)**. Nút này chỉ gắn hook, rê một lần, đọc bằng Frida rồi gỡ hook. Nút không bấm tẩy và không đổi kiểu rê đã lưu.
 - Để dùng với F9, chọn **Rê ảo (hook, thử nghiệm)** ở **Kiểu rê** và đọc kỹ cảnh báo. Hook chỉ gắn khi bắt đầu F9. Tool gỡ hook khi lượt chạy kết thúc, khi bấm dừng, khi đổi sang kiểu rê khác hoặc khi đóng tool. Vị trí giả tự hết hạn sau 15 giây nếu tool bị treo.
 - Trong nhật ký, xem các dòng:
   - `Rê ảo: đã gắn vào PID=… (…xajh.exe, 32-bit), hook user32!GetCursorPos, …` cho biết tool đã gắn vào tiến trình nào.

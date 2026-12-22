@@ -229,7 +229,7 @@ class VirtualHoverHookTests(unittest.TestCase):
 
 class VirtualHoverConfigTests(unittest.TestCase):
     def test_virtual_mode_is_saved_but_never_the_default(self):
-        self.assertEqual(AppConfig(weapon_frida=False).effective_weapon_hover_mode, "background")
+        self.assertEqual(AppConfig().effective_weapon_hover_mode, "background")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.json"
             path.write_text(json.dumps({"weapon_hover_mode": "quick_restore"}), encoding="utf-8")
@@ -256,7 +256,7 @@ class VirtualHoverAppTests(unittest.TestCase):
         self.app._virtual_hover.point.return_value = ((1, 2), (300, 400))
         self.app._hover_mode_before_virtual = "background"
         self.app.var_weapon_hover_mode = Mock()
-        self.app.config = AppConfig(weapon_frida=False, weapon_hover_mode="quick_restore")
+        self.app.config = AppConfig(weapon_hover_mode="quick_restore")
         self.app.config.save_weapon_hover_mode = Mock(side_effect=self._save_mode)
         self.target = (123, (-500, 0, 600, 400), (-490, 10, 120, 120), (-480, 20))
 
@@ -304,29 +304,6 @@ class VirtualHoverAppTests(unittest.TestCase):
         self.app.var_weapon_hover_mode.set.assert_called_with(WEAPON_HOVER_LABELS["quick_restore"])
         self.app._log.assert_any_call("[F9] Gắn hook thất bại: bị chặn")
 
-    def test_scan_in_virtual_mode_uses_hook_not_real_cursor_or_plain_messages(self):
-        self.app.ocr = Mock()
-        self.app._check_weapon_view = Mock()
-        image = Image.new("RGB", (120, 120), "#142a48")
-        stop = Event()
-        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", weapon_hover_mode="virtual")
-        wgc = Mock()
-        reading = WeaponReading(image, image, [], None)
-
-        def read(hover, *_args, **_kwargs):
-            hover()
-            return reading
-
-        with patch("app.read_weapon_tooltip", side_effect=read), patch("app.send_weapon_hover") as plain, \
-                patch("app.move_to") as cursor:
-            self.assertIs(AutoTayLuyenApp._scan_weapon(self.app, cfg, self.target, stop, wgc=wgc), reading)
-        plain.assert_not_called()
-        cursor.assert_not_called()
-        points = [entry.args for entry in self.app._virtual_hover.hover.call_args_list]
-        self.assertEqual(points, [(123, (-479, 20)), (123, (-480, 20))])
-        self.app._check_weapon_view.assert_any_call(123, self.target[1], (-480, 20, 1, 1), require_foreground=False)
-        wgc.grab.assert_not_called()
-
     def test_background_click_moves_fake_cursor_to_button_first(self):
         image = Image.new("RGB", (120, 120), "#142a48")
         draw = ImageDraw.Draw(image)
@@ -342,7 +319,7 @@ class VirtualHoverAppTests(unittest.TestCase):
         wgc.grab.return_value = image
         order = []
         self.app._virtual_hover.point.side_effect = lambda *args: order.append(("fake", args)) or ((1, 2), (3, 4))
-        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", weapon_hover_mode="virtual", click_point=(-100, 200), max_clicks=1)
+        cfg = AppConfig(weapon_capture_mode="wgc", weapon_hover_mode="virtual", click_point=(-100, 200), max_clicks=1)
         with patch("app.weapon_background_click", side_effect=lambda *args: order.append(("click", args)) or "ok"):
             self.app._auto_loop(cfg, self.target, Event(), wgc=wgc)
         self.assertEqual(order, [("fake", (123, (-100, 200))), ("click", (123, -100, 200))])
@@ -373,7 +350,7 @@ class VirtualHoverAppTests(unittest.TestCase):
         self.app.root.destroy.assert_called_once_with()
 
     def test_virtual_test_attaches_scans_once_without_click_and_detaches(self):
-        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", weapon_hover_mode="background")
+        cfg = AppConfig(weapon_capture_mode="wgc", weapon_hover_mode="background")
         reading = WeaponReading(Image.new("RGB", (10, 10)), Image.new("RGB", (10, 10)), [], None)
         self.app._running = self.app._weapon_testing = False
         self.app._weapon_test_stop = Event()
@@ -409,7 +386,7 @@ class VirtualHoverAppTests(unittest.TestCase):
                          [(["disabled"],), (["!disabled"],)])
 
     def test_virtual_test_attach_failure_does_not_scan(self):
-        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc")
+        cfg = AppConfig(weapon_capture_mode="wgc")
         self.app._running = self.app._weapon_testing = False
         self.app._weapon_test_stop = Event()
         self.app.bag_tab = self.app.tulinh_tab = SimpleNamespace(is_running=False)

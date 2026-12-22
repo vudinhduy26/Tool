@@ -19,6 +19,10 @@ from virtual_hover import window_pid
 
 _CODE_RE = re.compile(r"\^#?([0-9A-Fa-f]{6})")
 _SET_BONUS_RE = re.compile(r"^(sao\s*\d+\s*:|thuộc tính bộ|thuoc tinh bo)", re.IGNORECASE)
+# Mô tả thuộc tính bộ trang phục (mẫu thật Tứ Linh 22/12): "Thuộc tính trang phục", "2 Giới Chỉ:", "Trang bị 4 món:".
+# Cả chuỗi đó KHÔNG phải OPT của món đang rê nên bị bỏ nguyên chuỗi.
+_SET_SECTION_RE = re.compile(r"^(thuộc tính trang phục|trang bị\s*\d+\s*món\s*:|\d+\s+[^:+]{1,30}:\s*$)",
+                             re.IGNORECASE)
 
 POLL_S = 0.02          # Hỏi chuỗi mỗi 20 ms.
 STABLE_S = 0.04        # Mô tả phải giữ nguyên chừng này (chống chuỗi đang dựng dở).
@@ -70,6 +74,8 @@ def parse_item(text: str, *, opt_count: Optional[int] = None, need_skill: bool =
     opt_count: số OPT bắt buộc (lấy từng ấy dòng xanh ngay trên dòng kỹ năng); None = mọi dòng xanh (>= 1).
     """
     lines = colored_lines(text)
+    if any(_SET_SECTION_RE.match(line) for _color, line in lines):
+        return None
     skill_idx = next((i for i in range(len(lines) - 1, -1, -1) if SKILL_LINE_RE.match(lines[i][1])), None)
     if need_skill and skill_idx is None:
         return None
@@ -231,7 +237,9 @@ class FridaTabReader:
             path.parent.mkdir(parents=True, exist_ok=True)
             row = {"time": datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3], "tab": self.tab,
                    "lines": result.item.lines if result.item else None, "problem": result.problem,
-                   "attempts": result.attempts, "records": [r.get("out") for r in records[-40:]]}
+                   "attempts": result.attempts,
+                   # Thu mẫu (bản thử): giữ đủ chuỗi để thấy cả mô tả món lẫn bảng thuộc tính bộ.
+                   "records": [r.get("out") for r in (records if self._samples_path else records[-40:])]}
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         except Exception:

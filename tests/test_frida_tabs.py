@@ -30,6 +30,12 @@ W2 = weapon_desc(["Căn Cốt + 298", "Kháng Độc + 20%", "Ngoại Công + 12
 T1 = ("^ffffffThanh Long\r^1EFF00Sinh Lực + 300\rNội Lực + 200\rBạo Kích + 50\r"
       "^ffcb40Sao 20: Ngoại Công + 100\r^ffffffGiá bán: 10")
 T2 = "^1EFF00Sinh Lực + 310\rNội Lực + 190\rChống Đỡ + 40"
+SET_REAL = ("^FFFFFFThuộc tính trang phục\r^1EFF002 Giới Chỉ: \r\u3000Thể Phách + 324 (+5％)\r^1EFF002 Hộ Phù: "
+            "\r\u3000Căn Cốt + 339 (+10％)\r^1EFF00Trang bị 4 món: \r\u3000Toàn bộ điểm tư chất + 324 (+5％)\r")
+# Chuỗi thật vũ khí 22/12 10:37 (Test rê ảo): 2 dòng xanh dương, 5 OPT xanh lá, 3 dòng tím, kỹ năng tô xanh lá.
+WEAPON_REAL = ("^1EFF00^6ab3ffNgoại Công + 1350\rToàn bộ điểm tư chất + 223\r^1EFF00Sinh Lực + 5957\rThể Phách + 206\r"
+               "Kháng Hỏa + 20%\rCương Trực + 664\rGiảm kháng Thổ + 21%\r^9287ffSinh Lực + 5%\rLực Đạo + 223\r"
+               "Thể Phách + 221\r^1EFF00[Hoa Sơn]Già Nguyệt+1")
 
 
 class ParseTests(unittest.TestCase):
@@ -53,6 +59,14 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(item.opts, ("Sinh Lực + 300", "Nội Lực + 200", "Bạo Kích + 50"))
         self.assertIsNone(item.skill)
         self.assertIsNone(ft.parse_item("^ffffffGiá bán: 10\rMục tiêu: Thành Lạc Dương"))
+
+    def test_real_weapon_sample(self):
+        item = ft.parse_item(WEAPON_REAL, opt_count=5, need_skill=True)
+        self.assertEqual(item.opts, ("Sinh Lực + 5957", "Thể Phách + 206", "Kháng Hỏa + 20%", "Cương Trực + 664",
+                                     "Giảm kháng Thổ + 21%"))
+        self.assertEqual(item.skill, "[Hoa Sơn]Già Nguyệt+1")
+        # Bản dựng dở (chưa có kỹ năng) không được nhận.
+        self.assertIsNone(ft.parse_item(WEAPON_REAL.rsplit("\r", 1)[0], opt_count=5, need_skill=True))
 
     def test_mid_line_code_colors_following_lines(self):
         lines = ft.colored_lines("^ffffffCấp ^FD2D31: 95\rSức bền: 100%")
@@ -233,7 +247,8 @@ class WeaponTests(unittest.TestCase):
         app._frida_weapon.ensure.side_effect = RuntimeError("unable to access process")
         reading = app._read_weapon_frida(cfg, 1, (0, 0, 200, 120), Mock(), lambda region: GREEN,
                                          threading.Event(), None, 1.0)
-        self.assertIn("Không dùng OCR thay thế", reading.issue)
+        self.assertIn("Đã dừng, không bấm tẩy", reading.issue)
+        self.assertNotIn("OCR", reading.issue)
 
     def test_auto_loop_stops_on_frida_issue_without_clicking(self):
         cfg = AppConfig(click_point=(200, 200), weapon_use_opts=False,
@@ -274,6 +289,29 @@ def tu_linh_tab(fake, **cfg):
     return tab
 
 
+class WeaponHoverTests(unittest.TestCase):
+    def test_virtual_mode_hovers_with_hook_not_real_cursor(self):
+        cfg = AppConfig(weapon_hover_mode="virtual")
+        app = weapon_app(FakeReader([W1]), cfg)
+        app._virtual_hover = Mock()
+        app._virtual_hover.hover.return_value = "rê ảo"
+        app._check_weapon_view = Mock()
+        app._post_weapon_run = Mock()
+        app.ocr = Mock()
+        app.ocr.capture_region.return_value = GREEN
+
+        def read(cfg, hwnd, region, hover, capture, stop, previous, scale):
+            hover()
+            return "đọc"
+
+        app._read_weapon_frida = Mock(side_effect=read)
+        with patch("app.tooltip_scale", return_value=1.0), patch("app.move_to") as move:
+            result = app._scan_weapon(cfg, (1, (0, 0, 800, 600), (0, 0, 200, 120), (50, 50)), threading.Event())
+        self.assertEqual(result, "đọc")
+        self.assertEqual(app._virtual_hover.hover.call_count, 2)  # Nhích rồi về tâm, đều qua hook.
+        move.assert_not_called()
+
+
 class TuLinhTests(unittest.TestCase):
     def scan(self, tab, previous_key=None):
         prof = tab.config.current_profile()
@@ -300,10 +338,19 @@ class TuLinhTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "kết quả cũ"):
             self.scan(tab, previous_key=tab._last_frida_key)
 
-    def test_needs_hover(self):
+    def test_hovers_even_if_old_config_disabled_it_but_needs_slot(self):
         tab = tu_linh_tab(FakeReader([T1]), hover_after_click=False)
-        with self.assertRaisesRegex(ValueError, "Cần rê vào ô món"):
-            self.scan(tab)
+        self.assertEqual(self.scan(tab)[0][0], "Sinh Lực + 300")
+        tab = tu_linh_tab(FakeReader([T1]))
+        with patch.object(ft, "STABLE_S", 0.0), self.assertRaisesRegex(ValueError, "Chưa chọn ô món"):
+            tab._scan_item_tooltip(tab.config.current_profile(), do_hover=True)
+
+    def test_real_sample_set_bonus_is_not_taken_as_item_opts(self):
+        # Chuỗi thật 22/12 10:42: bảng thuộc tính bộ dựng SAU mô tả món, cũng tô xanh.
+        records = [{"out": T2}, {"out": SET_REAL}]
+        item = ft.parse_latest(records)
+        self.assertEqual(item.opts, ("Sinh Lực + 310", "Nội Lực + 190", "Chống Đỡ + 40"))
+        self.assertIsNone(ft.parse_latest([{"out": SET_REAL}]))
 
     def test_missing_tooltip_stops(self):
         tab = tu_linh_tab(FakeReader([None]))
@@ -312,22 +359,20 @@ class TuLinhTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_defaults_and_old_configs_use_frida(self):
-        self.assertTrue(AppConfig().weapon_frida)
-        self.assertTrue(TuLinhConfig().frida_mode)
+    def test_old_configs_with_ocr_choices_still_load_and_keep_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
-            path.write_text(json.dumps({"weapon_frida": False, "max_clicks": 7}), encoding="utf-8")
+            path.write_text(json.dumps({"weapon_frida": False, "weapon_reader_version": 1, "max_clicks": 7,
+                                        "upscale_factor": 3.0}), encoding="utf-8")
             cfg = AppConfig.load(path)
-            self.assertTrue(cfg.weapon_frida)
-            self.assertEqual(cfg.max_clicks, 7)
-            path.write_text(json.dumps({"weapon_frida": False, "weapon_reader_version": 1}), encoding="utf-8")
-            self.assertFalse(AppConfig.load(path).weapon_frida)
+            self.assertEqual((cfg.max_clicks, cfg.upscale_factor), (7, 3.0))
+            self.assertFalse(hasattr(cfg, "weapon_frida"))  # Không còn công tắc OCR.
             tpath = Path(tmp) / "tu_linh_config.json"
-            tpath.write_text(json.dumps({"frida_mode": False}), encoding="utf-8")
-            self.assertTrue(TuLinhConfig.load(tpath).frida_mode)
-            tpath.write_text(json.dumps({"frida_mode": False, "reader_version": 1}), encoding="utf-8")
-            self.assertFalse(TuLinhConfig.load(tpath).frida_mode)
+            tpath.write_text(json.dumps({"frida_mode": False, "reader_version": 1, "hover_after_click": False,
+                                         "max_clicks": 5}), encoding="utf-8")
+            tcfg = TuLinhConfig.load(tpath)
+            self.assertEqual(tcfg.max_clicks, 5)
+            self.assertFalse(hasattr(tcfg, "frida_mode"))
 
 
 class TrialGuardTests(unittest.TestCase):

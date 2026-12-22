@@ -1,7 +1,6 @@
 """Mô phỏng game không hỗ trợ DPI nằm trên màn có Scale khác màn chính (100%, 125%, 150%, 200%)."""
 
 import sys
-import threading
 import unittest
 from threading import Event
 from unittest.mock import Mock, patch
@@ -17,7 +16,6 @@ from dpi_scale import (
     GameDpi, compute_tooltip_scale, describe_game_dpi, describe_tooltip_image, measure_game_dpi,
     scale_image, scale_length, scale_rect,
 )
-from tu_linh_tab import TuLinhConfig, TuLinhItemProfile, TuLinhTab
 from weapon_scan import WeaponReading, crop_rect, filter_green_text, weapon_search_region
 from wgc_capture import WgcCaptureError, WindowGeometry, WindowGeometryChanged, WgcWindowCapture
 
@@ -171,29 +169,6 @@ class BagScaleTests(unittest.TestCase):
         self.assertIs(tab._grab_tooltip(region), raw)
 
 
-class TuLinhScaleTests(unittest.TestCase):
-    def test_tooltip_image_is_normalized_and_logged(self):
-        tab = object.__new__(TuLinhTab)
-        tab.config = TuLinhConfig(frida_mode=False, no_mouse_mode=False, hover_after_click=False, green_only_ocr=False)
-        tab.root = Mock()
-        tab._log = Mock()
-        tab._stop_event = threading.Event()
-        tab._find_game_hwnd = Mock(return_value=77)
-        tab._resolve_scan_region = Mock(return_value=(-900, 300, 160, 200))
-        tab._capture = Mock(return_value=Image.new("RGB", (160, 200), "#30d040"))
-        tab.ocr = Mock()
-        tab.ocr.recognize_image.return_value = (["Ngoại Công +20"], None, 0)
-        with patch("tu_linh_tab.tooltip_scale", return_value=1.5), \
-                patch("tu_linh_tab.get_physical_client_rect", return_value=(-1094, 210, 1054, 600)):
-            lines, image, _ = tab._scan_item_tooltip(TuLinhItemProfile(slot_point=(-950, 400)))
-            tab._scan_item_tooltip(TuLinhItemProfile(slot_point=(-950, 400)))
-        self.assertEqual(lines, ["Ngoại Công +20"])
-        self.assertEqual(image.size, (240, 300))
-        self.assertEqual(tab.ocr.recognize_image.call_args.args[0].size, (240, 300))
-        logs = [entry.args[-1] for entry in tab.root.after.call_args_list if isinstance(entry.args[-1], str)]
-        self.assertEqual(len([line for line in logs if "[DPI]" in line]), 1)  # Chỉ ghi lại khi DPI/vùng đổi.
-
-
 class WeaponScaleTests(unittest.TestCase):
     def setUp(self):
         self.app = AutoTayLuyenApp.__new__(AutoTayLuyenApp)
@@ -205,25 +180,6 @@ class WeaponScaleTests(unittest.TestCase):
         # Game 1054x600 trên màn phụ 100%: client và vùng quét bằng 2/3 so với khi ở màn chính 150%.
         self.target = (123, (-1094, 210, 1054, 600), (-900, 300, 160, 134), (-950, 400))
 
-    def test_capture_and_selection_are_scaled_together(self):
-        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", weapon_hover_mode="background")
-        seen = {}
-        wgc = Mock()
-        wgc.grab.side_effect = lambda bounds, stop: weapon_tooltip(1 / 1.5).resize(bounds[2:])
-
-        def read(hover, capture, *_args, **kwargs):
-            seen["image"] = capture()
-            seen["selection"] = kwargs["selection"]
-            return WeaponReading(seen["image"], seen["image"], [], None, detected=(30, 45, 240, 201))
-
-        with patch("app.read_weapon_tooltip", side_effect=read), patch("app.tooltip_scale", return_value=1.5):
-            reading = AutoTayLuyenApp._scan_weapon(self.app, cfg, self.target, Event(), wgc=wgc)
-        self.assertEqual(seen["image"].size, (240, 201))
-        self.assertEqual(reading.scale, 1.5)
-        self.assertEqual(seen["selection"][2:], (240, 201))
-        logged = [entry.args[0] for entry in self.app._log.call_args_list]
-        self.assertTrue(any(line.endswith("160, 134) · đã xác nhận đủ 5 OPT và kỹ năng.") for line in logged), logged)
-
     def test_confirm_crops_detected_box_on_the_normalized_frame(self):
         nearby = weapon_search_region(self.target[2], self.target[1])
         frame = Image.new("RGB", nearby[2:], "#101010")
@@ -232,22 +188,13 @@ class WeaponScaleTests(unittest.TestCase):
         detected = (30, 45, 240, 200)
         image = crop_rect(scene, detected)
         reading = WeaponReading(image, image, [], None, detected=detected, scale=1.5)
-        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", weapon_hover_mode="background")
+        cfg = AppConfig(weapon_capture_mode="wgc", weapon_hover_mode="background")
         wgc = Mock()
         wgc.grab.side_effect = lambda bounds, stop: frame
         AutoTayLuyenApp._confirm_weapon_wgc(self.app, cfg, self.target, reading, wgc, Event())
         self.assertEqual(wgc.grab.call_args.args[0], nearby)
         _, bands, clipped = filter_green_text(scale_image(weapon_tooltip(1 / 1.5), 1.5))
         self.assertEqual((bands, clipped), (6, False))
-
-    def test_primary_monitor_keeps_reading_untouched(self):
-        cfg = AppConfig(weapon_frida=False, weapon_capture_mode="wgc", weapon_hover_mode="background")
-        image = weapon_tooltip()
-        reading = WeaponReading(image, image, [], None)
-        wgc = Mock()
-        wgc.grab.side_effect = lambda bounds, stop: Image.new("RGB", bounds[2:])
-        with patch("app.read_weapon_tooltip", return_value=reading), patch("app.tooltip_scale", return_value=1.0):
-            self.assertIs(AutoTayLuyenApp._scan_weapon(self.app, cfg, self.target, Event(), wgc=wgc), reading)
 
     def test_moved_window_is_reported_as_geometry_change(self):
         with patch("app.is_tngh_game_window", return_value=True), \
@@ -264,7 +211,7 @@ class WeaponScaleTests(unittest.TestCase):
         self.app._weapon_click_point = Mock(return_value=(-700, 500))
         self.app._post_weapon_run = Mock()
         with self.assertRaises(WindowGeometryChanged):
-            AutoTayLuyenApp._auto_loop(self.app, AppConfig(weapon_frida=False), self.target, Event())
+            AutoTayLuyenApp._auto_loop(self.app, AppConfig(), self.target, Event())
         self.app._post_weapon_run.assert_not_called()
 
     def test_waits_until_window_stops_moving(self):

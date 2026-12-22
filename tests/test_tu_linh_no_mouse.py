@@ -20,7 +20,7 @@ BRIGHT = Image.new("RGB", (60, 60), "#30d040")
 
 def make_tab(config=None, *, cursorless=True):
     tab = object.__new__(TuLinhTab)
-    tab.config = config or TuLinhConfig(frida_mode=False, no_mouse_mode=True)
+    tab.config = config or TuLinhConfig(no_mouse_mode=True)
     tab.root = Mock()
     tab.root.after.side_effect = lambda _delay, callback, *args: callback(*args)
     tab._log = Mock()
@@ -149,7 +149,7 @@ class InputRoutingTests(unittest.TestCase):
 
 class ScanTooltipTests(unittest.TestCase):
     def make(self, images, *, green=True):
-        tab = make_tab(TuLinhConfig(frida_mode=False, no_mouse_mode=True, click_point=(700, 700), hover_wait=0.1))
+        tab = make_tab(TuLinhConfig(no_mouse_mode=True, click_point=(700, 700), hover_wait=0.1))
         tab._resolve_scan_region = Mock(return_value=(300, 100, 60, 60))
         tab._wait_real_cursor_off_game = Mock(return_value=False)
         tab._real_cursor_on_game = Mock(return_value=False)
@@ -159,34 +159,9 @@ class ScanTooltipTests(unittest.TestCase):
         tab.ocr.recognize_image.return_value = (["Ngoại Công +20"], None, 0)
         return tab, TuLinhItemProfile(slot_point=(400, 300))
 
-    def test_baseline_is_taken_at_the_reforge_button_before_hovering(self):
-        tab, prof = self.make([DARK, BRIGHT])
-        with patch("tu_linh_tab.time.sleep"):
-            lines, _img, _t = tab._scan_item_tooltip(prof)
-        self.assertEqual(lines, ["Ngoại Công +20"])
-        moves = [c.args[0] for c in tab._cursorless.move.call_args_list]
-        self.assertEqual(moves, [(700, 700), (403, 300), (400, 300)])
-        self.assertEqual(tab._capture.call_count, 2)
-
-    def test_unchanged_tooltip_stops_instead_of_reading_old_image(self):
-        tab, prof = self.make([DARK] * 4)
-        with patch("tu_linh_tab.time.sleep"), self.assertRaisesRegex(ValueError, "tooltip không hiện/không đổi"):
-            tab._scan_item_tooltip(prof)
-        self.assertEqual(tab._capture.call_count, 4)  # Ảnh nền + 3 lần rê.
-        tab.ocr.recognize_image.assert_not_called()
-
-    def test_real_cursor_on_game_does_not_count_as_an_attempt(self):
-        tab, prof = self.make([DARK, BRIGHT, BRIGHT])
-        tab._real_cursor_on_game.side_effect = [True, False]
-        with patch("tu_linh_tab.time.sleep"):
-            tab._scan_item_tooltip(prof)
-        self.assertEqual(tab._wait_real_cursor_off_game.call_count, 2)
-        self.assertEqual(tab._capture.call_count, 3)
-
-
 class AutoLoopTests(unittest.TestCase):
     def run_loop(self, readings, *, match_at=None):
-        cfg = TuLinhConfig(frida_mode=False, no_mouse_mode=True, click_point=(700, 700), auto_next_item=False, auto_open_forge=True,
+        cfg = TuLinhConfig(no_mouse_mode=True, click_point=(700, 700), auto_next_item=False, auto_open_forge=True,
                            beep_on_match=False, save_match_screenshot=False, delay_after_click=0.05,
                            delay_between_loops=0.02)
         cfg.profiles["thanh_long"] = TuLinhItemProfile(rules=[StatRule(name="Ngoại Công")], min_matched_rules=1,
@@ -230,7 +205,7 @@ class AutoLoopTests(unittest.TestCase):
 
 class ForgeOpenTests(unittest.TestCase):
     def test_bag_key_not_working_stops_before_any_click(self):
-        tab = make_tab(TuLinhConfig(frida_mode=False, no_mouse_mode=True, cap_tb_point=(500, 500)))
+        tab = make_tab(TuLinhConfig(no_mouse_mode=True, cap_tb_point=(500, 500)))
         tab._find_template_on_screen = Mock(return_value=None)
         with tempfile.TemporaryDirectory() as tmp, patch("tu_linh_tab.TEMPLATES_DIR", Path(tmp)):
             (Path(tmp) / "bag_title.png").write_bytes(b"x")
@@ -240,7 +215,7 @@ class ForgeOpenTests(unittest.TestCase):
         tab._cursorless.click.assert_not_called()
 
     def test_forge_panel_missing_after_posted_clicks_stops(self):
-        tab = make_tab(TuLinhConfig(frida_mode=False, no_mouse_mode=True, cap_tb_point=(500, 500), truyen_ky_point=(510, 510),
+        tab = make_tab(TuLinhConfig(no_mouse_mode=True, cap_tb_point=(500, 500), truyen_ky_point=(510, 510),
                                     duc_lai_point=(520, 520)))
         tab._find_template_on_screen = Mock(return_value=None)
         with tempfile.TemporaryDirectory() as tmp, patch("tu_linh_tab.TEMPLATES_DIR", Path(tmp)):
@@ -270,7 +245,7 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "tu_linh_config.json"
             self.assertFalse(TuLinhConfig.load(path).no_mouse_mode)
-            TuLinhConfig(frida_mode=False, no_mouse_mode=True).save(path)
+            TuLinhConfig(no_mouse_mode=True).save(path)
             self.assertTrue(TuLinhConfig.load(path).no_mouse_mode)
 
 
