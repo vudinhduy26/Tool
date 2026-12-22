@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from bag_config import SCAN_ONLY_FORCED
+
 import copy
 import datetime
 import json
@@ -1569,6 +1571,9 @@ class TuLinhTab(ttk.Frame):
         return True
 
     def start_auto(self) -> None:
+        if SCAN_ONLY_FORCED:
+            self._log("Bản QUÉT THỬ: Tứ Linh bị tắt, chỉ dùng tab Túi B (F7 quét thử).")
+            return
         if self._running:
             return
         self.sync_ui_to_config()

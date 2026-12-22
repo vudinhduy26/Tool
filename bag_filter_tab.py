@@ -26,7 +26,7 @@ SKILL_ONLY = "kỹ năng"
 MAX_SKILL_LEVEL = 3  # Cấp kỹ năng phái trên trang bị cao nhất là +3
 RANDOM_OPT_COUNT = 4  # Số dòng opt ngẫu nhiên trên trang bị (chỉ các dòng này được xét điều kiện thuộc tính)
 from bag_config import (
-    ALL_12_SECTS, POINT_LABELS, REGION_LABELS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR,
+    SCAN_ONLY_FORCED, ALL_12_SECTS, POINT_LABELS, REGION_LABELS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR,
     compute_grid_centers, contains_region, default_hoa_son_bag_rules, pixel_region,
     to_client_coordinates, to_screen_pixels, visible_on_monitors,
 )
@@ -40,6 +40,7 @@ from bag_cursorless import CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSI
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta
 from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, dump_line, parse_bag_tooltip,
                           tooltip_lines)
+from scan_only import ScanOnlyBlocked, format_scan_row, scan_only_decision
 from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_length, tooltip_scale
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
@@ -563,6 +564,11 @@ class BagFilterTab(ttk.Frame):
         ttk.Checkbutton(s3b, text="Đọc chữ bằng Frida (thử nghiệm)", variable=self.var_frida_text).pack(side=tk.LEFT)
         self.var_frida_compare = tk.BooleanVar(value=True)
         ttk.Checkbutton(s3b, text="So sánh với OCR", variable=self.var_frida_compare).pack(side=tk.LEFT, padx=(8, 0))
+        self.var_scan_only = tk.BooleanVar(value=False)
+        chk_scan = ttk.Checkbutton(s3b, text="Chỉ quét thử (không hủy/mua/chuyển)", variable=self.var_scan_only)
+        chk_scan.pack(side=tk.LEFT, padx=(8, 0))
+        if SCAN_ONLY_FORCED:
+            chk_scan.state(["disabled"])
         s4 = ttk.Frame(spd)
         s4.pack(fill=tk.X, pady=(2, 0))
         self.var_invert = tk.BooleanVar(value=True)
@@ -639,6 +645,7 @@ class BagFilterTab(ttk.Frame):
         self.var_fast_skill.set(c.fast_skill_first)
         self.var_frida_text.set(c.frida_text_mode)
         self.var_frida_compare.set(c.frida_text_compare)
+        self.var_scan_only.set(c.scan_only)
         self.var_only_green.set(c.only_green_opts)
         self.var_ignore_diac.set(c.ignore_diacritics)
         self.var_min_matched.set(c.min_matched_rules)
@@ -686,6 +693,7 @@ class BagFilterTab(ttk.Frame):
         c.fast_skill_first = bool(self.var_fast_skill.get())
         c.frida_text_mode = bool(self.var_frida_text.get())
         c.frida_text_compare = bool(self.var_frida_compare.get())
+        c.scan_only = bool(self.var_scan_only.get()) or SCAN_ONLY_FORCED
         c.only_green_opts = bool(self.var_only_green.get())
         c.ignore_diacritics = bool(self.var_ignore_diac.get())
         c.min_matched_rules = max(1, int(self.var_min_matched.get()))
@@ -1242,8 +1250,9 @@ class BagFilterTab(ttk.Frame):
                 _, client = self._game_geometry()
                 self._check_coordinates(client, ["bag_grid_region"])
                 rx, ry, rw, rh = to_screen_pixels(self.config.bag_grid_region, client)
+                self._guard_scan_only("lăn chuột")
                 scroll_at(rx + rw // 2, ry + rh // 2, -n)
-            except ValueError as exc:
+            except (ValueError, ScanOnlyBlocked) as exc:
                 self._coordinate_warning(str(exc))
 
         self._log(f"Test lăn chuột xuống {n} nấc tại lưới Túi B sau 1 giây...")
@@ -1649,7 +1658,12 @@ class BagFilterTab(ttk.Frame):
         self.root.after(0, self._log, f"[Test ô #1] Màn hình={screens} | đích={target} px | "
                                      f"{results} | con trỏ sau di={actual} px")
 
+    def _guard_scan_only(self, action: str) -> None:
+        if self.config.scan_only:
+            raise ScanOnlyBlocked(f"Đang ở chế độ Chỉ quét thử: đã CHẶN {action} (chỉ được rê chuột để đọc tooltip).")
+
     def _do_click(self, x: int, y: int) -> None:
+        self._guard_scan_only("click")
         if self._cursorless is not None:
             self._input_window((x, y))
             self._cursorless.click((x, y))
@@ -1663,6 +1677,7 @@ class BagFilterTab(ttk.Frame):
             self._record_bot_mouse(x, y)
 
     def _do_right_click(self) -> None:
+        self._guard_scan_only("click chuột phải")
         if self._cursorless is not None:
             # Như chuột thật: bấm phải tại chỗ con trỏ (giả) đang đứng sau thao tác gần nhất.
             point = self._cursorless.last_point or self._last_hover_pt
@@ -1683,6 +1698,7 @@ class BagFilterTab(ttk.Frame):
             right_click()
 
     def _do_drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        self._guard_scan_only("kéo thả")
         if self._cursorless is not None:
             self._input_window((x1, y1), (x2, y2))
             self._cursorless.drag((x1, y1), (x2, y2))
@@ -1696,6 +1712,7 @@ class BagFilterTab(ttk.Frame):
             self._record_bot_mouse(x2, y2)
 
     def _do_press_vk(self, vk: int) -> None:
+        self._guard_scan_only(f"bấm phím VK=0x{vk:02X}")
         if self._cursorless is not None:
             self._cursorless.key(vk, self._focus_point())
             return
@@ -1706,6 +1723,7 @@ class BagFilterTab(ttk.Frame):
             press_vk(vk)
 
     def _do_type_number(self, num_str: str) -> None:
+        self._guard_scan_only("gõ số")
         if self._cursorless is not None:
             self._cursorless.type_number(num_str, self._focus_point())
             return
@@ -1716,6 +1734,7 @@ class BagFilterTab(ttk.Frame):
             select_all_and_type_number(num_str)
 
     def _do_clear_number(self) -> None:
+        self._guard_scan_only("xóa ô số")
         if self._cursorless is not None:
             self._cursorless.clear_number(self._focus_point())
             return
@@ -1726,6 +1745,7 @@ class BagFilterTab(ttk.Frame):
             clear_number_field()
 
     def _do_type_digits(self, num_str: str) -> None:
+        self._guard_scan_only("gõ số")
         if self._cursorless is not None:
             self._cursorless.type_digits(num_str, self._focus_point())
             return
@@ -1736,6 +1756,7 @@ class BagFilterTab(ttk.Frame):
             type_digits(num_str)
 
     def _do_scroll(self, x: int, y: int, notches: int) -> None:
+        self._guard_scan_only("lăn chuột")
         self._input_window((x, y))
         if self._cursorless is not None:
             self._cursorless.wheel((x, y), notches)
@@ -2569,6 +2590,9 @@ class BagFilterTab(ttk.Frame):
         if not c.bag_grid_region:
             messagebox.showwarning("Thiếu cấu hình", "Vui lòng chọn Lưới Túi B trước.")
             return
+        if c.scan_only:
+            self._start_scan_only()
+            return
         if c.page_mode == "sort" and not c.sort_btn_point:
             messagebox.showwarning("Thiếu cấu hình", "Đang chọn 'Bấm Sắp xếp dồn đồ' nhưng chưa chọn Nút Sắp xếp.")
             return
@@ -2645,6 +2669,154 @@ class BagFilterTab(ttk.Frame):
                 self.root.deiconify()
             except Exception:
                 pass
+
+    # ---------------- Chỉ quét thử (Frida text vs OCR, không thao tác đồ) ----------------
+
+    def _start_scan_only(self) -> None:
+        c = self.config
+        if c.tooltip_mode == "fixed" and not c.tooltip_fixed_region:
+            messagebox.showwarning("Thiếu cấu hình", "Hãy chọn Vùng Tooltip cố định trước.")
+            return
+        if c.no_mouse_mode and (problem := frida_problem() or wgc_problem()):
+            self._log(f"{LOG_PREFIX} Không chạy: {problem}")
+            messagebox.showerror("Chưa dùng được chế độ Không chiếm chuột", problem)
+            return
+        try:
+            hwnd, client = self._game_geometry()
+            self._log_start_geometry(hwnd, client)
+            self._check_coordinates(client, ["bag_grid_region"] + (
+                ["tooltip_fixed_region"] if c.tooltip_mode == "fixed" else []))
+        except ValueError as exc:
+            self._coordinate_warning(str(exc))
+            return
+        if self._on_before_start:
+            self._on_before_start()
+        self._running = True
+        self._stop_event.clear()
+        self._scanned_count = self._kept_count = self._destroyed_count = self._empty_count = 0
+        self._last_hover_pt = (0, 0)
+        self._expected_mouse_pos = None
+        self.btn_start.configure(state=tk.DISABLED)
+        self.btn_stop.configure(state=tk.NORMAL, bg="#c62f37")
+        self.lbl_status.configure(text="ĐANG QUÉT THỬ (không hủy/mua/chuyển) | F8/ESC dừng", foreground="#1d4ed8")
+        mode = NO_MOUSE_LABEL if c.no_mouse_mode else "ngầm" if c.background_mode else "chuột thật"
+        self._log(f"=== BẮT ĐẦU QUÉT THỬ TÚI B ({mode}, HWND={hwnd}): chỉ rê và đọc, KHÔNG hủy/mua/chuyển. "
+                  f"Frida text={'bật' if c.frida_text_mode else 'tắt'}, so sánh OCR={'bật' if c.frida_text_compare else 'tắt'} ===")
+        if not (c.no_mouse_mode or c.background_mode):
+            self.root.iconify()
+            bring_window_to_front(hwnd)
+        self._worker_thread = threading.Thread(target=self._scan_only_loop, daemon=True)
+        self._worker_thread.start()
+
+    def _scan_only_loop(self) -> None:
+        session = ExitStack()
+        summary = {"ô có đồ": 0, "dự kiến giữ": 0, "dự kiến hủy": 0, "lệch → giữ": 0, "thiếu dữ liệu": 0,
+                   "Frida bắt được": 0, "ô trống": 0}
+        try:
+            enable_thread_dpi_awareness()
+            self.ocr.ensure_loaded()
+            c = self.config
+            label = "[Quét thử]"
+            if c.no_mouse_mode:
+                session.enter_context(self._cursorless_session(label))
+            elif not self._use_bg() and self._stop_event.wait(0.3):
+                return
+            if c.frida_text_mode:
+                session.enter_context(self._frida_text_session(label))
+                if not self._frida_text_active:
+                    self._log_from_thread(f"{label} Frida text không gắn được: chỉ có OCR (xem dòng lỗi phía trên).")
+            report = LOGS_DIR / f"quet_thu_{datetime.datetime.now():%Y%m%d_%H%M%S}.jsonl"
+            LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            self._log_from_thread(f"{label} Ghi chi tiết từng ô vào {report}")
+            bag_reg = self._reg(c.bag_grid_region)
+            slots = compute_grid_centers(bag_reg, c.bag_rows, c.bag_cols)
+            idx = 0
+            while idx < len(slots) and not self._stop_event.is_set():
+                if not c.no_mouse_mode and self._yield_if_user_active():
+                    continue
+                sx, sy = slots[idx]
+                if self._is_slot_empty_fast(sx, sy):
+                    summary["ô trống"] += 1
+                    idx += 1
+                    continue
+                if c.no_mouse_mode and self._wait_real_cursor_off_game():
+                    return
+                row = self._scan_one_slot(idx, sx, sy, bag_reg)
+                if row is None:
+                    return
+                summary["ô có đồ"] += 1
+                summary["Frida bắt được"] += row["frida"] is not None
+                summary["dự kiến giữ" if row["action"] == "GIỮ" else "dự kiến hủy"] += 1
+                summary["lệch → giữ"] += row["reason"].startswith("lệch")
+                summary["thiếu dữ liệu"] += "thiếu" in row["reason"]
+                try:
+                    with open(report, "a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                except OSError:
+                    pass
+                self._scanned_count += 1
+                self.root.after(0, self._update_stats_lbl)
+                idx += 1
+            done = ", ".join(f"{k} {v}" for k, v in summary.items())
+            self.root.after(0, lambda: self.stop_auto(f"Quét thử xong: {done}. Không hủy/mua/chuyển món nào."))
+        except Exception as exc:
+            err = str(exc)
+            self.root.after(0, lambda: self.stop_auto(f"Lỗi khi quét thử: {err}"))
+        finally:
+            try:
+                session.close()
+            except Exception as exc:
+                self._log_from_thread(f"{LOG_PREFIX} Lỗi khi đóng phiên hook/WGC: {exc}")
+            self._run_geometry = None
+
+    def _scan_one_slot(self, idx: int, sx: int, sy: int, bag_reg) -> Optional[dict]:
+        """Rê một ô, đọc Frida + OCR, ghi quyết định DỰ KIẾN. Không bao giờ bấm gì. None = bị dừng."""
+        c = self.config
+        slot = f"[Quét thử] Ô #{idx + 1}"
+        tt_reg = self._compute_tooltip_region(sx, sy)
+        self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, self._game_geometry()[1], get_monitor_rects())
+        before_arr = np.array(self._grab_tooltip(tt_reg).convert("RGB"))
+        self._frida_text_arm()
+        start = time.perf_counter()
+        self._do_move(min(bag_reg[0] + bag_reg[2] - 1, sx + 2), sy)
+        time.sleep(0.015)
+        self._do_move(sx, sy)
+        if self._stop_event.wait(min(0.14, c.hover_delay)):
+            return None
+        raw_img = self._grab_tooltip(tt_reg)
+        deadline = time.perf_counter() + max(0.0, c.hover_delay - min(0.14, c.hover_delay))
+        changed = False
+        while True:
+            green, diff = BagFilterTab._tooltip_change(before_arr, raw_img, c.tooltip_mode)
+            changed = changed or diff >= 3.0
+            if (green >= 45 and diff >= 3.0) or time.perf_counter() >= deadline:
+                break
+            if self._stop_event.wait(0.045):
+                return None
+            raw_img = self._grab_tooltip(tt_reg)
+        tooltip_ms = round((time.perf_counter() - start) * 1000)
+
+        frida_lines, frida_ms, records = None, None, []
+        if self._frida_text_active:
+            t0 = time.perf_counter()
+            capture = self._text_hook().take()
+            records = capture.get("records") or []
+            frida_lines = parse_bag_tooltip(records)
+            frida_ms = round((time.perf_counter() - t0) * 1000, 1)
+        t0 = time.perf_counter()
+        ocr_lines, ocr_mode = self._read_bag_tooltip(raw_img)
+        ocr_ms = round((time.perf_counter() - t0) * 1000)
+
+        row = scan_only_decision(
+            frida_lines, ocr_lines, ocr_mode, tooltip_changed=changed,
+            evaluate=lambda lines: self._evaluate_tooltip_lines(lines))
+        row.update({"slot": idx + 1, "point": [sx, sy], "time": datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3],
+                    "tooltip_ms": tooltip_ms, "frida_ms": frida_ms, "ocr_ms": ocr_ms,
+                    "frida_attached": self._frida_text_active, "frida_records": len(records)})
+        if frida_lines is None and self._frida_text_active:
+            row["frida_raw_tail"] = [r.get("out") for r in records[-20:]]
+        self._log_from_thread(format_scan_row(slot, row))
+        return row
 
     def _auto_loop(self) -> None:
         session = ExitStack()

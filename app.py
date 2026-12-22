@@ -24,7 +24,8 @@ from pynput import keyboard
 
 from bag_filter_tab import BagFilterTab
 from app_logger import write_log
-from bag_config import ALL_12_SECTS
+from bag_config import ALL_12_SECTS, SCAN_ONLY_FORCED
+from scan_only import SCAN_ONLY_TITLE
 from config import (
     APP_DIR, CURSORLESS_HOVER_MODES, DEFAULT_WEAPON_CHANGE_RETRIES, DEFAULT_WEAPON_CHANGE_TIMEOUT, MATCHES_DIR,
     WEAPON_CHANGE_POLL_INTERVAL, AppConfig, StatRule, TNGH_STAT_PRESETS, WeaponSkillFilter,
@@ -105,7 +106,7 @@ WEAPON_MAX_RETARGETS = 10
 class AutoTayLuyenApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Auto Tẩy Luyện Vũ Khí - TNGH")
+        self.root.title("Auto Tẩy Luyện Vũ Khí - TNGH" + (SCAN_ONLY_TITLE if SCAN_ONLY_FORCED else ""))
         width = min(1180, self.root.winfo_screenwidth() - 48)
         height = min(740, self.root.winfo_screenheight() - 100)
         self.root.geometry(f"{width}x{height}")
@@ -1555,6 +1556,9 @@ class AutoTayLuyenApp:
             self.stop_auto("Tự dừng do chuyển sang chạy tab khác.")
 
     def start_auto(self) -> None:
+        if SCAN_ONLY_FORCED:
+            self._log("Bản QUÉT THỬ: tẩy luyện vũ khí bị tắt, chỉ dùng tab Túi B (F7 quét thử).")
+            return
         if self._running or self._weapon_testing or (self._worker_thread and self._worker_thread.is_alive()):
             return
         try:
@@ -1922,7 +1926,10 @@ class AutoTayLuyenApp:
 
     def _start_hotkey_listener(self) -> None:
         def on_press(key: keyboard.Key | keyboard.KeyCode | None) -> None:
-            if key == keyboard.Key.f5:
+            if SCAN_ONLY_FORCED and key in (keyboard.Key.f5, keyboard.Key.f9):
+                # Bản quét thử: chỉ Túi B (F7, luôn chỉ quét); Tứ Linh và tẩy luyện bị tắt để không thao tác đồ.
+                self.root.after(0, self._log, "Bản QUÉT THỬ: F5/F9 bị tắt, chỉ dùng F7 (quét thử Túi B) và F8/ESC.")
+            elif key == keyboard.Key.f5:
                 self.root.after(0, self.tulinh_tab.start_auto)
             elif key == keyboard.Key.f6:
                 if self.tulinh_tab.is_running:

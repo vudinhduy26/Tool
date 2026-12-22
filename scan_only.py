@@ -1,0 +1,79 @@
+"""Chế độ Chỉ quét thử của Túi B: quyết định DỰ KIẾN từ Frida text và OCR, không thao tác đồ.
+
+Dùng để so hai nguồn đọc tooltip trên game thật trước khi tin Frida text: mỗi ô ghi dòng đọc được, kết luận
+giữ/hủy của từng bên và thời gian đọc. Hai bên lệch hoặc thiếu dữ liệu thì dự kiến GIỮ (hủy không hoàn tác được).
+"""
+from __future__ import annotations
+
+from typing import Callable, Optional
+
+from tooltip_text import describe_comparison
+
+SCAN_ONLY_TITLE = " [BẢN QUÉT THỬ FRIDA - không hủy/mua/chuyển]"
+SKILL_ONLY = "kỹ năng"  # Như bag_filter_tab.SKILL_ONLY: OCR chỉ đọc dòng kỹ năng là đủ kết luận.
+KEEP, DISCARD = "GIỮ", "HỦY"
+
+
+class ScanOnlyBlocked(RuntimeError):
+    """Một thao tác bấm/kéo/gõ/lăn bị chặn vì đang chỉ quét thử."""
+
+
+def ocr_readable(lines: Optional[list[str]], mode: Optional[str]) -> bool:
+    """Như vòng lọc thật: đọc được khi chỉ có dòng kỹ năng, hoặc >= 2 dòng và >= 12 ký tự."""
+    if not lines:
+        return False
+    if mode == SKILL_ONLY:
+        return True
+    return len(lines) >= 2 and sum(len(line.strip()) for line in lines) >= 12
+
+
+def scan_only_decision(frida_lines: Optional[list[str]], ocr_lines: Optional[list[str]], ocr_mode: Optional[str], *,
+                       tooltip_changed: bool, evaluate: Callable[[list[str]], object]) -> dict:
+    """Kết luận dự kiến cho một ô. Chỉ HỦY khi bên có dữ liệu đều nói hủy và tooltip chắc chắn là của ô này."""
+    frida_ev = evaluate(frida_lines) if frida_lines else None
+    ocr_ok = ocr_readable(ocr_lines, ocr_mode)
+    ocr_ev = evaluate(ocr_lines) if ocr_ok else None
+    frida_decision = None if frida_ev is None else KEEP if frida_ev.is_match else DISCARD
+    ocr_decision = None if ocr_ev is None else KEEP if ocr_ev.is_match else DISCARD
+
+    if not tooltip_changed:
+        action, reason = KEEP, "thiếu dữ liệu: tooltip không đổi khi rê (ảnh có thể là tooltip ô trước)"
+    elif frida_decision is None and ocr_decision is None:
+        action, reason = KEEP, "thiếu dữ liệu: Frida và OCR đều không đọc được tooltip"
+    elif frida_decision is None:
+        action, reason = ocr_decision, "thiếu Frida, theo OCR"
+    elif ocr_decision is None:
+        action, reason = frida_decision, "thiếu OCR, theo Frida"
+    elif frida_decision == ocr_decision:
+        action, reason = frida_decision, "Frida và OCR cùng kết luận"
+    else:
+        action, reason = KEEP, f"lệch: Frida {frida_decision}, OCR {ocr_decision} → giữ cho an toàn"
+
+    return {
+        "action": action, "reason": reason,
+        "frida": frida_lines, "frida_decision": frida_decision,
+        "frida_summary": getattr(frida_ev, "summary", None),
+        "ocr": ocr_lines or [], "ocr_mode": ocr_mode, "ocr_decision": ocr_decision,
+        "ocr_summary": getattr(ocr_ev, "summary", None),
+        "compare": describe_comparison(frida_lines, ocr_lines) if frida_lines and ocr_ok else None,
+    }
+
+
+def format_scan_row(slot: str, row: dict) -> str:
+    """Một dòng log dễ đọc cho một ô."""
+    frida_ms = "—" if row.get("frida_ms") is None else f"{row['frida_ms']} ms"
+    if row.get("frida") is None:
+        frida = "không bắt được" if row.get("frida_attached") else "chưa gắn"
+        if row.get("frida_attached"):
+            frida += f" ({row.get('frida_records', 0)} chuỗi)"
+    else:
+        frida = f"{' ; '.join(row['frida'])} → {row['frida_decision']} ({row['frida_summary']})"
+    if row.get("ocr_decision") is None:
+        ocr = "không đọc được" + (f": {' ; '.join(row['ocr'])}" if row.get("ocr") else "")
+    else:
+        ocr = f"{' ; '.join(row['ocr'])} → {row['ocr_decision']} ({row['ocr_summary']})"
+    text = (f"{slot}: DỰ KIẾN {row['action']} ({row['reason']}) | rê→tooltip {row.get('tooltip_ms')} ms, "
+            f"Frida {frida_ms}, OCR {row.get('ocr_ms')} ms | Frida: {frida} | OCR ({row.get('ocr_mode')}): {ocr}")
+    if row.get("compare"):
+        text += f" | so dòng: {row['compare']}"
+    return text

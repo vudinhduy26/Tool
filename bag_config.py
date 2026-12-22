@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -11,6 +12,8 @@ from config import APP_DIR, StatRule
 BAG_CONFIG_PATH = APP_DIR / "bag_config.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 CLIENT_COORDINATES = "client_fraction_v1"
+# Bản chạy thử (ChayThu_Frida.bat đặt TNGH_SCAN_ONLY=1): Túi B luôn chỉ quét, không tắt được trong giao diện.
+SCAN_ONLY_FORCED = os.environ.get("TNGH_SCAN_ONLY") == "1"
 
 POINT_LABELS = {
     "bag_title_target": "Tiêu đề Túi B",
@@ -201,6 +204,8 @@ class BagFilterConfig:
     frida_text_mode: bool = False
     # Khi bật Frida text: vẫn chạy OCR để so sánh và ghi log (chậm như OCR); hai bên kết luận khác nhau thì GIỮ.
     frida_text_compare: bool = True
+    # Chỉ quét thử: rê từng ô, đọc Frida + OCR, ghi quyết định DỰ KIẾN; không hủy, không chuyển, không mua.
+    scan_only: bool = False
     only_green_opts: bool = True  # Chỉ đọc dòng OPT xanh lá ngẫu nhiên + dòng Kỹ năng (bỏ qua dòng mặc định màu trắng/xanh dương)
     ignore_diacritics: bool = True
     min_matched_rules: int = 3
@@ -330,6 +335,7 @@ class BagFilterConfig:
             fast_skill_first=bool(raw.get("fast_skill_first", True)),
             frida_text_mode=bool(raw.get("frida_text_mode", False)),
             frida_text_compare=bool(raw.get("frida_text_compare", True)),
+            scan_only=bool(raw.get("scan_only", False)) or SCAN_ONLY_FORCED,
             only_green_opts=bool(raw.get("only_green_opts", True)),
             ignore_diacritics=bool(raw.get("ignore_diacritics", True)),
             min_matched_rules=max(1, int(raw.get("min_matched_rules", 3))),
