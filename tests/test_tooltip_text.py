@@ -234,3 +234,12 @@ class ReadTooltipTextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DestroyMarkerTest(unittest.TestCase):
+    def test_finds_destroy_or_restore_lines_only(self):
+        from tooltip_text import destroy_marker_lines
+        records = [{"out": "^FF0000Đang tiêu hủy\nCăn Cốt + 303"}, {"out": "Có thể hồi phục trong túi"},
+                   {"out": "Đang tiêu hủy"}, {"out": None}]
+        self.assertEqual(destroy_marker_lines(records), ["Đang tiêu hủy", "Có thể hồi phục trong túi"])
+        self.assertEqual(destroy_marker_lines([{"out": "Lực Đạo + 208"}]), [])

@@ -32,7 +32,9 @@ RANDOM_OPT_COUNT = 4  # Số dòng opt ngẫu nhiên trên trang bị (chỉ cá
 DESTROY_SETTLE_MAX_S = 10.0  # Tối đa chờ các ô vừa bấm Hủy trống hẳn; không bao giờ coi hết giờ là trống.
 # Log 22/12 15:08: game bỏ qua lệnh Hủy ô #11 (34 ô khác đã xóa, 20 phút sau món vẫn còn). Chế độ Sắp xếp: hết thời gian
 # chờ thì bấm Sắp xếp rồi đọc lại cả lưới từng ô (món đạt vẫn giữ, món không đạt mới Hủy), không Hủy lại theo tọa độ
-# cũ. Tối đa chừng này lượt liên tiếp như vậy; lượt kẹt kế tiếp thì DỪNG an toàn như trước.
+# cũ. Tối đa chừng này lượt kẹt liên tiếp mà 'Dùng' KHÔNG giảm; lượt kẹt kế tiếp thì DỪNG an toàn như trước.
+# Log 22/12 17:00–17:03 (game lag): lượt nào cũng kẹt vài ô nhưng 'Dùng' vẫn giảm 100 → 66 → 43 → 12; lượt kẹt mà
+# 'Dùng' giảm là có tiến triển nên không tính vào giới hạn (tổng số lượt vẫn bị chặn bởi số lượt tối đa mỗi đợt).
 DESTROY_STUCK_SORT_RETRIES = 2
 STATE_SETTLE_MAX_S = 3.0     # Tối đa chờ 'Dùng' và lưới ổn định sau Sắp xếp / trước khi mua.
 SETTLE_POLL_S = 0.3          # Khoảng giữa hai lần kiểm tra trạng thái.
@@ -55,8 +57,8 @@ from matcher import (
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLEAR_KEYS, CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta, window_pid
-from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, dump_line, parse_bag_tooltip,
-                          tooltip_lines)
+from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, destroy_marker_lines, dump_line,
+                          parse_bag_tooltip, tooltip_lines)
 import scan_only as so
 from bag_counter import BagCounter
 from scan_only import (ScanOnlyBlocked, format_frida_row, format_scan_row, frida_only_decision, frida_read_problem,
@@ -3082,8 +3084,10 @@ class BagFilterTab(ttk.Frame):
         """
         start = time.perf_counter()
         seen, since, records = None, 0.0, []
+        self._last_frida_records = []
         while True:
             records = self._text_hook().take().get("records") or []
+            self._last_frida_records = records
             lines = parse_bag_tooltip(records)
             now = time.perf_counter()
             if lines is not None and lines == seen:
@@ -3571,7 +3575,7 @@ class BagFilterTab(ttk.Frame):
                 return ", ".join(f"#{i + 1} ({slot_position(i + 1, c.bag_cols)})" for i in pending)
 
             def stop_destroy_unconfirmed(label: str, pending: list[int], sorted_retries: int = 0) -> None:
-                tried = (f" (đã Sắp xếp rồi đọc lại cả lưới {sorted_retries} lượt liên tiếp mà vẫn kẹt)"
+                tried = (f" (đã Sắp xếp rồi đọc lại cả lưới {sorted_retries} lượt kẹt liên tiếp mà 'Dùng' không giảm)"
                          if sorted_retries else "")
                 stop_safely(f"⚠ [{label}] Sau {DESTROY_SETTLE_MAX_S:.0f} s vẫn thấy đồ ở ô đã bấm Hủy "
                             f"{pending_cells(pending)}: chưa xác nhận game đã hủy (lag/kẹt){tried}. Đã DỪNG an toàn: "
@@ -3789,6 +3793,13 @@ class BagFilterTab(ttk.Frame):
                             halt(idx + 1, problem)
                             return items_found
                         slot_start = time.perf_counter() - read["slot_ms"] / 1000
+                        records = getattr(self, "_last_frida_records", None)
+                        marked = destroy_marker_lines(records) if isinstance(records, list) else []
+                        if marked:
+                            # Chẩn đoán (22/12 17:14: game báo 'Đang tiêu hủy', món có thể hồi phục trong túi): chỉ ghi
+                            # log để xác minh tooltip có cho biết trạng thái này không, CHƯA đổi cách xử lý.
+                            log(f"[Chẩn đoán] [{page_label}] Ô #{idx + 1}: chuỗi tooltip có chữ tiêu hủy/hồi phục: "
+                                + " | ".join(marked))
                         lines, raw_img = read["lines"], read["image"]
                         mode = f"Frida, chờ {read['wait_ms']} ms, thử lại {read['retries']}"
                         previous_lines = lines
@@ -4097,18 +4108,18 @@ class BagFilterTab(ttk.Frame):
                     # Sau khi dồn đồ, lưới có thể vẫn đầy dù đã lọc hết một trang.
                     before = usage
                     max_rounds = 24
-                    stuck_sorts = 0  # Số lượt Hủy kẹt LIÊN TIẾP đã xử lý bằng Sắp xếp + đọc lại.
+                    stuck_sorts = 0  # Số lượt Hủy kẹt LIÊN TIẾP mà 'Dùng' không giảm (đã xử lý bằng Sắp xếp + đọc lại).
 
                     def sort_after_stuck(label: str, what: str) -> bool:
                         """Hủy kẹt: Sắp xếp rồi lượt sau đọc lại cả lưới bằng tooltip (không Hủy lại theo tọa độ cũ).
+                        Lượt kẹt mà 'Dùng' sau Sắp xếp nhỏ hơn đầu lượt là có tiến triển: không tính vào giới hạn.
                         False = đã dừng (hết số lượt cho phép, hoặc bị dừng)."""
                         nonlocal stuck_sorts, before
                         if stuck_sorts >= DESTROY_STUCK_SORT_RETRIES:
                             return False
-                        stuck_sorts += 1
+                        start = before
                         log(f"⚠ [{label}] {what} → bấm Sắp xếp rồi đọc lại cả lưới Túi B từng ô (món đạt vẫn giữ, "
-                            f"món không đạt mới Hủy; KHÔNG Hủy lại theo ô cũ). Lần {stuck_sorts}/"
-                            f"{DESTROY_STUCK_SORT_RETRIES}.")
+                            "món không đạt mới Hủy; KHÔNG Hủy lại theo ô cũ).")
                         clear_pending_destroys()  # Món kẹt được đọc lại như món thật, không còn là 'đang chờ xóa'.
                         self._do_click(*self._pt(c.sort_btn_point))
                         if self._stop_event.wait(0.65):
@@ -4116,7 +4127,15 @@ class BagFilterTab(ttk.Frame):
                         before = settled_usage()
                         if self._stop_event.is_set():
                             return False
-                        log(f"[{label}] Sau Sắp xếp: Dùng {usage_text(before)} ({usage_src()}) → lọc tiếp.")
+                        progressed = start is not None and before is not None and before[0] < start[0]
+                        if progressed:
+                            stuck_sorts = 0
+                            note = "có tiến triển, không tính vào giới hạn kẹt"
+                        else:
+                            stuck_sorts += 1
+                            note = f"KHÔNG giảm: lượt kẹt liên tiếp {stuck_sorts}/{DESTROY_STUCK_SORT_RETRIES}"
+                        log(f"[{label}] Sau Sắp xếp: Dùng {usage_text(start)} → {usage_text(before)} ({usage_src()}), "
+                            f"{note} → lọc tiếp.")
                         return True
 
                     for sort_round in range(1, max_rounds + 1):
@@ -4166,7 +4185,8 @@ class BagFilterTab(ttk.Frame):
                                 return
                             stop_safely(f"⚠ [{label}] Sau khi Hủy {len(attempts)} món, Dùng (Frida) là {after[0]}/{after[1]} "
                                         f"thay vì {expected}: 'Dùng' chưa giảm đủ (còn món chờ xóa hoặc lệnh Hủy hụt), "
-                                        f"đã Sắp xếp rồi đọc lại cả lưới {stuck_sorts} lượt liên tiếp mà vẫn kẹt. "
+                                        f"đã Sắp xếp rồi đọc lại cả lưới {stuck_sorts} lượt kẹt liên tiếp mà 'Dùng' không "
+                                        "giảm. "
                                         "Đã DỪNG an toàn: KHÔNG quét lại, KHÔNG hủy lại, KHÔNG mua.")
                             return
                         clear_pending_destroys()
