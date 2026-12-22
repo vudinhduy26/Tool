@@ -1,0 +1,364 @@
+"""Đọc chữ tooltip bằng Frida (thử nghiệm): ghi lại chuỗi Lua game tạo khi tooltip hiện, thay cho OCR.
+
+Game (engine Angelica) vẽ chữ bằng Direct3D + font FreeType riêng (FTDriver3.dll), không qua DrawText/TextOut
+của Windows. Mô tả món đồ được dựng bằng script Lua 5.1 (UTF-8): 4 dòng OPT ghép bằng toán tử '..', chỉ số
+định dạng bằng string.format. Bản dò trên game thật (22/12) cho thấy họ sprintf của msvcr80 chỉ thấy dòng kỹ
+năng và từng con số, không thấy dòng OPT; MultiByteToWideChar chỉ thấy tên file GBK. Nên hook đặt ở luaS_newlstr
+(hàm Lua tạo mọi chuỗi, kể cả kết quả '..' và string.format), tìm theo chữ ký byte ở luaV_concat.
+
+Hook chỉ ĐỌC (không sửa bộ nhớ, không đổi kết quả), chỉ gắn trong lúc tool rê một ô (arm → take) và tự gỡ sau
+ARM_TTL_MS. Không bắt được tooltip hợp lệ thì tool dùng OCR như cũ.
+"""
+from __future__ import annotations
+
+import atexit
+import json
+import re
+import threading
+import unicodedata
+from typing import Callable, Iterable, Optional
+
+from virtual_hover import VirtualHoverError, load_frida, process_description, window_pid
+
+HOOK_SOURCE_LABEL = "Frida text"
+# Giữ chừng này chuỗi MỚI NHẤT mỗi lần rê (vòng tròn: tooltip dựng sau cùng không bị mất); cũ hơn bị bỏ.
+MAX_RECORDS = 400
+MAX_CHARS = 4000
+# Hook Lua tự gỡ nếu tool không lấy kết quả trong thời gian này (tool treo/dừng giữa chừng).
+ARM_TTL_MS = 10000
+
+AGENT_SOURCE = r"""
+'use strict';
+const MAX_RECORDS = %(max_records)d;
+const MAX_CHARS = %(max_chars)d;
+const ARM_TTL_MS = %(arm_ttl_ms)d;
+const state = { armed: false, seq: 0, records: [], dropped: 0, errors: 0, lastError: '', calls: 0, timer: null };
+const hooked = [];
+const main = Process.enumerateModules()[0];
+
+function modOff(p) {
+  try {
+    const m = Process.findModuleByAddress(p);
+    return m ? m.name + '+0x' + p.sub(m.base).toString(16) : p.toString();
+  } catch (e) { return String(p); }
+}
+// Chỉ giữ chuỗi có thể là dòng tooltip: có chữ ngoài ASCII (tiếng Việt) hoặc dấu '+', '%%', '['.
+function interesting(s) { return !!s && s.length >= 2 && /[^\x00-\x7f]|[+%%\[]/.test(s); }
+function fail(e) { state.errors++; state.lastError = String(e); }
+
+// luaV_concat: 'call luaS_newlstr; add esp,0xc; mov [ebx],eax; mov dword [ebx+8],LUA_TSTRING'. Duy nhất trong exe.
+const CONCAT_SITE = 'e8 ?? ?? ?? ?? 83 c4 0c 89 03 c7 43 08 04 00 00 00';
+// Đầu luaS_newlstr có bước băm Lua 5.1: 'step = (l >> 5) + 1' = 'shr ecx,5; add ecx,1'.
+const HASH_STEP = [0xc1, 0xe9, 0x05, 0x83, 0xc1, 0x01];
+
+function findNewlstr() {
+  const sites = [];
+  for (const r of main.enumerateRanges('r-x')) {
+    for (const m of Memory.scanSync(r.base, r.size, CONCAT_SITE)) sites.push(m.address);
+  }
+  if (sites.length !== 1) return { error: 'tìm thấy ' + sites.length + ' chỗ gọi luaS_newlstr trong luaV_concat (cần đúng 1)' };
+  const target = sites[0].add(5).add(sites[0].add(1).readS32());
+  const head = new Uint8Array(target.readByteArray(0x30));
+  for (let i = 0; i + HASH_STEP.length <= head.length; i++) {
+    if (HASH_STEP.every((b, j) => head[i + j] === b)) return { addr: target, site: sites[0] };
+  }
+  return { error: 'hàm tại ' + modOff(target) + ' không giống luaS_newlstr' };
+}
+
+const newlstr = findNewlstr();
+let listener = null;
+if (newlstr.addr) hooked.push('luaS_newlstr@' + modOff(newlstr.addr));
+
+function onEnter(args) {
+  if (!state.armed) return;
+  state.calls++;
+  const len = args[2].toInt32();
+  if (len < 4 || len > MAX_CHARS) return;
+  let s;
+  try { s = args[1].readUtf8String(len); } catch (e) { return; }  // Chuỗi GBK (tên file...) không phải UTF-8: bỏ.
+  if (!interesting(s)) return;
+  if (state.records.length >= MAX_RECORDS) { state.records.shift(); state.dropped++; }
+  state.records.push({ fn: 'luaS_newlstr', fmt: null, out: s, ra: modOff(this.returnAddress), t: Date.now() });
+}
+
+function unhook() {
+  state.armed = false;
+  if (state.timer !== null) { clearTimeout(state.timer); state.timer = null; }
+  if (listener !== null) { listener.detach(); listener = null; }
+}
+
+rpc.exports = {
+  hooked() { return hooked; },
+  problem() { return newlstr.error || ''; },
+  // Mở cửa sổ ghi mới (xóa chuỗi cũ) và gắn hook Lua. Gọi ngay trước khi rê vào ô.
+  // clear=false: chỉ gia hạn hook, GIỮ chuỗi đã ghi (tooltip dựng muộn sau lần chờ trước vẫn còn).
+  arm(clear) {
+    if (!newlstr.addr) return 0;
+    if (clear !== false) { state.records = []; state.dropped = 0; }
+    state.seq++;
+    try {
+      if (listener === null) listener = Interceptor.attach(newlstr.addr, { onEnter: onEnter });
+    } catch (e) { fail(e); return 0; }
+    state.armed = true;
+    if (state.timer !== null) clearTimeout(state.timer);
+    state.timer = setTimeout(unhook, ARM_TTL_MS);
+    return state.seq;
+  },
+  // Lấy chuỗi đã ghi từ lúc arm(); vẫn ghi tiếp tới lần arm()/disarm() hoặc hết ARM_TTL_MS.
+  take() { return { seq: state.seq, records: state.records.slice(), dropped: state.dropped }; },
+  disarm() { unhook(); state.records = []; return true; },
+  stats() { return { calls: state.calls, errors: state.errors, lastError: state.lastError, seq: state.seq }; },
+};
+""" % {"max_records": MAX_RECORDS, "max_chars": MAX_CHARS, "arm_ttl_ms": ARM_TTL_MS}
+
+# ---------------- Phân tích chuỗi (thuần Python, có unittest) ----------------
+
+# Mã màu Angelica: '^RRGGBB' (đôi khi '^#RRGGBB'); thêm vài thẻ định dạng hay gặp.
+_COLOR_RE = re.compile(r"\^#?[0-9A-Fa-f]{6}")
+_TAG_RE = re.compile(r"&[^&\r\n]{0,40}&")
+_SPLIT_RE = re.compile(r"\\r\\n|\\r|\\n|[\r\n\t]+")
+_SPACE_RE = re.compile(r"\s+")
+RANDOM_OPT_COUNT = 4  # Như bag_filter_tab: 4 dòng OPT ngẫu nhiên nằm ngay trên dòng kỹ năng phái.
+SKILL_LINE_RE = re.compile(r"^\[([^\]]+)\]\s*(.+?)\s*\+\s*([1-9])$")
+STAT_LINE_RE = re.compile(r"\+\s*\d{2,}|\d\s*%")
+
+
+def clean_text(text: str) -> list[str]:
+    """Bỏ mã màu/thẻ, tách dòng, gom khoảng trắng. Trả các dòng không rỗng."""
+    if not text:
+        return []
+    text = unicodedata.normalize("NFC", text)
+    text = _COLOR_RE.sub("", text)
+    text = _TAG_RE.sub("", text)
+    out = []
+    for part in _SPLIT_RE.split(text):
+        line = _SPACE_RE.sub(" ", part).strip()
+        if line:
+            out.append(line)
+    return out
+
+
+def _is_text_line(line: str) -> bool:
+    # Bỏ chuỗi định dạng còn sót ('%s +%d'), chuỗi không có chữ cái, và đường dẫn/tên file.
+    if "%" in line and re.search(r"%[-+ #0-9.]*[sdiuxXfgcSl]", line):
+        return False
+    if not any(ch.isalpha() for ch in line):
+        return False
+    if "\\" in line or ("/" in line and "." in line):
+        return False
+    return True
+
+
+def tooltip_lines(records: Iterable[dict]) -> list[str]:
+    """Các dòng chữ theo thứ tự game tạo ra. Game có thể dựng lại tooltip nhiều lần (cả tooltip của ô trước);
+    dòng trùng chỉ giữ lần CUỐI để lần dựng mới nhất nằm cuối danh sách, đúng thứ tự."""
+    lines = []
+    for record in records:
+        lines.extend(line for line in clean_text(record.get("out") or "") if _is_text_line(line))
+    last = {line: i for i, line in enumerate(lines)}
+    return [line for i, line in enumerate(lines) if last[line] == i]
+
+
+def bag_tooltip_lines(lines: list[str], opt_count: int = RANDOM_OPT_COUNT) -> Optional[list[str]]:
+    """Cắt đúng phần bộ lọc dùng: opt_count dòng chỉ số ngay trên dòng kỹ năng phái cuối cùng, cộng dòng kỹ năng.
+
+    Trả None nếu chưa giống tooltip đồ Túi B: phải có dòng kỹ năng '[Phái] Tên +N' và đủ dòng chỉ số phía trên
+    (chỉ tính từ sau dòng kỹ năng trước đó, nếu có, để không lẫn tooltip của ô khác).
+    """
+    skills = [i for i, line in enumerate(lines) if SKILL_LINE_RE.match(line)]
+    if not skills:
+        return None
+    skill_idx = skills[-1]
+    start = skills[-2] + 1 if len(skills) > 1 else 0
+    stats = [line for line in lines[start:skill_idx] if STAT_LINE_RE.search(line)]
+    if len(stats) < opt_count:
+        return None
+    return stats[-opt_count:] + [lines[skill_idx]]
+
+
+def parse_bag_tooltip(records: list[dict]) -> Optional[list[str]]:
+    """Dòng OPT + kỹ năng của tooltip dựng SAU CÙNG trong lần rê.
+
+    Ưu tiên một chuỗi duy nhất chứa đủ tooltip (Lua ghép cả mô tả bằng '..'), xét từ chuỗi mới nhất về trước;
+    không có thì ghép các mảnh của mọi chuỗi theo thứ tự (dòng tạo riêng lẻ).
+    """
+    for record in reversed(records):
+        lines = [line for line in clean_text(record.get("out") or "") if _is_text_line(line)]
+        found = bag_tooltip_lines(lines)
+        if found:
+            return found
+    return bag_tooltip_lines(tooltip_lines(records))
+
+
+def _norm(line: str) -> str:
+    text = unicodedata.normalize("NFD", line.casefold())
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Mn").replace("đ", "d")
+    return re.sub(r"[^0-9a-z%+\[\]]", "", text)
+
+
+def compare_lines(frida: list[str], ocr: list[str]) -> tuple[int, int, list[str]]:
+    """So từng dòng Frida với dòng OCR gần giống nhất (bỏ dấu, bỏ khoảng trắng).
+
+    Trả (số dòng khớp, số dòng Frida, mô tả các dòng khác).
+    """
+    pool = [_norm(line) for line in ocr]
+    matched = 0
+    diffs = []
+    for line in frida:
+        key = _norm(line)
+        if key in pool:
+            pool.remove(key)
+            matched += 1
+        else:
+            diffs.append(line)
+    return matched, len(frida), diffs
+
+
+def describe_comparison(frida: list[str], ocr: list[str]) -> str:
+    matched, total, diffs = compare_lines(frida, ocr)
+    text = f"khớp {matched}/{total} dòng"
+    if diffs:
+        text += "; Frida khác OCR: " + " ; ".join(diffs)
+    return text
+
+
+# ---------------- Phiên hook trong game ----------------
+
+def attach_hint(exc: BaseException) -> str:
+    """Gợi ý cách xử lý cho lỗi gắn đã gặp trên game thật."""
+    if "allocate target memory" in str(exc):
+        # Frida nạp agent vào game bằng một vùng nhớ liền; game 32-bit chạy lâu, gắn/gỡ hook nhiều lần
+        # (mỗi lượt F7 Không chiếm chuột) thì không gian địa chỉ bị chia vụn, không còn chỗ đủ lớn.
+        return (" Game 32-bit không còn vùng nhớ trống đủ lớn để nạp Frida (thường sau nhiều giờ chơi và nhiều lần "
+                "gắn/gỡ hook). Hãy khởi động lại game rồi thử lại.")
+    return ""
+
+
+class TooltipTextReader:
+    """Một phiên Frida riêng (không đụng phiên rê ảo) chỉ ghi chuỗi; gắn khi chạy F7, gỡ khi dừng/thoát."""
+
+    def __init__(self, log: Callable[[str], None], *, frida_loader=load_frida, pid_of=window_pid,
+                 describe=process_description):
+        self._log = log
+        self._frida_loader = frida_loader
+        self._pid_of = pid_of
+        self._describe = describe
+        self._lock = threading.RLock()
+        self._session = None
+        self._script = None
+        self._pid: Optional[int] = None
+        atexit.register(self.detach, "Tool thoát.")
+
+    @property
+    def attached(self) -> bool:
+        return self._script is not None
+
+    @property
+    def pid(self) -> Optional[int]:
+        return self._pid
+
+    def _api(self):
+        script = self._script
+        if script is None:
+            raise VirtualHoverError("Frida text chưa gắn vào game hoặc đã bị gỡ.")
+        return getattr(script, "exports_sync", None) or script.exports
+
+    def attach(self, hwnd: int) -> str:
+        pid = self._pid_of(hwnd)
+        with self._lock:
+            if self._script is not None and self._pid == pid:
+                return f"Frida text đã gắn sẵn {self._describe(pid)}."
+        self.detach("Đổi cửa sổ game.")
+        frida = self._frida_loader()
+        session = script = None
+        try:
+            session = frida.attach(pid)
+            script = session.create_script(AGENT_SOURCE)
+            script.on("message", self._on_message)
+            script.load()
+            session.on("detached", lambda reason, *rest: self._on_detached(session, reason))
+            api = getattr(script, "exports_sync", None) or script.exports
+            hooked = list(api.hooked())
+            problem = api.problem()
+            if problem:
+                raise RuntimeError(f"không tìm thấy hàm Lua để hook ({problem}); game có thể đã cập nhật")
+        except Exception as exc:
+            for cleanup in (getattr(script, "unload", None), getattr(session, "detach", None)):
+                if cleanup is not None:
+                    try:
+                        cleanup()
+                    except Exception:
+                        pass
+            raise VirtualHoverError(
+                f"Gắn Frida text vào {self._describe(pid)} thất bại: {type(exc).__name__}: {exc}."
+                f"{attach_hint(exc)} Dùng OCR."
+            ) from exc
+        with self._lock:
+            self._session, self._script, self._pid = session, script, pid
+        message = f"Frida text: đã gắn (chỉ đọc) vào {self._describe(pid)}, hook {', '.join(hooked)}."
+        self._log(message)
+        return message
+
+    def arm(self, clear: bool = True) -> None:
+        """Bắt đầu ghi cho một lần rê (clear=False: giữ chuỗi đã ghi, chỉ gia hạn hook). Lỗi không ném ra."""
+        with self._lock:
+            try:
+                self._api().arm(bool(clear))
+            except Exception:
+                pass
+
+    def take(self) -> dict:
+        with self._lock:
+            try:
+                return dict(self._api().take())
+            except Exception as exc:
+                return {"records": [], "dropped": 0, "error": str(exc)}
+
+    def detach(self, reason: str = "") -> str:
+        with self._lock:
+            session, script, pid = self._session, self._script, self._pid
+            self._session = self._script = self._pid = None
+        if script is None and session is None:
+            return ""
+        stats = {}
+        try:
+            api = getattr(script, "exports_sync", None) or script.exports
+            api.disarm()
+            stats = dict(api.stats())
+        except Exception:
+            pass
+        for action in (getattr(script, "unload", None), getattr(session, "detach", None)):
+            if action is not None:
+                try:
+                    action()
+                except Exception:
+                    pass
+        why = f" ({reason})" if reason else ""
+        message = (f"Frida text: đã gỡ hook khỏi PID={pid}{why}; {stats.get('seq', 0)} lần ghi, "
+                   f"lỗi trong hook={stats.get('errors', 0)}"
+                   + (f" ({stats['lastError']})" if stats.get("lastError") else "") + ".")
+        try:
+            self._log(message)
+        except Exception:
+            pass
+        return message
+
+    def _on_message(self, message, _data) -> None:
+        if message.get("type") == "error":
+            self._log(f"Frida text: lỗi script trong game: {message.get('description')}")
+
+    def _on_detached(self, session, reason) -> None:
+        with self._lock:
+            if self._session is not session:
+                return
+            pid = self._pid
+            self._session = self._script = self._pid = None
+        self._log(f"Frida text: mất kết nối với PID={pid} ({reason}); dùng OCR.")
+
+
+def dump_line(slot: str, capture: dict, frida_lines: Optional[list[str]], ocr_lines: Optional[list[str]]) -> str:
+    """Một dòng JSONL để chẩn đoán: chuỗi thô (kèm hàm, format, địa chỉ gọi) + kết quả phân tích + OCR."""
+    # 80 chuỗi cuối là đủ thấy tooltip dựng sau cùng; giữ file log nhỏ.
+    return json.dumps({"slot": slot, "dropped": capture.get("dropped", 0), "error": capture.get("error"),
+                       "records": (capture.get("records") or [])[-80:], "frida": frida_lines, "ocr": ocr_lines},
+                      ensure_ascii=False)

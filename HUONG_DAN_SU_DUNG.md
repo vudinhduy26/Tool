@@ -1,6 +1,6 @@
 # HƯỚNG DẪN SỬ DỤNG TOOL AUTO TIẾU NGẠO GIANG HỒ (TNGH)
 
-Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & chữ tiếng Việt offline (**RapidOCR**), **không can thiệp bộ nhớ game**, gồm 3 tính năng chính:
+Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ tooltip qua hook **Frida chỉ đọc** (Túi B, Tứ Linh, Vũ Khí; RapidOCR chỉ còn dùng ở Túi B cho dòng 'Dùng' và ô số lượng khi mua), **không sửa bộ nhớ game**, gồm 3 tính năng chính:
 1. **Mua Thương Thành (`J`) & Lọc Túi `B`** (mua đồ theo hàng đợi, lọc OPT xanh + kỹ năng 12 môn phái, cất đồ ngon vào Túi Đế Vương, tự hủy đồ rác & sắp xếp).
 2. **Tẩy Luyện Tứ Linh (`Đúc lại Truyền Kỳ`)**: tự mở bảng Đúc lại, tẩy lần lượt cả **4 món Tứ Linh** với 4 bộ OPT riêng biệt, xong món này tự click phải đổi sang món tiếp theo.
 3. **Tẩy Luyện Vũ Khí**: tự bấm tẩy và dừng khi ra đủ dòng thuộc tính mong muốn.
@@ -72,6 +72,8 @@ Tool hỗ trợ tự động hoàn toàn bằng nhận diện hình ảnh & ch�
 
 ## 4. Hướng dẫn Tab 2: Tẩy Luyện Tứ Linh (`F5` / `F6`)
 
+> **Đọc bằng Frida:** tab Tứ Linh và Vũ Khí đọc OPT và kỹ năng từ chuỗi chữ của game qua hook Frida chỉ đọc, không dùng OCR. Cần mở tool bằng quyền Admin. Đọc thiếu, ra kết quả cũ sau khi bấm, mất hook hoặc sai PID thì tool dừng, không bấm tiếp.
+
 Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `Cấp T.Bị` → `Truyền Kỳ` → `Đúc lại Truyền Kỳ` → tẩy lần lượt từng món Tứ Linh → xong món này tự click phải đổi sang món tiếp theo**.
 
 ### Bước 1: Thiết lập bộ OPT riêng cho từng món (Mục 1 & Mục 3)
@@ -86,7 +88,7 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 ### Bước 2: Kiểm tra thao tác mở & đọc OPT xanh (Mục 2)
 - Các tọa độ chuẩn (`Cấp T.Bị`, `Truyền Kỳ`, `Đúc lại TK`, `Rèn lại`, 4 ô món Tứ Linh) đã được lưu sẵn theo hệ tọa độ tương đối.
 - Bấm **`Test mở Đúc lại`** để kiểm tra tool tự mở bảng `Đúc lại Truyền Kỳ`.
-- Bấm **`Test OCR`** để kiểm tra tool tự trỏ chuột vào ô Tứ Linh, đợi tooltip hiện và cắt riêng **5 dòng OPT xanh lá** (tự bỏ dòng xanh dương cố định `Thể Phách + 142 / Căn Cốt + 142`, bỏ ngọc khảm và bỏ bảng `Thuộc tính bộ` bên phải).
+- Bấm **`Test đọc`** để kiểm tra tool tự trỏ chuột vào ô Tứ Linh, đợi tooltip hiện và cắt riêng **5 dòng OPT xanh lá** (tự bỏ dòng xanh dương cố định `Thể Phách + 142 / Căn Cốt + 142`, bỏ ngọc khảm và bỏ bảng `Thuộc tính bộ` bên phải).
 - Bấm **`BẮT ĐẦU TỨ LINH (F5)`** để chạy tự động cả 4 linh! Khi trúng món nào, tool sẽ kêu bíp, tự lưu ảnh vào thư mục `matches/` rồi tự click phải sang món kế tiếp.
 
 ---
@@ -95,7 +97,7 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 
 1. Bấm **`Làm mới`** ở ô **`Cửa sổ game:`** và chọn đúng cửa sổ `LouLx Game - VN - ...`.
 2. Bấm **`Chọn điểm`** cho **`Nút Tẩy Luyện`** và **`Chọn vùng`** kéo bọc vùng hiển thị dòng thuộc tính vũ khí.
-3. Bấm **`Test OCR`** để kiểm tra độ chính xác.
+3. Bấm **`Test đọc`** để kiểm tra độ chính xác.
 4. Cài điều kiện dòng mong muốn ở Mục 2 → bấm **`BẮT ĐẦU (F9)`** (`F10` hoặc `ESC` để dừng).
 
 ---

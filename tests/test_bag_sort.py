@@ -10,7 +10,7 @@ from bag_filter_tab import BagFilterTab
 class BagSortTest(unittest.TestCase):
     def simulate(self, *, stuck=False, readable=True, missed=False):
         tab = Mock()
-        c = tab.config = BagFilterConfig()
+        c = tab.config = BagFilterConfig(frida_text_mode=False)  # Đường OCR cũ.
         c.bag_grid_region = (0, 0, 200, 280)
         c.sort_btn_point = (300, 300)
         c.page_mode = "sort"

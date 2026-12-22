@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -11,6 +12,8 @@ from config import APP_DIR, StatRule
 BAG_CONFIG_PATH = APP_DIR / "bag_config.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 CLIENT_COORDINATES = "client_fraction_v1"
+# Bản chạy thử (ChayThu_Frida.bat đặt TNGH_SCAN_ONLY=1): Túi B luôn chỉ quét, không tắt được trong giao diện.
+SCAN_ONLY_FORCED = os.environ.get("TNGH_SCAN_ONLY") == "1"
 
 POINT_LABELS = {
     "bag_title_target": "Tiêu đề Túi B",
@@ -197,6 +200,15 @@ class BagFilterConfig:
     upscale_factor: float = 1.8
     invert_image: bool = True
     fast_skill_first: bool = True
+    # Đọc tooltip Túi B bằng hook Frida chỉ đọc (mặc định). F7 KHÔNG dùng OCR thay thế: Frida lỗi/không chắc thì dừng.
+    # Tắt = đọc bằng OCR như bản cũ (chủ tự chọn).
+    frida_text_mode: bool = True
+    # 1: lựa chọn Frida/OCR do người dùng lưu. Cấu hình cũ (không có số này) được chuyển sang Frida.
+    tooltip_reader_version: int = 1
+    # Chỉ dùng khi Chỉ quét thử: chạy thêm OCR để so với Frida và ghi log (chậm như OCR).
+    frida_text_compare: bool = True
+    # Chỉ quét thử: rê từng ô, đọc Frida + OCR, ghi quyết định DỰ KIẾN; không hủy, không chuyển, không mua.
+    scan_only: bool = False
     only_green_opts: bool = True  # Chỉ đọc dòng OPT xanh lá ngẫu nhiên + dòng Kỹ năng (bỏ qua dòng mặc định màu trắng/xanh dương)
     ignore_diacritics: bool = True
     min_matched_rules: int = 3
@@ -324,6 +336,10 @@ class BagFilterConfig:
             upscale_factor=min(4.0, max(1.0, float(raw.get("upscale_factor", 2.0)))),
             invert_image=bool(raw.get("invert_image", True)),
             fast_skill_first=bool(raw.get("fast_skill_first", True)),
+            frida_text_mode=(bool(raw.get("frida_text_mode", True)) if raw.get("tooltip_reader_version") == 1
+                             else True),
+            frida_text_compare=bool(raw.get("frida_text_compare", True)),
+            scan_only=bool(raw.get("scan_only", False)) or SCAN_ONLY_FORCED,
             only_green_opts=bool(raw.get("only_green_opts", True)),
             ignore_diacritics=bool(raw.get("ignore_diacritics", True)),
             min_matched_rules=max(1, int(raw.get("min_matched_rules", 3))),

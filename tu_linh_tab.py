@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from bag_config import SCAN_ONLY_FORCED
+
 import copy
 import datetime
 import json
@@ -22,8 +24,9 @@ import win32gui
 from PIL import Image, ImageTk
 
 from bag_config import BAG_CONFIG_PATH, CLIENT_COORDINATES, TEMPLATES_DIR, to_screen_pixels
-from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, cursorless_session, wgc_problem
-from app_logger import write_log
+from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, cursorless_session, wgc_problem
+from app_logger import LOGS_DIR, write_log
+from frida_tooltip import FridaTabReader, describe_read, parse_latest
 from config import APP_DIR, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import EvaluationResult, evaluate_ocr_lines, normalize_text
 from ocr_engine import VietnameseOCREngine
@@ -72,12 +75,14 @@ NO_MOUSE_WARNING = (
     "RỦI RO: thư mục game có kèm phần mềm chống hack Perfect Protector. Gắn hook có thể bị phát hiện, "
     "làm game thoát hoặc khóa tài khoản. Chỉ dùng trên game/server bạn tự quản lý.\n\n"
     "Hook chỉ gắn khi chạy F5 hoặc bấm nút Test, và được gỡ khi xong, khi dừng hoặc khi đóng tool. "
-    "Hãy thử Test OCR → Test mở Đúc lại → Test Click trước khi chạy cả vòng.\n\nBật chế độ này?"
+    "Hãy thử Test đọc → Test mở Đúc lại → Test Click trước khi chạy cả vòng.\n\nBật chế độ này?"
 )
 # Rèn lại bấy nhiêu lần liền mà OPT đọc được không đổi thì coi như game không nhận click ngầm và dừng.
 NO_MOUSE_MAX_SAME_READS = 3
 # Chênh lệch trung bình tối thiểu của vùng tooltip trước/sau khi rê ảo để coi là tooltip đã hiện.
 TOOLTIP_CHANGE_MIN = 3.0
+# Frida: sau khi bấm Rèn lại, chờ tối đa chừng này để thấy OPT mới (khác lần trước) rồi mới báo lỗi kết quả cũ.
+FRIDA_CHANGE_TIMEOUT_S = 3.0
 
 
 def default_rules_for_item(item_key: str) -> List[StatRule]:
@@ -149,16 +154,16 @@ class TuLinhConfig:
     duc_lai_point: Optional[Tuple[int, int]] = None
     forge_title_target: Optional[Tuple[int, int]] = None
     # Sau khi bấm Rèn lại tự trỏ chuột lại vào ô trang bị Tứ Linh để hiện tooltip và đọc opt xanh
-    hover_after_click: bool = True
+    hover_after_click: bool = True  # Không còn dùng: Frida luôn rê vào ô món (giữ để đọc cấu hình cũ).
     hover_wait: float = 0.60
     select_item_right_click: bool = True
-    green_only_ocr: bool = True
+    green_only_ocr: bool = True  # Không còn dùng (OCR đã bỏ); giữ để đọc cấu hình cũ.
     delay_after_click: float = 0.45
     delay_between_loops: float = 0.15
     max_clicks: int = 0
     ignore_diacritics: bool = True
-    upscale_factor: float = 2.5
-    invert_image: bool = True
+    upscale_factor: float = 2.5  # Không còn dùng (OCR đã bỏ); giữ để đọc cấu hình cũ.
+    invert_image: bool = True  # Không còn dùng (OCR đã bỏ); giữ để đọc cấu hình cũ.
     yield_to_user_mouse: bool = True
     yield_idle_sec: float = 3.0
     beep_on_match: bool = True
@@ -252,6 +257,8 @@ class TuLinhTab(ttk.Frame):
     _cursorless = None
     _wgc = None
     _dpi_note = None
+    _frida: Optional[FridaTabReader] = None
+    _last_frida_key: Optional[str] = None
     _game_client: Optional[Tuple[int, int, int, int]] = None
 
     def __init__(
@@ -338,7 +345,7 @@ class TuLinhTab(ttk.Frame):
         ).pack(side=tk.RIGHT, padx=2)
 
         # === LEFT 2: Tự mở Đúc lại Truyền Kỳ, Nút Rèn lại & Vùng quét OPT xanh ===
-        f1 = ui.fold(workspace.tools, 0, "Đúc lại, tọa độ và thử OCR")
+        f1 = ui.fold(workspace.tools, 0, "Đúc lại, tọa độ và thử đọc (Frida)")
         f1.columnconfigure(1, weight=1)
 
         open_r1 = ttk.Frame(f1)
@@ -380,22 +387,12 @@ class TuLinhTab(ttk.Frame):
         self.lbl_scan_reg = ttk.Label(f1, text="(Tự động cạnh ô món)", foreground="#475569", font=("Consolas", 9))
         self.lbl_scan_reg.grid(row=4, column=1, sticky="w", padx=6)
         ttk.Button(f1, text="Chọn vùng", command=self._pick_scan_reg).grid(row=4, column=2, padx=2)
-        ttk.Button(f1, text="Test OCR", command=self._test_ocr).grid(row=4, column=3, padx=2)
+        ttk.Button(f1, text="Test đọc", command=self._test_ocr).grid(row=4, column=3, padx=2)
 
         opt_r = ttk.Frame(f1)
         opt_r.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(4, 0))
-        self.var_hover_after = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            opt_r,
-            text="Trỏ lại ô sau khi rèn",
-            variable=self.var_hover_after,
-        ).pack(side=tk.LEFT, padx=(0, 8))
-        self.var_green_only = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            opt_r,
-            text="Chỉ đọc OPT xanh lá",
-            variable=self.var_green_only,
-        ).pack(side=tk.LEFT)
+        ttk.Label(opt_r, text="Đọc OPT bằng Frida: sau mỗi lần Rèn lại tool rê vào ô món để game dựng lại tooltip.",
+                  foreground="#475569", font=("Segoe UI", 8)).pack(side=tk.LEFT)
 
         opt_r2 = ttk.Frame(f1)
         opt_r2.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(2, 0))
@@ -489,8 +486,8 @@ class TuLinhTab(ttk.Frame):
         self.lbl_stats = ttk.Label(ctrl, text="Đang chọn: Thanh Long Giới Chỉ  |  Lần tẩy: 0", font=("Consolas", 9), foreground="#334155")
         self.lbl_stats.grid(row=2, column=0, columnspan=2, sticky="w")
 
-        # === RIGHT 2: Tốc độ & OCR ===
-        spd = ui.fold(workspace.tools, 8, "Nâng cao • Tốc độ, chuột và OCR")
+        # === RIGHT 2: Tốc độ & chuột ===
+        spd = ui.fold(workspace.tools, 8, "Nâng cao • Tốc độ và chuột")
         s1 = ttk.Frame(spd)
         s1.pack(fill=tk.X)
         ttk.Label(s1, text="Đợi sau click(s):").pack(side=tk.LEFT)
@@ -499,9 +496,6 @@ class TuLinhTab(ttk.Frame):
         ttk.Label(s1, text="Tối đa(0=∞):").pack(side=tk.LEFT)
         self.var_max_clicks = tk.IntVar(value=0)
         ttk.Spinbox(s1, from_=0, to=99999, increment=10, width=6, textvariable=self.var_max_clicks).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Label(s1, text="Zoom:").pack(side=tk.LEFT)
-        self.var_upscale = tk.DoubleVar(value=2.5)
-        ttk.Spinbox(s1, from_=1.0, to=4.0, increment=0.5, width=4, textvariable=self.var_upscale).pack(side=tk.LEFT, padx=2)
 
         s2 = ttk.Frame(spd)
         s2.pack(fill=tk.X, pady=(4, 0))
@@ -513,8 +507,6 @@ class TuLinhTab(ttk.Frame):
 
         s3 = ttk.Frame(spd)
         s3.pack(fill=tk.X, pady=(3, 0))
-        self.var_invert = tk.BooleanVar(value=True)
-        ttk.Checkbutton(s3, text="Đảo màu", variable=self.var_invert).pack(side=tk.LEFT, padx=(0, 8))
         self.var_beep = tk.BooleanVar(value=True)
         ttk.Checkbutton(s3, text="Kêu bíp", variable=self.var_beep).pack(side=tk.LEFT, padx=(0, 8))
         self.var_save_ss = tk.BooleanVar(value=True)
@@ -525,7 +517,7 @@ class TuLinhTab(ttk.Frame):
         self.var_no_mouse = tk.BooleanVar(value=False)
         ttk.Checkbutton(s4, text=NO_MOUSE_LABEL, variable=self.var_no_mouse,
                         command=self._toggle_no_mouse).pack(side=tk.LEFT)
-        ttk.Label(spd, text="Bật thì các nút Test OCR / Test Click / Test mở Đúc lại cũng chạy không chiếm chuột.",
+        ttk.Label(spd, text="Bật thì các nút Test đọc / Test Click / Test mở Đúc lại cũng chạy không chiếm chuột.",
                   foreground="#475569", font=("Segoe UI", 8)).pack(fill=tk.X)
 
         # === RIGHT 3: Preview ===
@@ -533,7 +525,7 @@ class TuLinhTab(ttk.Frame):
         prev.grid(row=2, column=0, sticky="ew", pady=(0, 6))
         self.lbl_preview = tk.Label(
             prev,
-            text="Chọn vùng dòng Tứ Linh rồi bấm 'Test OCR'",
+            text="Chọn ô món rồi bấm 'Test đọc' (đọc bằng Frida)",
             bg="#0f172a",
             fg="#94a3b8",
             height=6,
@@ -541,8 +533,8 @@ class TuLinhTab(ttk.Frame):
         )
         self.lbl_preview.pack(fill=tk.X)
 
-        # === RIGHT 4: OCR ===
-        ocr_f = ttk.LabelFrame(right, text="Các dòng OCR đọc được", style="Section.TLabelframe", padding=4)
+        # === RIGHT 4: Dòng đọc được ===
+        ocr_f = ttk.LabelFrame(right, text="Các dòng đọc được (Frida)", style="Section.TLabelframe", padding=4)
         ocr_f.grid(row=3, column=0, sticky="ew", pady=(0, 6))
         self.txt_ocr = tk.Text(ocr_f, height=5, font=("Consolas", 9), state=tk.DISABLED, bg="#f8fafc")
         self.txt_ocr.tag_configure("match", background="#dcfce7", foreground="#166534", font=("Consolas", 9, "bold"))
@@ -600,8 +592,6 @@ class TuLinhTab(ttk.Frame):
         self.var_active_item.set(c.active_item)
         self.var_auto_next.set(c.auto_next_item)
         self.var_auto_open_forge.set(c.auto_open_forge)
-        self.var_hover_after.set(c.hover_after_click)
-        self.var_green_only.set(c.green_only_ocr)
         self.var_select_rclick.set(c.select_item_right_click)
         self.var_hover_wait.set(c.hover_wait)
         for key, _ in TU_LINH_ITEMS:
@@ -613,8 +603,6 @@ class TuLinhTab(ttk.Frame):
         self.var_ignore_diac.set(c.ignore_diacritics)
         self.var_delay_click.set(c.delay_after_click)
         self.var_max_clicks.set(c.max_clicks)
-        self.var_upscale.set(c.upscale_factor)
-        self.var_invert.set(c.invert_image)
         self.var_yield_mouse.set(c.yield_to_user_mouse)
         self.var_yield_sec.set(c.yield_idle_sec)
         self.var_beep.set(c.beep_on_match)
@@ -630,8 +618,6 @@ class TuLinhTab(ttk.Frame):
         c.active_item = self.var_active_item.get()
         c.auto_next_item = bool(self.var_auto_next.get())
         c.auto_open_forge = bool(self.var_auto_open_forge.get())
-        c.hover_after_click = bool(self.var_hover_after.get())
-        c.green_only_ocr = bool(self.var_green_only.get())
         c.select_item_right_click = bool(self.var_select_rclick.get())
         c.hover_wait = max(0.08, float(self.var_hover_wait.get()))
         for key, _ in TU_LINH_ITEMS:
@@ -642,8 +628,6 @@ class TuLinhTab(ttk.Frame):
         c.ignore_diacritics = bool(self.var_ignore_diac.get())
         c.delay_after_click = max(0.05, float(self.var_delay_click.get()))
         c.max_clicks = max(0, int(self.var_max_clicks.get()))
-        c.upscale_factor = min(5.0, max(1.0, float(self.var_upscale.get())))
-        c.invert_image = bool(self.var_invert.get())
         c.yield_to_user_mouse = bool(self.var_yield_mouse.get())
         c.yield_idle_sec = max(0.5, float(self.var_yield_sec.get()))
         c.beep_on_match = bool(self.var_beep.get())
@@ -995,6 +979,9 @@ class TuLinhTab(ttk.Frame):
         return True
 
     def _test_open_forge(self) -> None:
+        if SCAN_ONLY_FORCED:
+            self._log("Bản QUÉT THỬ: không tự mở lò rèn (sẽ phải bấm). Hãy tự mở bảng Đúc lại rồi bấm 'Test đọc'.")
+            return
         self.sync_ui_to_config()
         if not self.config.cap_tb_point and not self.config.truyen_ky_point and not self.config.duc_lai_point:
             messagebox.showwarning(
@@ -1052,7 +1039,7 @@ class TuLinhTab(ttk.Frame):
         g = arr[:, :, 1].astype(np.int16)
         b = arr[:, :, 2].astype(np.int16)
 
-        # Xóa sạch chữ xanh dương / tím cố định để OCR không đọc nhầm
+        # Xóa chữ xanh dương / tím cố định để chỉ còn OPT xanh lá (dùng xác nhận tooltip trên màn hình)
         blue_mask = (b - g) >= 10
         clean = arr.copy()
         clean[blue_mask] = 0
@@ -1160,85 +1147,68 @@ class TuLinhTab(ttk.Frame):
         self,
         prof: TuLinhItemProfile,
         do_hover: bool = True,
+        previous_key: Optional[str] = None,
     ) -> Tuple[List[str], Image.Image, float]:
-        """
-        Trỏ chuột vào ô trang bị Tứ Linh (nếu bật), đợi tooltip hiện thật sự (có thử nhích lại nếu game hiện chậm),
-        chụp vùng quét, lọc riêng OPT xanh ở Panel 1 rồi chạy OCR.
-        Không chiếm chuột: chụp vùng khi chuột ảo đang ở nút Rèn lại rồi mới rê ảo vào ô; tooltip không đổi thì dừng
-        hẳn (báo lỗi) thay vì đọc ảnh cũ và bấm Rèn lại mù.
-        """
-        c = self.config
-        reg = self._resolve_scan_region(prof.slot_point)
-        if reg is None:
-            return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
+        """Rê vào ô món Tứ Linh và đọc OPT xanh bằng Frida (không OCR). Không chắc thì ValueError để dừng."""
+        return self._scan_item_frida(prof, previous_key=previous_key)
 
-        t0 = time.perf_counter()
-        scale = self._tooltip_scale(reg)
-        raw_img = Image.new("RGB", (60, 40), (15, 23, 42))
-        ocr_img = raw_img
-        hovering = do_hover and c.hover_after_click and prof.slot_point is not None
-        no_mouse = self._cursorless is not None
-        before = None
-        if no_mouse and hovering:
-            if self._wait_real_cursor_off_game():
-                return [], raw_img, 0.0
+    def _frida_reader(self) -> FridaTabReader:
+        if self._frida is None:
+            samples = (lambda: LOGS_DIR / f"frida_mau_{datetime.date.today():%Y-%m-%d}.jsonl") if SCAN_ONLY_FORCED else None
+            self._frida = FridaTabReader("Tứ Linh", self._log_from_thread, samples_path=samples)
+        return self._frida
+
+    def _scan_item_frida(self, prof: TuLinhItemProfile, *,
+                         previous_key: Optional[str]) -> Tuple[List[str], Image.Image, float]:
+        """Rê vào ô món và đọc OPT xanh bằng Frida. Không OCR. Thiếu/cũ/sai PID/mất hook → ValueError (dừng)."""
+        if prof.slot_point is None:
+            raise ValueError(f"[Frida Tứ Linh] Chưa chọn ô món '{self._active_item_name()}': Frida cần rê vào ô món để "
+                             "game dựng lại tooltip. Bấm 'Chọn ô món'. Đã dừng, không bấm Rèn lại.")
+        reg = self._resolve_scan_region(prof.slot_point)
+        hwnd = self._find_game_hwnd()
+        if not hwnd:
+            raise ValueError("[Frida Tứ Linh] Không thấy cửa sổ game đang chọn. Đã dừng.")
+        reader = self._frida_reader()
+        try:
+            reader.ensure(hwnd)
+        except Exception as exc:
+            raise ValueError(f"[Frida Tứ Linh] Frida không gắn được vào game: {exc}. Đã dừng, không bấm Rèn lại. "
+                             "Chạy tool bằng quyền Admin; nếu báo thiếu bộ nhớ thì khởi động lại game.") from exc
+        if self._cursorless is not None and self._wait_real_cursor_off_game():
+            return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
+        hx, hy = self._pt(prof.slot_point)
+
+        def hover() -> None:
+            self._move(hx + 3, hy)
+            time.sleep(0.04)
+            self._move(hx, hy)
+
+        def neutral() -> None:
             rest = self._rest_point()
             if rest is not None:
                 self._move(*rest)
-                if self._stop_event.wait(0.15):
-                    return [], raw_img, 0.0
-                before = np.array(scale_image(self._capture(reg), scale).convert("RGB"), dtype=np.int16)
 
-        attempts = 3 if hovering else 1
-        changed = before is None
-        attempt = 0
-        while attempt < attempts:
-            if hovering:
-                hx, hy = self._pt(prof.slot_point)
-                if attempt == 0:
-                    self._move(hx + 3, hy)
-                    time.sleep(0.04)
-                    self._move(hx, hy)
-                    wait_s = c.hover_wait
-                else:
-                    # Game chưa kịp vẽ tooltip -> nhích nhẹ 4px rồi trả về tâm ô và đợi thêm
-                    self._move(hx - 4, hy + 2)
-                    time.sleep(0.05)
-                    self._move(hx, hy)
-                    wait_s = 0.40
-                if self._stop_event.wait(wait_s):
-                    return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
+        def shows_tooltip():
+            if reg is None:
+                return True, Image.new("RGB", (60, 40), (15, 23, 42))
+            image = scale_image(self._capture(reg), self._tooltip_scale(reg))
+            crop, found_green = self._crop_green_opt_panel1(image)
+            return found_green, crop
 
-            raw_img = scale_image(self._capture(reg), scale)
-            if no_mouse and hovering and self._real_cursor_on_game():
-                # Game nhận cả chuột thật: ảnh vừa chụp có thể là tooltip theo chuột thật → chờ rồi rê lại.
-                if self._wait_real_cursor_off_game():
-                    return [], raw_img, 0.0
-                continue
-            attempt += 1
-            if not changed:
-                changed = self._tooltip_diff(before, raw_img) >= TOOLTIP_CHANGE_MIN
-            if c.green_only_ocr:
-                ocr_img, found_green = self._crop_green_opt_panel1(raw_img)
-                if found_green and changed:
-                    break
-            else:
-                ocr_img = raw_img
-                if changed:
-                    break
-
-        if not changed:
-            raise ValueError(
-                f"{LOG_PREFIX} Rê ảo vào ô {self._active_item_name()} {attempts} lần mà tooltip không hiện/không đổi: "
-                "game có thể không nhận rê ảo. Đã dừng để không bấm Rèn lại khi chưa đọc được OPT. "
-                "Hãy bấm 'Test OCR' hoặc tắt chế độ Không chiếm chuột."
-            )
-        lines, _proc, _t_ocr = self.ocr.recognize_image(
-            ocr_img, upscale=c.upscale_factor, invert=c.invert_image
-        )
-        lines = self._filter_set_bonus_lines(lines)
-        elapsed = time.perf_counter() - t0
-        return lines, ocr_img, elapsed
+        t0 = time.perf_counter()
+        read = reader.read(hwnd, hover, wait=self._stop_event.wait,
+                           parse=lambda records: parse_latest(records, need_skill=False),
+                           shows_tooltip=shows_tooltip, previous_key=previous_key, neutral=neutral,
+                           deadline_s=FRIDA_CHANGE_TIMEOUT_S if previous_key is not None else 0.0)
+        if read is None:
+            return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
+        self._log_from_thread(describe_read(f"Tứ Linh {self._active_item_name()}", read))
+        if read.problem or read.item is None:
+            raise ValueError(f"[Frida Tứ Linh] {self._active_item_name()}: {read.problem}. "
+                             "Đã dừng an toàn, không bấm Rèn lại.")
+        image = read.image if read.image is not None else Image.new("RGB", (60, 40), (15, 23, 42))
+        self._last_frida_key = read.item.key
+        return self._filter_set_bonus_lines(list(read.item.lines)), image, time.perf_counter() - t0
 
     def _tooltip_scale(self, reg: Tuple[int, int, int, int]) -> float:
         """Hệ số đưa ảnh tooltip về cỡ màn chính; ghi log DPI khi game sang màn khác hoặc vùng quét đổi."""
@@ -1259,6 +1229,9 @@ class TuLinhTab(ttk.Frame):
         return float(np.mean(np.abs(now - before)))
 
     def _test_click(self) -> None:
+        if SCAN_ONLY_FORCED:
+            self._log("Bản QUÉT THỬ: không bấm Rèn lại thử (chỉ đọc). Dùng 'Test đọc' để đọc bằng Frida.")
+            return
         self.sync_ui_to_config()
         if not self.config.click_point:
             messagebox.showwarning("Chưa chọn điểm", "Hãy chọn Nút Rèn lại trước.")
@@ -1297,22 +1270,33 @@ class TuLinhTab(ttk.Frame):
         no_mouse = self.config.no_mouse_mode
 
         def scan() -> None:
-            lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
+            try:
+                lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
+            except ValueError as exc:
+                def failed(err=str(exc)) -> None:
+                    if not no_mouse:
+                        self.root.deiconify()
+                    self._log(f"[Test đọc {self._active_item_name()}] {err}")
+                self.root.after(0, failed)
+                return
             ev = evaluate_ocr_lines(
                 lines, prof.rules, prof.min_matched_rules, ignore_diacritics=self.config.ignore_diacritics
             )
-            tag = "Test OCR rê ảo" if no_mouse else "Test OCR"
+            tag = "Test đọc rê ảo" if no_mouse else "Test đọc"
 
             def done() -> None:
                 if not no_mouse:
                     self.root.deiconify()
                 self._update_preview(shown_img, ev, elapsed)
-                self._log(f"[{tag} {self._active_item_name()} {elapsed:.2f}s] {ev.summary}")
+                verdict = "DỰ KIẾN DỪNG (đạt)" if ev.is_match else "DỰ KIẾN Rèn tiếp (chưa đạt)"
+                source = "Frida"
+                self._log(f"[{tag} {self._active_item_name()} {source} {elapsed:.2f}s] {verdict}: {ev.summary} | "
+                          + " ; ".join(lines))
 
             self.root.after(0, done)
 
         if no_mouse:
-            self._start_no_mouse_test("[Test OCR rê ảo]", scan)
+            self._start_no_mouse_test("[Test đọc rê ảo]", scan)
             return
         self.root.iconify()
 
@@ -1359,15 +1343,17 @@ class TuLinhTab(ttk.Frame):
         client = get_physical_client_rect(hwnd)
         if not client:
             raise ValueError("Không đọc được vùng client game. Hãy mở cửa sổ game và thử lại.")
-        try:
-            with cursorless_session(self._virtual_hook(), hwnd, client, self._log_from_thread, label,
-                                    open_wgc_window, verbose=verbose) as (cursorless, wgc):
-                self._cursorless, self._wgc, self._game_client = cursorless, wgc, client
+        # Chỉ phiên ĐÃ lấy được khóa mới được đặt/xóa trạng thái. Trước đây finally bọc cả bước xin khóa nên lần bấm
+        # Test thứ hai (bị từ chối vì đang có phiên) xóa luôn WGC của phiên đang chạy (log 22/12 11:10:14).
+        with cursorless_session(self._virtual_hook(), hwnd, client, self._log_from_thread, label,
+                                open_wgc_window, verbose=verbose) as (cursorless, wgc):
+            self._cursorless, self._wgc, self._game_client = cursorless, wgc, client
+            try:
                 yield cursorless
-        finally:
-            self._cursorless = None
-            self._wgc = None
-            self._game_client = None
+            finally:
+                self._cursorless = None
+                self._wgc = None
+                self._game_client = None
 
     def _grab_wgc(self, reg: Tuple[int, int, int, int]) -> Image.Image:
         bounds = tuple(int(v) for v in reg)
@@ -1497,7 +1483,7 @@ class TuLinhTab(ttk.Frame):
         self.sync_ui_to_config()
         if wanted:
             self._log(f"Đã bật {NO_MOUSE_LABEL}: bỏ 'Tự nhường chuột', không cần game ở tiền cảnh. "
-                      "Hãy thử lần lượt: Test OCR → Test mở Đúc lại → Test Click.")
+                      "Hãy thử lần lượt: Test đọc → Test mở Đúc lại → Test Click.")
         else:
             self._log(f"Đã tắt {NO_MOUSE_LABEL}; quay về cách chạy cũ.")
 
@@ -1508,6 +1494,10 @@ class TuLinhTab(ttk.Frame):
         """Chạy một bước thử trong phiên hook + WGC riêng; không cần game ở tiền cảnh, không ẩn tool."""
         if self._running:
             messagebox.showwarning(NO_MOUSE_LABEL, "Hãy dừng tẩy Tứ Linh trước khi bấm nút Test.", parent=self.root)
+            return
+        if SESSION_LOCK.locked():
+            # Đang có phiên Test/chạy khác: từ chối ngay, không xóa cờ dừng hay trạng thái của phiên đó.
+            self._log(f"⚠ {label} Đang có một phiên Không chiếm chuột khác chạy; đợi nó xong rồi bấm lại.")
             return
         if not self._confirm_no_mouse():
             return
@@ -1569,6 +1559,10 @@ class TuLinhTab(ttk.Frame):
         return True
 
     def start_auto(self) -> None:
+        if SCAN_ONLY_FORCED:
+            self._log("Bản QUÉT THỬ: không chạy Rèn lại (chỉ đọc). Chọn món rồi bấm 'Test đọc' để đọc bằng Frida "
+                      "và xem kết luận dự kiến.")
+            return
         if self._running:
             return
         self.sync_ui_to_config()
@@ -1647,7 +1641,6 @@ class TuLinhTab(ttk.Frame):
         session = ExitStack()
         try:
             enable_thread_dpi_awareness()
-            self.ocr.ensure_loaded()
             c = self.config
             assert c.click_point is not None
             no_mouse = c.no_mouse_mode
@@ -1711,7 +1704,10 @@ class TuLinhTab(ttk.Frame):
                     return
 
                 # Kiểm tra OPT xanh hiện tại của món này trước khi bấm Rèn lại lần đầu
+                self._last_frida_key = None
                 lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
+                if self._stop_event.is_set():
+                    return
                 ev = evaluate_ocr_lines(lines, prof.rules, prof.min_matched_rules, ignore_diacritics=c.ignore_diacritics)
                 self.root.after(0, lambda img=shown_img, r=ev, t=elapsed: self._update_preview(img, r, t))
                 matched_this_item = ev.is_match
@@ -1741,7 +1737,9 @@ class TuLinhTab(ttk.Frame):
                         return
 
                     # 2. Trỏ chuột lại vào ô trang bị Tứ Linh để hiện tooltip & check OPT xanh
-                    lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
+                    #    (Frida: phải là kết quả MỚI, khác lần đọc trước khi bấm; còn giống thì dừng, không bấm tiếp)
+                    lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True,
+                                                                        previous_key=self._last_frida_key)
                     if self._stop_event.is_set():
                         return
                     ev = evaluate_ocr_lines(lines, prof.rules, prof.min_matched_rules, ignore_diacritics=c.ignore_diacritics)
@@ -1853,7 +1851,7 @@ class TuLinhTab(ttk.Frame):
             else:
                 self.txt_ocr.insert(tk.END, f"• {d.raw_line}\n", "normal")
         self.txt_ocr.configure(state=tk.DISABLED)
-        self.lbl_stats.configure(text=f"Đang chọn: {self._active_item_name()}  |  Lần tẩy: {self._click_count}  |  OCR: {elapsed:.2f}s")
+        self.lbl_stats.configure(text=f"Đang chọn: {self._active_item_name()}  |  Lần tẩy: {self._click_count}  |  Đọc (Frida): {elapsed:.2f}s")
 
     def _log(self, msg: str) -> None:
         write_log("tu-linh", msg)

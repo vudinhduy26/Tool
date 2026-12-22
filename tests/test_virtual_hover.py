@@ -304,29 +304,6 @@ class VirtualHoverAppTests(unittest.TestCase):
         self.app.var_weapon_hover_mode.set.assert_called_with(WEAPON_HOVER_LABELS["quick_restore"])
         self.app._log.assert_any_call("[F9] Gắn hook thất bại: bị chặn")
 
-    def test_scan_in_virtual_mode_uses_hook_not_real_cursor_or_plain_messages(self):
-        self.app.ocr = Mock()
-        self.app._check_weapon_view = Mock()
-        image = Image.new("RGB", (120, 120), "#142a48")
-        stop = Event()
-        cfg = AppConfig(weapon_capture_mode="wgc", weapon_hover_mode="virtual")
-        wgc = Mock()
-        reading = WeaponReading(image, image, [], None)
-
-        def read(hover, *_args, **_kwargs):
-            hover()
-            return reading
-
-        with patch("app.read_weapon_tooltip", side_effect=read), patch("app.send_weapon_hover") as plain, \
-                patch("app.move_to") as cursor:
-            self.assertIs(AutoTayLuyenApp._scan_weapon(self.app, cfg, self.target, stop, wgc=wgc), reading)
-        plain.assert_not_called()
-        cursor.assert_not_called()
-        points = [entry.args for entry in self.app._virtual_hover.hover.call_args_list]
-        self.assertEqual(points, [(123, (-479, 20)), (123, (-480, 20))])
-        self.app._check_weapon_view.assert_any_call(123, self.target[1], (-480, 20, 1, 1), require_foreground=False)
-        wgc.grab.assert_not_called()
-
     def test_background_click_moves_fake_cursor_to_button_first(self):
         image = Image.new("RGB", (120, 120), "#142a48")
         draw = ImageDraw.Draw(image)

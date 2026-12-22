@@ -159,31 +159,6 @@ class ScanTooltipTests(unittest.TestCase):
         tab.ocr.recognize_image.return_value = (["Ngoại Công +20"], None, 0)
         return tab, TuLinhItemProfile(slot_point=(400, 300))
 
-    def test_baseline_is_taken_at_the_reforge_button_before_hovering(self):
-        tab, prof = self.make([DARK, BRIGHT])
-        with patch("tu_linh_tab.time.sleep"):
-            lines, _img, _t = tab._scan_item_tooltip(prof)
-        self.assertEqual(lines, ["Ngoại Công +20"])
-        moves = [c.args[0] for c in tab._cursorless.move.call_args_list]
-        self.assertEqual(moves, [(700, 700), (403, 300), (400, 300)])
-        self.assertEqual(tab._capture.call_count, 2)
-
-    def test_unchanged_tooltip_stops_instead_of_reading_old_image(self):
-        tab, prof = self.make([DARK] * 4)
-        with patch("tu_linh_tab.time.sleep"), self.assertRaisesRegex(ValueError, "tooltip không hiện/không đổi"):
-            tab._scan_item_tooltip(prof)
-        self.assertEqual(tab._capture.call_count, 4)  # Ảnh nền + 3 lần rê.
-        tab.ocr.recognize_image.assert_not_called()
-
-    def test_real_cursor_on_game_does_not_count_as_an_attempt(self):
-        tab, prof = self.make([DARK, BRIGHT, BRIGHT])
-        tab._real_cursor_on_game.side_effect = [True, False]
-        with patch("tu_linh_tab.time.sleep"):
-            tab._scan_item_tooltip(prof)
-        self.assertEqual(tab._wait_real_cursor_off_game.call_count, 2)
-        self.assertEqual(tab._capture.call_count, 3)
-
-
 class AutoLoopTests(unittest.TestCase):
     def run_loop(self, readings, *, match_at=None):
         cfg = TuLinhConfig(no_mouse_mode=True, click_point=(700, 700), auto_next_item=False, auto_open_forge=True,
@@ -201,7 +176,7 @@ class AutoLoopTests(unittest.TestCase):
         tab._wait_real_cursor_off_game = Mock(return_value=False)
         tab._click = Mock(side_effect=lambda x, y: order.append(("click", x, y)))
         reads = iter(readings)
-        tab._scan_item_tooltip = Mock(side_effect=lambda prof, do_hover: (next(reads), DARK, 0.1))
+        tab._scan_item_tooltip = Mock(side_effect=lambda prof, do_hover, previous_key=None: (next(reads), DARK, 0.1))
         tab._update_preview = Mock()
         tab.stop_auto = Mock()
         tab._record_item_match = Mock()
