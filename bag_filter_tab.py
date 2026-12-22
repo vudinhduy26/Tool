@@ -4,6 +4,7 @@ import datetime
 import json
 from pathlib import Path
 import re
+import os
 import threading
 import statistics
 import time
@@ -2476,6 +2477,8 @@ class BagFilterTab(ttk.Frame):
 
         confirm=False: chỉ nhập và đọc lại SL, KHÔNG bấm Mua (để thử an toàn, không tiêu tiền).
         """
+        if os.getenv("TNGH_QTY_DIAG") == "1" and confirm:
+            raise ValueError("Chế độ chẩn đoán chỉ cho Thử nhập SL • Không mua.")
         c = self.config
         if not c.buy_qty_point:
             raise ValueError("Chưa chọn 'Ô Số lượng (popup)': tool không kiểm được số lượng nên KHÔNG mua. "
@@ -2515,7 +2518,7 @@ class BagFilterTab(ttk.Frame):
         self._do_type_digits(str(qty))
         self._qty_wait(0.15)
         typed = time.monotonic()
-        first = self._qty_box_numbers(qx, qy)
+        first = self._qty_box_numbers(qx, qy, expected=qty)
         if not first:
             first = self._retype_empty_qty(qx, qy, qty)
         self._verify_buy_qty(qx, qy, qty, first=first)
@@ -2543,19 +2546,29 @@ class BagFilterTab(ttk.Frame):
         numbers = re.findall(r"\d+", " ".join(lines))
         return numbers == [str(int(qty))], numbers
 
-    def _qty_box_numbers(self, qx: int, qy: int) -> list[str]:
+    def _qty_box_numbers(self, qx: int, qy: int, *, expected: int | None = None) -> list[str]:
         _, (cx, cy, cw, ch) = self._game_geometry()
         scale = self._dpi_scale()
         w, h = scale_length(120, scale), scale_length(28, scale)
         x, y = qx - w // 2, qy - h // 2
         region = (x, y, w, h)
         error = f"Ô số lượng đọc không rõ (vùng {region}, ×{scale:.2f}). Chưa bấm Mua."
+        phase = "kiểm trống" if expected is None else f"đọc lại {expected}"
+        def reject(reason: str) -> ValueError:
+            return ValueError(f"{error} [{phase}] {reason}")
+
+        saw_bar = False
         if x < cx or y < cy or x + w > cx + cw or y + h > cy + ch:
-            raise ValueError(error)
+            raise reject("Vùng ngoài client.")
         for attempt in range(2):
             raw = self._grab_region(region)
             if not isinstance(raw, Image.Image) or raw.size != (w, h):
-                raise ValueError(error)
+                raise reject("Thiếu ảnh hoặc sai kích thước.")
+            if os.getenv("TNGH_QTY_DIAG") == "1":
+                path = LOGS_DIR / f"qty_{time.time_ns()}.png"
+                LOGS_DIR.mkdir(parents=True, exist_ok=True)
+                raw.save(path)
+                self._log_from_thread(f"[SL] {phase}, khung {attempt + 1}: {path.name}")
             image = raw.resize((120, 28), Image.Resampling.BILINEAR)
             gray = np.asarray(image.convert("L"))
             # 22/12 13:53: cả vùng có đuôi chữ "lượng" và hai nút tăng/giảm.
@@ -2565,34 +2578,47 @@ class BagFilterTab(ttk.Frame):
                 profile[i] - profile[i + 2] + profile[i + 60] - profile[i + 58]
             ))
             right = left + 60
-            if (not 16 <= profile[left] <= 60 or profile[left - 6] < 15
-                    or not 16 <= profile[right] <= 60
-                    or gray[3:11, right+6:right+17].max() < 120
-                    or gray[18:24, right+6:right+17].max() < 100):
-                raise ValueError(error)
+            if not 16 <= profile[left] <= 60 or profile[left - 6] < 15 or not 16 <= profile[right] <= 60:
+                raise reject(f"Viền ô {left}/{right}: {profile[left]}, {profile[left-6]}, {profile[right]}.")
+            up = gray[3:11, right+6:right+17].max()
+            down = gray[18:24, right+6:right+17].max()
+            if up < 120 or down < 100:
+                raise reject(f"Nút tăng/giảm: {up}/{down}.")
             field = image.crop((left+1, 2, right, 26))
             pixels = np.asarray(field.convert("L"))
             # Chỉ nền tối có chuyển sắc mới là trống. Ảnh mất dữ liệu
             # (đen phẳng), OCR không trả chữ và vệt nháy đều chưa đủ.
             if pixels.max() <= 40:
+                if saw_bar:
+                    raise reject("Mất số sau nét dọc, không gõ lại.")
                 top, bottom = np.median(pixels[4:8]), np.median(pixels[16:20])
                 if 0 < top < bottom <= 24 and bottom - top >= 2:
                     self._log_from_thread(f"[SL] Vùng {region}, ×{scale:.2f}, nền ô trống.")
                     return []
-                raise ValueError(error)
+                raise reject(f"Nền không rõ: {top}/{bottom}.")
             ink = np.flatnonzero(pixels.max(axis=0) > 40)
             if ink[-1] - ink[0] < 3:
                 # Có thể là dấu nháy hoặc số 1. Không xóa nét khỏi ảnh.
                 if attempt == 0:
                     self._qty_wait(0.35)
                     continue
-                raise ValueError(error)
+                raise reject("Nét quá hẹp.")
             lines, _, _ = self.ocr.recognize_image(field, upscale=2.5, invert=True)
             self._log_from_thread(f"[SL] Vùng {region}, ×{scale:.2f}, OCR={lines!r}.")
-            if not lines or len(lines) != 1 or not isinstance(lines[0], str) or not re.fullmatch(r"[0-9]+", lines[0].strip()):
-                raise ValueError(error)
-            return [lines[0].strip()]
-        raise ValueError(error)
+            value = lines[0].strip() if lines and len(lines) == 1 and isinstance(lines[0], str) else ""
+            # 14:09:55: OCR '100|'. Không bỏ dấu rồi tính là một lần đúng.
+            # Chỉ chờ thêm một khung khi phần số khớp trọn vẹn số vừa gõ.
+            if attempt == 0 and expected is not None and value == f"{expected}|":
+                saw_bar = True
+                self._log_from_thread("[SL] Có nét dọc cuối số, chờ ảnh mới, không gõ thêm.")
+                self._qty_wait(0.35)
+                continue
+            if not re.fullmatch(r"[0-9]+", value):
+                raise reject(f"OCR không phải một số duy nhất: {lines!r}.")
+            if saw_bar and value != str(expected):
+                raise reject(f"Số đổi sau nét dọc: {value}.")
+            return [value]
+        raise reject("Hết lượt đọc.")
 
     def _qty_wait(self, seconds: float) -> None:
         if self._stop_event.wait(seconds):
@@ -2605,7 +2631,7 @@ class BagFilterTab(ttk.Frame):
         prefix = LOG_PREFIX if self._cursorless is not None else "[Mua]"
         if self._stop_event.wait(0.6):
             raise ValueError(f"{prefix} Đã dừng khi đang nhập số lượng; chưa bấm Mua.")
-        numbers = self._qty_box_numbers(qx, qy)
+        numbers = self._qty_box_numbers(qx, qy, expected=qty)
         if numbers:
             return numbers
         self._log_from_thread(f"{prefix} Ô số lượng vẫn trống sau khi gõ phím số {qty}: game nhận phím nhưng "
@@ -2619,7 +2645,7 @@ class BagFilterTab(ttk.Frame):
         self._qty_wait(0)
         self._do_type_chars(str(qty))
         self._qty_wait(0.25)
-        return self._qty_box_numbers(qx, qy)
+        return self._qty_box_numbers(qx, qy, expected=qty)
 
     def _verify_qty_empty(self, qx: int, qy: int) -> None:
         """Sau khi xóa, ô SL phải trống. Còn số (xóa không được hoặc game tự điền lại) thì dừng, không gõ nối thêm."""
@@ -2659,7 +2685,7 @@ class BagFilterTab(ttk.Frame):
     def _verify_buy_qty(self, qx: int, qy: int, qty: int, *, first: list[str] | None = None) -> None:
         """Chỉ cho bấm Mua khi HAI lần đọc ô số lượng (hai khung hình riêng) đều đúng toàn bộ số."""
         for attempt in (1, 2):
-            read = first if attempt == 1 and first is not None else self._qty_box_numbers(qx, qy)
+            read = first if attempt == 1 and first is not None else self._qty_box_numbers(qx, qy, expected=qty)
             ok, numbers = self._qty_reading_ok([" ".join(read)], qty)
             if not ok:
                 hint = ("" if numbers or attempt != 1 else " Đã gõ lại bằng ký tự mà ô vẫn trống: game không nhận số. Kiểm tra bộ "
@@ -2720,6 +2746,9 @@ class BagFilterTab(ttk.Frame):
     # ---------------- Auto Loop ----------------
 
     def start_auto(self) -> None:
+        if os.getenv("TNGH_QTY_DIAG") == "1":
+            self._log("Chẩn đoán SL đã khóa F7. Chỉ dùng Thử nhập SL • Không mua.")
+            return
         if self._running or (self._worker_thread and self._worker_thread.is_alive()):
             return
         self.sync_ui_to_config()

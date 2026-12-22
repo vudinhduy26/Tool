@@ -628,6 +628,39 @@ class BuyQuantityTests(unittest.TestCase):
         self.run_buy(tab)
         self.assertEqual(order[-1], ("click", (600, 600)))
 
+    def test_bar_does_not_count_as_a_clean_read(self):
+        for reads in (["100|", "100", "100"], ["100", "100|", "100"]):
+            tab, order = self.buy_tab([[""]] + [[v] for v in reads])
+            self.run_buy(tab)
+            self.assertEqual(tab.ocr.recognize_image.call_count, 3)
+            self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
+            tab._stop_event.wait.assert_any_call(0.35)
+
+    def test_bar_never_allows_retyping_or_uncertain_confirmation(self):
+        for reads in (["100|", ""], ["100|", "100|"], ["100|", "1100"],
+                      ["100|", "100", "1"], ["100", "100|", ""], ["1100|"], ["100I"]):
+            tab, order = self.buy_tab([[""]] + [[v] for v in reads])
+            with self.assertRaises(ValueError):
+                self.run_buy(tab)
+            self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
+
+    @patch.dict("os.environ", TNGH_QTY_DIAG="1")
+    def test_diagnostic_only_saves_quantity_and_blocks_purchase(self):
+        with tempfile.TemporaryDirectory() as folder, patch("bag_filter_tab.LOGS_DIR", Path(folder)):
+            tab, order = self.buy_tab([[""], ["100|"], ["100"], ["100"]])
+            tab.start_auto()
+            tab._log.assert_called_once()
+            with self.assertRaises(ValueError):
+                self.run_buy(tab)
+            self.assertEqual(order, [])
+            self.run_buy(tab, confirm=False)
+            files = list(Path(folder).glob("qty_*.png"))
+            self.assertEqual(len(files), 4)
+            for file in files:
+                with Image.open(file) as image:
+                    self.assertEqual(image.size, (120, 28))
+            self.assertNotIn(("click", (600, 600)), order)
+
     def test_trial_entry_never_clicks_buy(self):
         tab, order = self.buy_tab([[""], ["100"], ["100"]])
         self.run_buy(tab, confirm=False)
