@@ -1,8 +1,10 @@
 """Bộ đếm Frida 'Dùng X/130' của Túi B: kiểm chứng nguồn, chỉ dùng số mới, và F7 dùng nó an toàn.
 
-Giả lập game có đồng hồ: món bấm Hủy vẫn hiện và vẫn được đếm tới khi game xóa (~4 s, dao động); Sắp xếp dồn món
-còn lại (kể cả món đang chờ xóa) lên đầu túi từ ô #1. Agent Frida giả trả nguồn '%d/%d' như game thật: Túi B ở một
-chỗ gọi, Túi Đế Vương ở chỗ gọi khác; túi đóng thì game không vẽ (không có số mới).
+Giả lập game có đồng hồ: món bấm Hủy vẫn hiện và vẫn được đếm tới khi game xóa (~4 s, dao động). Chủ xác nhận
+món đang chờ xóa KHÔNG về ô #1: mặc định nó giữ chỗ cũ khi Sắp xếp (món thật dồn quanh nó); các biến thể 'top'/'end'
+là trường hợp xấu (đổi chỗ) để chắc tool không phụ thuộc vị trí. Agent Frida giả trả nguồn '%d/%d' như game thật:
+Túi B ở một chỗ gọi, nguồn 100 ô ở chỗ gọi khác; túi đóng thì game không vẽ (không có số mới). 'blips': số nhảy +1
+tạm ~250 ms như log DemTuiB 13:01.
 """
 import random
 import unittest
@@ -27,12 +29,13 @@ DE_VUONG = "0xf27a5e"
 class GameBag:
     """Túi B 130 ô (35 ô đầu hiện trên lưới). Ô: None hoặc {'desc', 'gone_at'}."""
 
-    def __init__(self, items, *, delays=None, sort_pending_first=True):
+    def __init__(self, items, *, delays=None, sort_pending="stay"):
         self.now = 0.0
         self.cells = [{"desc": d, "gone_at": None} if d is not None else None for d in items]
         self.cells += [None] * (CAP - len(self.cells))
         self.delays = delays or (lambda: 4.0)
-        self.sort_pending_first = sort_pending_first
+        self.sort_pending = sort_pending  # 'stay' (mặc định) | 'top' | 'end': chỗ của món chờ xóa khi Sắp xếp.
+        self.blips = []                   # [(bắt đầu, kết thúc)]: 'Dùng' tạm +1.
         self.events = []
         self.open = True
         self.changed_at = 0.0
@@ -60,7 +63,12 @@ class GameBag:
 
     def used(self):
         self.advance(0)
-        return sum(cell is not None for cell in self.cells) + len(self.hidden_counted)
+        blip = sum(1 for start, end in self.blips if start <= self.now < end)
+        return sum(cell is not None for cell in self.cells) + len(self.hidden_counted) + blip
+
+    def last_change(self):
+        edges = [t for start, end in self.blips for t in (start, end) if t <= self.now]
+        return max([self.changed_at] + edges)
 
     def visible_empty(self):
         self.advance(0)
@@ -70,9 +78,18 @@ class GameBag:
 
     def sort(self):
         self.advance(0)
-        items = [cell for cell in self.cells if cell is not None]
-        if self.sort_pending_first:  # Chủ quan sát: món đang chờ xóa bị dồn lên đầu túi từ ô #1.
-            items = [x for x in items if x["gone_at"] is not None] + [x for x in items if x["gone_at"] is None]
+        pending = {i: cell for i, cell in enumerate(self.cells) if cell is not None and cell["gone_at"] is not None}
+        normal = [cell for cell in self.cells if cell is not None and cell["gone_at"] is None]
+        if self.sort_pending == "stay":  # Món chờ xóa giữ ô cũ; món thật dồn vào các ô còn lại từ ô #1.
+            cells = [None] * CAP
+            for i, cell in pending.items():
+                cells[i] = cell
+            free = (i for i in range(CAP) if cells[i] is None)
+            for cell in normal:
+                cells[next(free)] = cell
+            self.cells = cells
+            return
+        items = list(pending.values()) + normal if self.sort_pending == "top" else normal + list(pending.values())
         self.cells = items + [None] * (CAP - len(items))
 
     def add(self, items):
@@ -123,20 +140,28 @@ class FakeAgent:
                 continue
             out = value()
             n = max(3, (now - self.armed_at) // 25)
-            changed = int(bag.changed_at * 1000) if is_bag_b else self.armed_at
+            changed = int(bag.last_change() * 1000) if is_bag_b else self.armed_at
+            values = {}
+            if self.mode == "counter_discover":
+                values = {out: n}
+                if is_bag_b:  # Lúc dò có nhịp +1 tạm: nguồn đã vẽ hai số khác nhau.
+                    seen = [(s, e) for s, e in bag.blips if s * 1000 < now and e * 1000 > self.armed_at]
+                    active = any(s <= bag.now < e for s, e in bag.blips)
+                    if seen:
+                        base = int(out.split("/")[0]) - (1 if active else 0)
+                        values[f"{base + (0 if active else 1)}/{CAP}"] = 6
             sources.append({"ra": "xajh.exe+" + addr, "addr": addr, "out": out, "n": n, "first": self.armed_at,
-                            "last": last, "changed": max(changed, self.armed_at), "changes": 0,
-                            "values": {out: n} if self.mode == "counter_discover" else {}})
+                            "last": last, "changed": max(changed, self.armed_at), "changes": 0, "values": values})
         return {"now": now, "armedAt": self.armed_at, "hooked": True, "calls": 1000, "errors": 0, "lastError": "",
                 "sources": sources}
 
 
 def run(bag, *, keep_mode="leave", reads=None, max_batches=1, agent=None, guard=lambda: None, buy_items=None,
-        counter_on=True, unconfirmed=0):
+        counter_on=True, pending=None, page_mode="sort"):
     tab = Mock()
     c = tab.config = BagFilterConfig(
         frida_text_mode=True, frida_usage_counter=counter_on, bag_grid_region=(0, 0, 200, 280),
-        sort_btn_point=(300, 300), page_mode="sort", auto_buy_enabled=True, buy_qty_value=100,
+        sort_btn_point=(300, 300), page_mode=page_mode, scroll_pages=1, auto_buy_enabled=True, buy_qty_value=100,
         max_batches=max_batches, hover_delay=0, keep_move_mode=keep_mode, no_mouse_mode=True,
         auto_arrange_windows=False, sect_filter_enabled=True, selected_sects=["Hoa Sơn"],
         sect_skills={"Hoa Sơn": "Hữu Phong"}, sect_min_level=3,
@@ -146,8 +171,7 @@ def run(bag, *, keep_mode="leave", reads=None, max_batches=1, agent=None, guard=
     ev = bag.events
     agent = agent or FakeAgent(bag)
     tab._batch_count = tab._scanned_count = tab._empty_count = tab._destroyed_count = tab._kept_count = 0
-    tab._unconfirmed_destroys = unconfirmed
-    tab._last_destroy_at = 0.0 if unconfirmed else None
+    tab._pending_destroys = pending
     tab._stop_event.is_set.return_value = False
     tab._stop_event.set.side_effect = lambda: setattr(tab._stop_event.is_set, "return_value", True)
 
@@ -351,6 +375,61 @@ class BagCounterTests(unittest.TestCase):
         self.assertIn("error", reader.counter_call("counter_read", 1000))  # Chưa gắn → lỗi, không ném.
 
 
+LOG_13_01 = [  # (giây kể từ 13:01:28.786, số Túi B) theo dem_tui_b_20261222_130127.jsonl
+    (0.0, 0), (18.698, 10), (27.779, 9), (28.787, 8), (29.796, 7), (31.816, 6), (33.073, 7), (33.327, 6),
+    (35.090, 7), (35.345, 6), (37.866, 5), (38.874, 4), (39.881, 2), (40.893, 1), (41.900, 0), (46.941, 10),
+    (50.472, 11), (50.724, 10), (53.750, 9), (55.516, 10), (55.768, 8), (56.777, 6), (57.784, 5), (59.802, 4),
+    (60.814, 2), (67.627, 0)]
+BLIPS_13_01 = [(33.073, 7), (35.090, 7), (50.472, 11), (55.516, 10)]
+
+
+class TimelineAgent:
+    def __init__(self, timeline):
+        self.timeline = timeline
+        self.now = 0.0
+        self.armed = 0
+
+    def value_at(self, t):
+        return [v for start, v in self.timeline if start <= t][-1]
+
+    def counter_call(self, name, *args):
+        now = int(self.now * 1000)
+        if name == "counter_problem":
+            return ""
+        if name in ("counter_discover", "counter_watch"):
+            self.armed = now
+            return True
+        if name == "counter_stop":
+            return True
+        changed = int(max(start for start, _v in self.timeline if start <= self.now) * 1000)
+        out = f"{self.value_at(self.now)}/{CAP}"
+        return {"now": now, "armedAt": self.armed, "sources": [
+            {"ra": "xajh.exe+0x98c55", "addr": BAG_B, "out": out, "n": 50, "last": now, "changed": max(changed, self.armed),
+             "values": {out: 50}}]}
+
+
+class LogReplayTests(unittest.TestCase):
+    def test_stable_filter_never_accepts_the_250ms_blips_but_accepts_real_values(self):
+        from bag_filter_tab import COUNTER_STABLE_MS
+        agent = TimelineAgent(LOG_13_01)
+        counter = BagCounter(agent, lambda m: None, lambda s: False)
+        counter.addr, counter.total, counter.source = BAG_B, CAP, "xajh.exe+0x98c55"
+        accepted = {}
+        with patch("bag_counter.time.monotonic", lambda: agent.now):
+            while agent.now < 68.0:
+                sample = counter.read()
+                self.assertIsNotNone(sample)
+                if sample.stable_ms >= COUNTER_STABLE_MS:
+                    accepted.setdefault(sample.used, []).append(round(agent.now, 2))
+                agent.now += 0.05
+        for start, value in BLIPS_13_01:
+            self.assertFalse([t for t in accepted.get(value, []) if start <= t < start + 0.26],
+                             f"nhận nhầm nhịp tạm {value} lúc {start}")
+        plateaus = [(a, b, v) for (a, v), (b, _w) in zip(LOG_13_01, LOG_13_01[1:]) if b - a > 0.5]
+        for a, b, value in plateaus:
+            self.assertTrue([t for t in accepted.get(value, []) if a <= t < b], f"không nhận {value} ({a}–{b})")
+
+
 class F7CounterTests(unittest.TestCase):
     def assert_safe(self, bag):
         self.assertEqual(kinds(bag, "double_destroy", "destroy_empty", "read_pending"), [])
@@ -373,17 +452,35 @@ class F7CounterTests(unittest.TestCase):
                 # OCR 'Dùng' chỉ dùng để kiểm chứng (đọc trước/sau lúc dò), không đọc lại mỗi lượt.
                 self.assertLessEqual(len(kinds(bag, "ocr_usage")), 3)
 
-    def test_last_7_pending_sorted_to_top_with_kept_items_between(self):
-        items = [LOW_SKILL] * 100
-        items[95] = items[97] = GOOD
-        order = iter([4.0] * 91 + [3.5, 6.5, 4.0, 7.0, 5.0, 3.0, 6.0] + [4.0] * 20)
-        bag = GameBag(items, delays=lambda: next(order), sort_pending_first=True)
-        reason, logs, _tab = run(bag)
-        self.assert_safe(bag)
-        self.assertEqual(len(kinds(bag, "destroy")), 98)
-        self.assertEqual([e for e in bag.events if e[0] == "keep"][:2], [("keep", 25), ("keep", 27)])
-        self.assertEqual(kinds(bag, "buy"), [])
-        self.assertEqual([cell["desc"] for cell in bag.cells if cell], [GOOD, GOOD])
+    def test_last_7_pending_with_kept_items_between_any_sort_behaviour(self):
+        for mode in ("stay", "top", "end"):
+            with self.subTest(sort_pending=mode):
+                items = [LOW_SKILL] * 100
+                items[95] = items[97] = GOOD
+                order = iter([4.0] * 91 + [3.5, 6.5, 4.0, 7.0, 5.0, 3.0, 6.0] + [4.0] * 20)
+                bag = GameBag(items, delays=lambda: next(order), sort_pending=mode)
+                reason, logs, _tab = run(bag)
+                self.assert_safe(bag)
+                self.assertEqual(len(kinds(bag, "destroy")), 98)
+                self.assertEqual([e for e in bag.events if e[0] == "keep"][:2], [("keep", 25), ("keep", 27)])
+                self.assertEqual(kinds(bag, "buy"), [])
+                self.assertEqual([cell["desc"] for cell in bag.cells if cell], [GOOD, GOOD])
+
+    def test_holes_and_item_at_end_of_bag(self):
+        for mode in ("stay", "top", "end"):
+            with self.subTest(sort_pending=mode):
+                items = [LOW_SKILL] * 60
+                for hole in (3, 7, 12, 20, 34, 40):
+                    items[hole] = None
+                items[17] = GOOD
+                items += [None] * 60 + [LOW_SKILL]  # Món ở cuối túi (ô #121), ngoài lưới 35 ô.
+                bag = GameBag(items, sort_pending=mode, delays=lambda: 4.0)
+                total = bag.used()
+                reason, logs, _tab = run(bag)
+                self.assert_safe(bag)
+                self.assertEqual(len(kinds(bag, "destroy")), total - 1)
+                self.assertEqual([cell["desc"] for cell in bag.cells if cell], [GOOD])
+                self.assertEqual(kinds(bag, "buy"), [])
 
     def test_empty_bag_buys_without_probing_or_sorting(self):
         bag = GameBag([])
@@ -486,16 +583,87 @@ class F7CounterTests(unittest.TestCase):
         self.assertIn("thay vì 5", reason)
         self.assertIn("KHÔNG hủy lại", reason)
 
-    def test_restart_right_after_halt_waits_for_pending_items_at_top(self):
-        # F7 trước dừng giữa trang; game dồn 2 món đang chờ xóa lên ô #1, #2. F7 mới không được đọc/hủy lại chúng.
+    BAD_READ = {"lines": None, "confirmed": False, "image": None, "attempts": [{}, {}, {}], "empty": False,
+                "wait_ms": 6000, "confirm_ms": 1200, "retries": 2, "slot_ms": 7400}
+
+    def test_stop_mid_page_then_restart_immediately_does_not_reread_or_redestroy(self):
+        for mode in ("stay", "top", "end"):
+            with self.subTest(sort_pending=mode):
+                bag = GameBag([LOW_SKILL] * 40, sort_pending=mode)
+                reason1, _logs, tab1 = run(bag, reads={20: self.BAD_READ})
+                self.assertIn("Ô #21", reason1)
+                self.assertEqual(len(kinds(bag, "destroy")), 20)
+                rec = tab1._pending_destroys
+                self.assertEqual((rec["count"], rec["expected"], rec["slots"]), (20, 20, list(range(20))))
+                reason2, logs2, tab2 = run(bag, pending=rec)  # Chạy lại NGAY: 4–5 món cuối còn đang chờ xóa.
+                self.assert_safe(bag)
+                self.assertEqual(len(kinds(bag, "destroy")), 40)
+                self.assertIn("Đã hoàn thành 1 đợt", reason2)
+                self.assertTrue(any("Đã xác nhận 20 món Hủy từ lần trước biến mất" in line for line in logs2))
+                self.assertIsNone(tab2._pending_destroys)
+
+    def test_restart_with_pending_items_moved_elsewhere_waits_for_the_count(self):
+        # Ô đã bấm Hủy (#34, #35) đã trống nhưng 2 món chờ xóa đang ở ô #1, #2: chỉ lưới thì tưởng xong; 'Dùng' giữ lại.
         bag = GameBag([LOW_SKILL] * 32)
         for i in (0, 1):
-            bag.cells[i]["gone_at"] = 4.0
-        reason, logs, _tab = run(bag, unconfirmed=2)
+            bag.cells[i]["gone_at"] = 5.0
+        reason, logs, _tab = run(bag, pending={"slots": [33, 34], "expected": 30, "count": 2, "at": 0.0})
         self.assert_safe(bag)
         self.assertEqual(len(kinds(bag, "destroy")), 30)
-        self.assertTrue(any("Lần chạy trước vừa bấm Hủy 2 món" in line for line in logs))
         self.assertIn("Đã hoàn thành 1 đợt", reason)
+        self.assertTrue(any("Dùng 30/130 ≤ 30" in line for line in logs))
+
+    def test_restart_never_accepts_timeout_or_a_still_count(self):
+        bag = GameBag([LOW_SKILL] * 32)
+        for i in (0, 1):
+            bag.cells[i]["gone_at"] = 500.0  # Không bao giờ biến mất trong lúc chạy; số 'Dùng' đứng yên 32.
+        reason, _logs, _tab = run(bag, pending={"slots": [0, 1], "expected": 30, "count": 2, "at": 0.0})
+        self.assertEqual(kinds(bag, "read", "destroy", "sort", "buy"), [])
+        self.assertIn("vẫn có đồ", reason)
+        self.assertIn("KHÔNG hủy lại", reason)
+        self.assertIn("KHÔNG mua", reason)
+
+    def test_restart_count_still_high_stops(self):
+        bag = GameBag([LOW_SKILL] * 32)
+        reason, _logs, _tab = run(bag, pending={"slots": [33], "expected": 31, "count": 1, "at": 0.0})
+        self.assertEqual(kinds(bag, "read", "destroy", "sort", "buy"), [])
+        self.assertIn("vẫn lớn hơn 31", reason)
+
+    def test_old_unconfirmed_destroys_are_read_normally(self):
+        bag = GameBag([LOW_SKILL] * 10)
+        bag.now = 100.0
+        reason, logs, tab = run(bag, pending={"slots": [0], "expected": 9, "count": 1, "at": 0.0})
+        self.assertTrue(any("đã qua 100 s" in line for line in logs))
+        self.assertEqual(len(kinds(bag, "destroy")), 10)
+        self.assertIsNone(tab._pending_destroys)
+
+    def test_restart_after_scrolling_stop_cannot_confirm_positions(self):
+        bag = GameBag([LOW_SKILL] * 10)
+        reason, _logs, _tab = run(bag, page_mode="scroll", pending={"slots": None, "expected": None, "count": 3,
+                                                                     "at": 0.0})
+        self.assertEqual(kinds(bag, "read", "destroy", "buy"), [])
+        self.assertIn("lăn trang", reason)
+
+    def test_short_plus_one_blips_like_log_13_01_do_not_cause_actions(self):
+        # Log DemTuiB 13:01: 4 lần 'Dùng' nhảy +1 khoảng 250 ms (6→7→6 hai lần, 10→11→10, 9→10→8).
+        rng = random.Random(5)
+        for start in (0.3, 2.0, 50.0):
+            with self.subTest(first_blip=start):
+                bag = GameBag([LOW_SKILL] * 40, delays=lambda: rng.uniform(3.0, 5.0))
+                bag.blips = [(t, t + 0.25) for t in (start, start + 2.017, start + 23.0, start + 30.0)]
+                bag.blips += [(t, t + 0.25) for t in range(5, 160, 3)]
+                reason, logs, _tab = run(bag)
+                self.assert_safe(bag)
+                self.assertEqual(len(kinds(bag, "destroy")), 40)
+                self.assertIn("Đã hoàn thành 1 đợt", reason)
+                self.assertEqual(kinds(bag, "buy"), [])
+
+    def test_blip_from_zero_before_buy_does_not_block_or_rush_the_buy(self):
+        bag = GameBag([])
+        bag.blips = [(0.2, 0.45), (1.5, 1.75)]
+        reason, logs, _tab = run(bag, max_batches=0)
+        self.assertEqual(len(kinds(bag, "buy")), 1)
+        self.assertEqual(kinds(bag, "read", "sort"), [])
 
     def test_counter_can_be_turned_off(self):
         bag = GameBag([LOW_SKILL] * 10)

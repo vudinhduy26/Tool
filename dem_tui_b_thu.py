@@ -3,7 +3,9 @@
 Không rê chuột, không bấm, không gõ phím, không sửa bộ nhớ game, không mua/hủy. Chỉ gắn Frida (chỉ đọc) vào game,
 ghi lại MỌI chuỗi '%d/%d' game vẽ (Túi B, Túi Đế Vương, ...), theo từng chỗ gọi (địa chỉ trong xajh.exe):
 - in ra màn hình và ghi logs/dem_tui_b_<giờ>.jsonl mỗi khi số đổi, khi nguồn ngừng vẽ (túi đóng) hoặc vẽ lại;
-- cứ 5 s in bảng tóm tắt: giá trị, số lần vẽ/giây, đã bao lâu chưa vẽ lại.
+- cứ 5 s in bảng tóm tắt: giá trị, số lần vẽ/giây, đã bao lâu chưa vẽ lại;
+- dòng đầu log ghi PID, đường dẫn exe, cửa sổ game; gõ ghi chú rồi Enter (hoặc Enter trống) để ĐÁNH MỐC thời điểm
+  thao tác (VD "bam huy", "dong tui") kèm số hiện tại của mọi nguồn, để đối chiếu độ trễ.
 
 Chạy: DemTuiB_Thu.bat (quyền Admin). Dừng: Ctrl+C hoặc đóng cửa sổ; tự dừng sau --minutes phút (mặc định 15).
 """
@@ -12,7 +14,9 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import queue
 import sys
+import threading
 import time
 
 from bag_counter import FRESH_MS, parse_pair
@@ -51,6 +55,20 @@ def pick_game(pid_arg):
     except (ValueError, EOFError):
         return None
     return next((g for g in games if g.pid == chosen), None)
+
+
+def start_marks(marks) -> None:
+    """Luồng nền đọc bàn phím: mỗi Enter = một mốc (giờ lấy NGAY lúc Enter, không phải lúc ghi)."""
+    def reader():
+        while True:
+            try:
+                line = sys.stdin.readline()
+            except Exception:
+                return
+            if not line:
+                return
+            marks.put((now_text(), line.strip() or "(mốc)"))
+    threading.Thread(target=reader, name="danh-moc", daemon=True).start()
 
 
 def describe(src: dict, now: int, total: int) -> str:
@@ -97,7 +115,10 @@ def main() -> int:
         return 1
     api.counter_discover(TTL_MS)
     print(f"[{now_text()}] Đang ghi mọi chuỗi '%d/%d' game vẽ. Log: {out_path}")
-    print("Làm theo HUONG_DAN_DEM_TUI_B.md; mỗi bước ghi lại số trên game để đối chiếu. Ctrl+C để dừng.\n")
+    print("Làm theo HUONG_DAN_DEM_TUI_B.md; mỗi bước ghi lại số trên game để đối chiếu. Ctrl+C để dừng.")
+    print("ĐÁNH MỐC: gõ ghi chú ngắn (VD: bam huy, dong tui, mo tui) rồi Enter NGAY lúc thao tác; Enter trống cũng được.\n")
+    marks: "queue.Queue[tuple[str, str]]" = queue.Queue()
+    start_marks(marks)
 
     seen: dict[str, dict] = {}
     last_summary = time.monotonic()
@@ -105,6 +126,10 @@ def main() -> int:
     end = time.monotonic() + args.minutes * 60
     try:
         with out_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"t": now_text(), "event": "bat_dau", "pid": game.pid, "exe": game.exe,
+                                 "hwnd": game.hwnd, "title": game.title, "total": args.total}, ensure_ascii=False) + "\n")
+            fh.flush()
+
             def write(event: str, src: dict, now: int, extra=None):
                 row = {"t": now_text(), "event": event, "ra": src.get("ra"), "addr": src.get("addr"),
                        "out": src.get("out"), "age_ms": now - int(src.get("last", 0)), "n": src.get("n"),
@@ -117,6 +142,13 @@ def main() -> int:
             while time.monotonic() < end:
                 snap = api.counter_read(TTL_MS)
                 now = int(snap.get("now", 0))
+                while not marks.empty():
+                    at, note = marks.get_nowait()
+                    values = {str(s.get("ra")): s.get("out") for s in snap.get("sources") or []}
+                    print(f"[{at}] MỐC '{note}': " + ", ".join(f"{k}={v}" for k, v in values.items()))
+                    fh.write(json.dumps({"t": at, "event": "moc", "note": note, "pid": game.pid, "values": values},
+                                        ensure_ascii=False) + "\n")
+                    fh.flush()
                 for src in snap.get("sources") or []:
                     key = str(src.get("addr"))
                     prev = seen.get(key)

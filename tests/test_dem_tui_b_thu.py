@@ -46,6 +46,7 @@ class DemThuTests(unittest.TestCase):
         game = GameProcess(31600, r"D:\game\xajh.exe", 1, "Game", (800, 600))
         with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {"frida": frida}), \
                 patch("dem_tui_b_thu.APP_DIR", Path(tmp)), patch("dem_tui_b_thu.pick_game", return_value=game), \
+                patch("dem_tui_b_thu.start_marks", lambda q: q.put(("13:05:00.123", "bam huy"))), \
                 patch("dem_tui_b_thu.time.sleep"), patch("sys.argv", ["dem_tui_b_thu.py", "--minutes", "0.002"]):
             out = io.StringIO()
             with redirect_stdout(out):
@@ -60,6 +61,11 @@ class DemThuTests(unittest.TestCase):
         self.assertEqual({r["out"] for r in new}, {"13/130", "0/100"})
         self.assertTrue(any(r["candidate"] and r["out"] == "13/130" for r in new))
         self.assertIn("ứng viên Túi B", out.getvalue())
+        start = rows[0]
+        self.assertEqual((start["event"], start["pid"], start["exe"]), ("bat_dau", 31600, r"D:\game\xajh.exe"))
+        marks = [r for r in rows if r["event"] == "moc"]
+        self.assertEqual([(m["t"], m["note"], m["pid"]) for m in marks], [("13:05:00.123", "bam huy", 31600)])
+        self.assertEqual(marks[0]["values"]["xajh.exe+0x498c55"], "13/130")
 
 
 if __name__ == "__main__":

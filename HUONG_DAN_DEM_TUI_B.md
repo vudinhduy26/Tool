@@ -9,6 +9,11 @@ Bản này **chỉ đọc**. Nó không rê chuột, không bấm, không gõ ph
   - Nếu đang mở nhiều game, bản thử sẽ hỏi PID.
   - Nếu báo `unable to allocate target memory`, chạy lại lần nữa (thường lần hai thì được), hoặc khởi động lại game.
 
+## Đánh mốc thời điểm thao tác
+- Bấm vào cửa sổ bản thử, gõ ghi chú ngắn (ví dụ `bam huy`, `dong tui`, `mo tui`, `sap xep`) rồi Enter **ngay lúc** làm thao tác đó trong game. Enter trống cũng được.
+- Mỗi mốc được ghi vào log (`"event": "moc"`) với giờ lấy ngay lúc Enter, kèm số của mọi nguồn lúc đó. Từ đó tính được độ trễ tới dòng `ĐỔI ...`.
+- Dòng đầu log (`"event": "bat_dau"`) ghi PID, đường dẫn exe và cửa sổ game đang đọc.
+
 ## Các bước (không tiêu vật phẩm)
 Mỗi bước nên chờ khoảng 5 s, rồi ghi lại số trên game và giờ để đối chiếu với cửa sổ bản thử.
 
@@ -19,7 +24,12 @@ Mỗi bước nên chờ khoảng 5 s, rồi ghi lại số trên game và giờ
 5. **Bấm Sắp xếp Túi B:** số Túi B không đổi.
 6. **Mở Thương Thành và gõ số lượng (ví dụ 100), nhưng KHÔNG bấm Mua:** xem có nguồn mới nào xuất hiện hay số Túi B có đổi không. Đúng ra là không đổi.
 7. **Thu nhỏ game, hoặc để game chạy nền rồi bấm sang cửa sổ khác:** xem nguồn Túi B còn `đang vẽ` hay `NGỪNG vẽ`, và số lần `_vswprintf .../s` trong bảng tóm tắt.
-8. **(Tùy chọn, có tiêu 1 món rác)** Hủy tay 1 món rác. Ghi giờ bấm Hủy, giờ món biến mất trên màn hình, và giờ cửa sổ bản thử báo `ĐỔI ... 13/130 → 12/130`.
+8. **(Tùy chọn, có tiêu 1 món rác)** Hủy tay 1 món rác:
+   - đánh mốc `bam huy` đúng lúc bấm xác nhận Hủy;
+   - đánh mốc `mat` khi món biến mất trên màn hình;
+   - xem giờ cửa sổ bản thử báo `ĐỔI ... 13/130 → 12/130`;
+   - ghi lại món đó ở ô nào, trước và sau khi biến mất;
+   - nếu muốn, bấm Sắp xếp NGAY sau khi bấm Hủy (khi món chưa biến mất), đánh mốc `sap xep` và chụp ảnh xem món đang chờ xóa nằm ở ô nào.
 
 Bấm Ctrl+C (hoặc đóng cửa sổ) để dừng. Frida tự gỡ khỏi game khi dừng.
 
