@@ -2529,6 +2529,13 @@ class BagFilterTab(ttk.Frame):
                     or self._game_geometry()[0] != hwnd or self._pt(c.buy_qty_point) != (qx, qy)):
                 raise ValueError(f"[SL Frida PID={pid}] {problem or 'Đổi nguồn hoặc ô SL'}. Chưa bấm Mua.")
 
+        def check_target():
+            guard()
+            if self._cursorless is None and not c.background_mode:
+                hit = win32gui.WindowFromPoint((qx, qy))
+                if win32gui.GetForegroundWindow() != hwnd or not (hit == hwnd or win32gui.IsChild(hwnd, hit)):
+                    raise ValueError("Ô SL bị che hoặc game không ở tiền cảnh. Chưa bấm Mua.")
+
         def trace_focus(phase):
             if reader is None or confirm:
                 return
@@ -2561,18 +2568,22 @@ class BagFilterTab(ttk.Frame):
                                           "kiểm ảnh ô SL vì game không có Edit nhận focus.")
                     guard()
                     numbers = self._qty_box_numbers(qx, qy, expected=int(expected) if expected else None,
-                                                    allow_total=False)
-                    if numbers != ([expected] if expected else []):
+                                                    allow_total=False, geometry_only=expected is None)
+                    if expected is not None and numbers != ([expected] if expected else []):
                         raise ValueError(f"Ảnh ô SL đọc {numbers!r}, cần {expected!r}")
-                elif sample['text'] != expected:
+                elif expected is not None and sample['text'] != expected:
                     raise ValueError(f"Đọc {sample['text']!r}, cần {expected!r}")
             except Exception as exc:
                 raise ValueError(f"{prefix} {exc}. Chưa bấm Mua.") from exc
             guard()
-            self._log_from_thread(f"{prefix} nguồn={field} mẫu {seq} đúng {expected!r}.")
+            result = "đã xác định ô" if expected is None else f"đúng {expected!r}"
+            self._log_from_thread(f"{prefix} nguồn={field} mẫu {seq} {result}.")
 
-        buy_pt = self._get_current_buy_point()
-        if c.buy_toggle_j:
+        popup_only = os.getenv("TNGH_QTY_DIAG") == "1" and reader is not None
+        if os.getenv("TNGH_POPUP_ONLY") == "1" and (not popup_only or qty != 100 or confirm):
+            raise ValueError("Bản thử chỉ cho phép Frida, SL 100 và Không mua.")
+        buy_pt = None if popup_only else self._get_current_buy_point()
+        if c.buy_toggle_j and not popup_only:
             self._do_press_vk(ord("J"))
             time.sleep(0.65)
         if buy_pt:
@@ -2580,6 +2591,10 @@ class BagFilterTab(ttk.Frame):
             self._do_click(bpx, bpy)
             time.sleep(0.35)
         qx, qy = self._pt(c.buy_qty_point)
+        if reader is not None:
+            if popup_only:
+                self._qty_box_numbers(qx, qy, geometry_only=True)
+            check_target()
         trace_focus("trước")
         self._do_click(qx, qy)
         time.sleep(0.15)
@@ -2588,7 +2603,8 @@ class BagFilterTab(ttk.Frame):
         start = time.monotonic()
         self._qty_wait(0)
         if reader is not None:
-            guard()
+            read_field(None, "xác minh ô trước xóa")
+            check_target()
             self._do_clear_number()
             self._qty_wait(0.2)
             read_field("", "kiểm trống")
@@ -2607,6 +2623,8 @@ class BagFilterTab(ttk.Frame):
             self._verify_qty_empty(qx, qy)
         cleared = time.monotonic()
         self._qty_wait(0)
+        if reader is not None:
+            check_target()
         self._do_type_digits(str(qty))
         self._qty_wait(0.15)
         typed = time.monotonic()
@@ -2631,7 +2649,7 @@ class BagFilterTab(ttk.Frame):
             cfx, cfy = self._pt(c.buy_confirm_point)
             self._qty_wait(0)
             if reader is not None:
-                guard()
+                check_target()
             self._do_click(cfx, cfy)
             time.sleep(0.45)
         if c.buy_toggle_j:
@@ -2646,7 +2664,7 @@ class BagFilterTab(ttk.Frame):
         return numbers == [str(int(qty))], numbers
 
     def _qty_box_numbers(self, qx: int, qy: int, *, expected: int | None = None,
-                         allow_total: bool = True) -> list[str]:
+                         allow_total: bool = True, geometry_only: bool = False) -> list[str]:
         _, (cx, cy, cw, ch) = self._game_geometry()
         scale = self._dpi_scale()
         w, h = scale_length(120, scale), scale_length(28, scale)
@@ -2659,7 +2677,8 @@ class BagFilterTab(ttk.Frame):
 
         if x < cx or y < cy or x + w > cx + cw or y + h > cy + ch:
             raise reject("Vùng ngoài client.")
-        for attempt in range(2):
+        attempts = 2 if allow_total else 4
+        for attempt in range(attempts):
             raw = self._grab_region(region)
             if not isinstance(raw, Image.Image) or raw.size != (w, h):
                 raise reject("Thiếu ảnh hoặc sai kích thước.")
@@ -2683,6 +2702,9 @@ class BagFilterTab(ttk.Frame):
             down = gray[18:24, right+6:right+17].max()
             if up < 120 or down < 100:
                 raise reject(f"Nút tăng/giảm: {up}/{down}.")
+            if geometry_only:
+                self._log_from_thread(f"[SL] Đã thấy viền và nút tăng giảm tại {region}.")
+                return []
             field = image.crop((left+1, 2, right, 26))
             pixels = np.asarray(field.convert("L"))
             # Chỉ nền tối có chuyển sắc mới là trống. Ảnh mất dữ liệu
@@ -2696,8 +2718,8 @@ class BagFilterTab(ttk.Frame):
             ink = np.flatnonzero(pixels.max(axis=0) > 40)
             if ink[-1] - ink[0] < 3:
                 # Có thể là dấu nháy hoặc số 1. Không xóa nét khỏi ảnh.
-                if attempt == 0:
-                    self._qty_wait(0.35)
+                if attempt + 1 < attempts:
+                    self._qty_wait(0.25 if not allow_total else 0.35)
                     continue
                 raise reject("Nét quá hẹp.")
             lines, _, _ = self.ocr.recognize_image(field, upscale=2.5, invert=True)
