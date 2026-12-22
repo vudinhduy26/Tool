@@ -227,13 +227,33 @@ class LastSlotsTests(unittest.TestCase):
         self.assertGreaterEqual(len(kinds(bag, "keep")), 2)  # Món ngon được đọc lại sau Sắp xếp và vẫn Giữ.
         self.assertEqual([c["desc"] for c in bag.cells if c], [GOOD])
 
+    def test_lag_drops_destroys_every_round_but_count_drops_keeps_filtering(self):
+        # Log 22/12 17:00–17:03 (Đợt 3): mỗi lượt game bỏ vài lệnh Hủy (1, rồi 12, rồi 4 ô liền nhau) nhưng 'Dùng'
+        # vẫn giảm 100 → 66 → 43 → 12. Trước đây dừng ở lượt kẹt thứ 3; giờ Sắp xếp rồi lọc tiếp tới hết.
+        dropped = {19} | {37, 40, 49, 50, 51, 52, 53, 54, 55, 59, 62, 67} | {82, 83, 84, 85}
+        calls = iter(range(1, 1000))
+        bag = Bag([LOW_SKILL] * 100, delays=lambda: None if next(calls) in dropped else 4.0)
+        reason, logs = run(bag)
+        self.assert_safe(bag)
+        self.assertEqual(len(kinds(bag, "ignored")), len(dropped))
+        self.assertEqual(len(kinds(bag, "destroy")), 100 + len(dropped))
+        self.assertEqual(kinds(bag, "buy"), [])
+        self.assertIn("Đã hoàn thành 1 đợt", reason)
+        self.assertEqual(bag.used(), 0)
+        after_sort = [line for line in logs if "Sau Sắp xếp: Dùng" in line]
+        self.assertEqual(len(after_sort), 3)
+        self.assertIn("100/130 → 66/130", after_sort[0])
+        self.assertIn("66/130 → 43/130", after_sort[1])
+        self.assertIn("43/130 → 12/130", after_sort[2])
+        self.assertTrue(all("có tiến triển" in line for line in after_sort))
+
     def test_destroy_never_confirmed_sorts_twice_then_stops_without_buy(self):
         bag = Bag([LOW_SKILL] * 40, delays=lambda: None)  # Game không nhận lệnh Hủy nào.
         reason, logs = run(bag)
         self.assertEqual(kinds(bag, "double_destroy", "destroy_empty", "read_pending", "buy"), [])
         self.assertEqual(len(kinds(bag, "sort")), 2)  # Tối đa 2 lần Sắp xếp + đọc lại liên tiếp.
         self.assertEqual(len(kinds(bag, "destroy")), 3 * 35)  # Mỗi lượt đều đọc tooltip từng ô rồi mới Hủy.
-        self.assertIn("2 lượt liên tiếp", reason)
+        self.assertIn("2 lượt kẹt liên tiếp", reason)
         self.assertIn("KHÔNG hủy lại", reason)
         self.assertIn("KHÔNG mua", reason)
 

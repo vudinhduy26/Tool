@@ -80,7 +80,7 @@ class BagSortTest(unittest.TestCase):
         events, reason, rounds = self.simulate(stuck=True)
         self.assertIn("kẹt", reason)
         self.assertIn("KHÔNG hủy lại", reason)
-        self.assertIn("2 lượt liên tiếp", reason)
+        self.assertIn("2 lượt kẹt liên tiếp", reason)
         self.assertEqual(rounds, 2)  # Sắp xếp tối đa 2 lần rồi mới dừng.
         # Mỗi lần đều đọc lại tooltip từng ô rồi mới Hủy, không Hủy mù theo ô cũ.
         self.assertEqual(events, [(action, i) for _ in range(3) for i in range(35)
@@ -101,11 +101,21 @@ class BagSortTest(unittest.TestCase):
         self.assertIn("Đã lọc xong", reason)
         self.assertEqual(events.count(("ocr", 80)), 2)
 
-    def test_same_item_stuck_three_times_stops(self):
+    def test_item_stuck_while_others_progress_keeps_filtering(self):
+        # Kẹt cùng một món 3 lần nhưng các món khác vẫn hủy được ('Dùng' giảm) → không dừng, lọc tới hết.
         events, reason, rounds = self.simulate(stuck_items={10: 3})
-        self.assertIn("vẫn thấy đồ ở ô đã bấm Hủy #1", reason)
-        self.assertIn("2 lượt liên tiếp", reason)
-        self.assertEqual(events.count(("ocr", 10)), 3)
+        self.assertIn("Đã lọc xong", reason)
+        self.assertEqual(events.count(("ocr", 10)), 4)
+        self.assertEqual({i for action, i in events if action == "destroy"}, set(range(120)))
+
+    def test_last_item_never_destroyed_stops_after_two_rounds_without_progress(self):
+        events, reason, rounds = self.simulate(stuck_items={10: 1000})
+        self.assertIn("vẫn thấy đồ ở ô đã bấm Hủy #1 ", reason)
+        self.assertIn("2 lượt kẹt liên tiếp", reason)
+        self.assertIn("KHÔNG mua", reason)
+        self.assertEqual({i for action, i in events if action == "destroy"}, set(range(120)))
+        log = [str(call.args[0]) for call in self.tab._log.call_args_list]
+        self.assertEqual(sum("KHÔNG giảm: lượt kẹt liên tiếp" in line for line in log), 2)
 
     def test_failed_ocr_leaves_bag_intact(self):
         events, reason, rounds = self.simulate(missed=True)

@@ -271,6 +271,20 @@ def parse_bag_tooltip(records: list[dict]) -> Optional[list[str]]:
     return bag_tooltip_lines(tooltip_lines(records))
 
 
+_DESTROY_MARKERS = ("tieuhuy", "hoiphuc")
+
+
+def destroy_marker_lines(records: Iterable[dict]) -> list[str]:
+    """Dòng chữ (đã bỏ mã màu) nhắc tới 'tiêu hủy' / 'hồi phục' trong các chuỗi của một lần rê, để chẩn đoán món
+    đang ở trạng thái 'Đang tiêu hủy' của game."""
+    found = []
+    for record in records:
+        for line in clean_text(record.get("out") or ""):
+            if any(marker in _norm(line) for marker in _DESTROY_MARKERS) and line not in found:
+                found.append(line)
+    return found
+
+
 def _norm(line: str) -> str:
     text = unicodedata.normalize("NFD", line.casefold())
     text = "".join(ch for ch in text if unicodedata.category(ch) != "Mn").replace("đ", "d")
