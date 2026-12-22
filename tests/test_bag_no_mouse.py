@@ -524,6 +524,7 @@ class BuyQuantityTests(unittest.TestCase):
         tab.config.frida_text_mode = True
         tab._frida_text_active = True
         tab._text_reader = Mock(pid=60480, attached=True)
+        tab._text_reader.quantity_focus.return_value = dict(pid=60480, focus="0x0", cls="?")
         tab._dpi_scale = Mock(return_value=1)
         first = dict(pid=60480, field="0x12", seq=2, text="100")
         tab._text_reader.quantity.side_effect = [
@@ -558,6 +559,30 @@ class BuyQuantityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "60481"):
             self.run_buy(tab)
         self.assertEqual(order, [])
+
+    @patch("bag_filter_tab.window_pid", return_value=60480)
+    def test_custom_popup_reads_actual_field_in_both_modes(self, pid):
+        for background in (True, False):
+            for last in ("100", "1100", "1001", "100|"):
+                with self.subTest(background=background, last=last):
+                    tab, order = self.frida_buy_tab({})
+                    if not background:
+                        tab._cursorless = None
+                    tab.config.background_mode = background
+                    tab._text_reader.quantity.side_effect = [
+                        dict(pid=60480, field="popup-image", seq=i, focus="0x0" if background else "0x100886",
+                             cls="?" if background else "XAJHElementClient Web Window") for i in range(1, 4)]
+                    tab._grab_region.side_effect = [quantity_frame(False), quantity_frame(), quantity_frame()]
+                    tab.ocr.recognize_image.side_effect = [(["100"], None, 0), ([last], None, 0)]
+                    tab._qty_total_confirms = Mock(return_value="OK")
+                    if last == "100":
+                        self.run_buy(tab, confirm=False)
+                    else:
+                        with self.assertRaises(ValueError):
+                            self.run_buy(tab)
+                    self.assertEqual(tab._grab_region.call_count, 3)
+                    tab._qty_total_confirms.assert_not_called()
+                    self.assertNotIn(("click", (600, 600)), order)
 
     def test_missing_or_ambiguous_frame_cannot_authorize_typing(self):
         flat = quantity_frame(False)
