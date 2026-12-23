@@ -60,7 +60,7 @@ def wanted(snap):
     if snap.shown("shop_list"):
         targets += [layout.shop_buy(n) for n in range(1, 11)]
     if snap.shown("popup"):
-        targets.append(layout.CONFIRM)
+        targets += [layout.CONFIRM, layout.QUANTITY]
     return targets
 
 
@@ -228,7 +228,7 @@ def draw(image, frames, rows, snap, origin):
         color = COLORS.get(target.control, COLORS[target.kind])
         pen.rectangle((x, y, x + f.width - 1, y + f.height - 1), outline=color, width=2)
         text = (str(int(target.control[5:]) + 1) if target.control.startswith("Item_")
-                else {"Btn_Destroy": "HUY", "Btn_Arrange": "XEP", "Btn_Buy": "MUA"}.get(target.control)
+                else {"Btn_Destroy": "HUY", "Btn_Arrange": "XEP", "Btn_Buy": "MUA", "Edt_InputNum": "SL"}.get(target.control)
                 or target.control.removeprefix("Btn_Buy"))
         pen.text((x + 3, y + 1), text, fill=color, font=font, stroke_width=2, stroke_fill="black")
         if snap.cover(target):

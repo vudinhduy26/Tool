@@ -45,7 +45,7 @@ COUNTER_STABLE_MS = 400      # Bộ đếm Frida: số phải đứng yên chừ
 PENDING_FORGET_S = 60.0
 
 from bag_config import (
-    SCAN_ONLY_FORCED, ALL_12_SECTS, POINT_LABELS, REGION_LABELS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR,
+    NO_BUY_FORCED, SCAN_ONLY_FORCED, ALL_12_SECTS, POINT_LABELS, REGION_LABELS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR,
     compute_grid_centers, contains_region, default_hoa_son_bag_rules, pixel_region,
     to_client_coordinates, to_screen_pixels, visible_on_monitors,
 )
@@ -58,6 +58,7 @@ from bag_tooltip import tooltip_regions
 from bag_cursorless import CLEAR_KEYS, CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
 from quantity_source import denied_error, supported_build
 import layout_source as layout
+from frida_session import SHARED
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta, window_pid
 from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, destroy_marker_lines, dump_line,
                           parse_bag_tooltip, tooltip_lines)
@@ -176,7 +177,7 @@ def layout_point(tab, target: layout.Target, saved) -> Tuple[int, int]:
     """Điểm bấm. Tắt: vị trí đã lưu. Bật: tâm nút vừa kiểm trong game, không xác minh được thì dừng."""
     if not layout_on(tab.config):
         return tab._pt(saved)
-    return tab._layout_reader().point(target, tab._layout_wait)
+    return tab._from_frida(tab._layout_reader().point(target, tab._layout_wait), str(target))
 
 
 def layout_cell(tab, kind: str, x: int, y: int) -> Tuple[int, int]:
@@ -184,7 +185,8 @@ def layout_cell(tab, kind: str, x: int, y: int) -> Tuple[int, int]:
     if not layout_on(tab.config):
         return x, y
     bag = tab.config.keep_layout_bag if kind == "keep" else None
-    return tab._layout_reader().cell_point(kind, (x, y), tab._layout_wait, bag)
+    point = tab._layout_reader().cell_point(kind, (x, y), tab._layout_wait, bag)
+    return tab._from_frida(point, f"ô {layout.TITLES[kind]}")
 
 
 def layout_grid(tab, kind: str):
@@ -214,6 +216,7 @@ class BagFilterTab(ttk.Frame):
     _cursorless: Optional[CursorlessInput] = None
     _wgc = None
     _layout: Optional[layout.LayoutReader] = None
+    _located: Tuple = ()  # ((điểm, tên), ...) vừa kiểm bằng Frida, dùng cho đúng một lần bấm kế tiếp.
     _dpi_note = None
     _tooltip_note = None
     # Mỗi lúc chỉ một phiên hook + WGC (chạy F7 hoặc một nút thử).
@@ -1530,7 +1533,7 @@ class BagFilterTab(ttk.Frame):
 
     def _virtual_hook(self) -> VirtualHoverHook:
         if self._hook is None:
-            self._hook = VirtualHoverHook(self._log_from_thread)
+            self._hook = VirtualHoverHook(self._log_from_thread, sessions=SHARED)
         return self._hook
 
     @contextmanager
@@ -1757,8 +1760,25 @@ class BagFilterTab(ttk.Frame):
         if self.config.scan_only:
             raise ScanOnlyBlocked(f"Đang ở chế độ Chỉ quét thử: đã CHẶN {action} (chỉ được rê chuột để đọc tooltip).")
 
+    def _from_frida(self, point, name: str):
+        self._located = (*self._located, (tuple(point), name))
+        return point
+
+    def _check_source(self, action: str, *points) -> None:
+        """Bật tìm nút bằng Frida: chỉ bấm điểm vừa kiểm trong game, ghi log nguồn. Điểm khác thì dừng."""
+        located, self._located = dict(self._located), ()
+        if not layout_on(self.config):
+            return
+        for point in points:
+            if point not in located:
+                raise ValueError(f"[Vị trí] {action} tại {point} px không phải điểm Frida vừa kiểm (vị trí lưu). "
+                                 "Đã dừng, không bấm.")
+        self._log_from_thread(f"[Vị trí] {action} bằng vị trí Frida: "
+                              + " → ".join(f"{located[p]} {p} px" for p in points) + ".")
+
     def _do_click(self, x: int, y: int) -> None:
         self._guard_scan_only("click")
+        self._check_source("Click", (x, y))
         if self._cursorless is not None:
             self._input_window((x, y))
             self._cursorless.click((x, y))
@@ -1794,6 +1814,7 @@ class BagFilterTab(ttk.Frame):
 
     def _do_drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
         self._guard_scan_only("kéo thả")
+        self._check_source("Kéo", (x1, y1), (x2, y2))
         if self._cursorless is not None:
             self._input_window((x1, y1), (x2, y2))
             self._cursorless.drag((x1, y1), (x2, y2))
@@ -2079,7 +2100,7 @@ class BagFilterTab(ttk.Frame):
 
     def _text_hook(self) -> TooltipTextReader:
         if self._text_reader is None:
-            self._text_reader = TooltipTextReader(self._log_from_thread)
+            self._text_reader = TooltipTextReader(self._log_from_thread, sessions=SHARED)
         return self._text_reader
 
     @contextmanager
@@ -2112,6 +2133,7 @@ class BagFilterTab(ttk.Frame):
     def _layout_session(self, label: str, *, force: bool = False):
         """Mở bộ tìm khung trên phiên Frida đang gắn. Bật mà không mở được thì dừng, không dùng vị trí đã lưu."""
         if not (force or layout_on(self.config)):
+            self._log_from_thread(f"[Vị trí] {label} Mọi click dùng vị trí đã lưu.")
             yield
             return
         if not self._frida_text_active:
@@ -2718,6 +2740,8 @@ class BagFilterTab(ttk.Frame):
 
         confirm=False: chỉ nhập và đọc lại SL, KHÔNG bấm Mua (để thử an toàn, không tiêu tiền).
         """
+        if NO_BUY_FORCED and confirm:
+            raise ValueError("Bản thử này khóa mua thật. Chưa bấm gì. Hãy dùng 'Thử nhập SL • Không mua'.")
         if os.getenv("TNGH_QTY_DIAG") == "1" and confirm:
             raise ValueError("Chế độ chẩn đoán chỉ cho Thử nhập SL • Không mua.")
         c = self.config
@@ -2806,7 +2830,10 @@ class BagFilterTab(ttk.Frame):
             source = frida(stack.enter_context, frida(reader.quantity_reader, hwnd, digest))
             center = frida(source.locate, self._qty_wait)
             if located:
-                qx, qy = source.screen_center
+                qx, qy = frida(layout_point, self, layout.QUANTITY, None)
+            if located and not source.contains((qx, qy)):
+                raise ValueError(f"[SL Frida PID={pid}] Hai cách tìm ô SL không khớp: ({qx}, {qy}) nằm ngoài ô đang đọc "
+                                 f"(tâm {center} px trong vùng game). Chưa bấm Mua.")
             elif not source.contains((qx, qy)):
                 raise ValueError(f"[SL Frida PID={pid}] Điểm Ô Số lượng đã chọn nằm ngoài ô thật (tâm {center} px "
                                  "trong vùng game). Hãy chọn lại 'Ô Số lượng (popup)'. Chưa bấm Mua.")
@@ -2857,6 +2884,11 @@ class BagFilterTab(ttk.Frame):
                               f"kiểm số (kể cả thử lại) {(checked-typed)*1000:.0f} ms.")
         if not confirm:
             origin = "Frida" if source is not None else "OCR"
+            if located:
+                spot = frida(layout_point, self, layout.CONFIRM, None)
+                self._located = ()  # Chỉ ghi lại vị trí, không để dành cho cú bấm nào.
+                self._log_from_thread(f"[Vị trí] Tìm thấy {layout.CONFIRM} bằng Frida, tâm {tuple(spot)} px, không bị "
+                                      "che. KHÔNG bấm.")
             self._log_from_thread(f"[Test nhập SL] Nguồn {origin}: ô số lượng đọc lại đúng {qty}. KHÔNG bấm Mua; "
                                   "hãy tự đóng hộp mua trong game (nút X/Hủy).")
             return

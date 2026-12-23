@@ -211,6 +211,16 @@ class RealLogTests(unittest.TestCase):
                 self.assertRegex(text, "nằm DƯỚI Túi B nên không che: .*Win_GameEventPop")
                 self.assertNotIn("✘", text)
 
+    def test_open_popup_gives_the_quantity_field_and_buy_button(self):
+        """Lượt 15:11:59: hộp Mua mở, che nút Shop J số 7 tới 10."""
+        snap = self.load("khung_20261223_151159")
+        popup = snap.dialog("popup")  # Bản dò lúc đó chưa ghi con trỏ +0x294 của ô SL.
+        popup["members"]["Edt_InputNum"] = next(c["id"] for c in popup["controls"] if c["name"] == "Edt_InputNum")
+        self.assertEqual(snap.frame(layout.CONFIRM).center, (963, 663))
+        self.assertTrue(snap.frame(layout.QUANTITY).contains((round(159 + .45972 * 1601), round(131 + .51111 * 900))))
+        self.assertEqual([snap.cover(t) for t in (layout.CONFIRM, layout.QUANTITY)], [None, None])
+        self.assertEqual([n for n in range(1, 11) if snap.cover(layout.shop_buy(n))], [7, 8, 9, 10])
+
     def test_shop_list_base_follows_the_host_rounding_and_nothing_else(self):
         for name, base in (("khung_20261223_142647", [500, 354]), ("khung_20261223_142940", [500, 355])):
             snap = self.load(name)

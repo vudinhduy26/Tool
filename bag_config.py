@@ -14,6 +14,8 @@ TEMPLATES_DIR = APP_DIR / "templates"
 CLIENT_COORDINATES = "client_fraction_v1"
 # Bản chạy thử (ChayThu_Frida.bat đặt TNGH_SCAN_ONLY=1): Túi B luôn chỉ quét, không tắt được trong giao diện.
 SCAN_ONLY_FORCED = os.environ.get("TNGH_SCAN_ONLY") == "1"
+# Bản thử F7 đặt TNGH_NO_BUY=1: không bao giờ bấm nút Mua thật, kể cả khi bật Tự mua trong giao diện.
+NO_BUY_FORCED = os.environ.get("TNGH_NO_BUY") == "1"
 
 POINT_LABELS = {
     "bag_title_target": "Tiêu đề Túi B",

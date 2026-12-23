@@ -12,6 +12,17 @@ Bản dò không click, không gõ phím, không mua, không hủy, không ghi b
 
 Gửi cả tệp PNG và JSONL cùng tên. Nếu chữ in ra có **✘**, gửi luôn, không cần thử lại.
 
+## Khi báo thiếu vùng nhớ
+
+Game 32-bit chỉ có 4 GB địa chỉ. Mỗi lần gắn rồi gỡ Frida giữ lại khoảng 4 MB tới khi đóng game, nên chơi lâu và gắn
+nhiều lần thì Frida báo `unable to allocate target memory`. Bản dò thử lại tối đa 3 lần (sau 3, 6 và 10 giây). Vẫn lỗi
+thì khởi động lại game; dò tiếp trên game đó chỉ tốn thêm bộ nhớ.
+
+Log ghi từng bước, vùng nhớ trống trước khi gắn (`free_mb`: khoảng liền lớn nhất, tổng), nguyên văn lỗi và lý do mất
+phiên. Dòng cuối chỉ ghi **Hook đã gỡ** khi phiên đã đóng thật.
+
+F7 không thử gắn lại. F7 giữ một phiên Frida cho mỗi game tới khi đóng tool, và gỡ script sau mỗi lượt.
+
 ## Bật cho F7
 
 Mặc định tắt. Chỉ bật khi ảnh dò đúng:
@@ -20,7 +31,7 @@ Mặc định tắt. Chỉ bật khi ảnh dò đúng:
    Kiểm lại danh sách rồi chọn Yes.
 2. Tick **Tự tìm nút và ô bằng Frida (thử nghiệm)**.
 
-Khi bật, tool không dùng vị trí đã lưu để bấm. Trước mỗi lần bấm Mua, Hủy, Sắp xếp hoặc chuyển ô, tool kiểm lại hộp,
+Khi bật, tool không dùng vị trí đã lưu để bấm; mỗi cú bấm có một dòng `[Vị trí]` trong log. Trước mỗi lần bấm Mua, Hủy, Sắp xếp hoặc chuyển ô, tool kiểm lại hộp,
 ô và vật che trong hai khung hình liên tiếp. Không khớp thì dừng. Bỏ tick là quay lại cách cũ.
 
 Chưa tìm được bằng Frida nên không dùng chung với chế độ này: tự kéo hộp về chỗ cố định, nút xác nhận Hủy
@@ -37,6 +48,7 @@ Chưa tìm được bằng Frida nên không dùng chung với chế độ này:
 | Hủy | CDlgInventory | Btn_Destroy, chỉ có tên, hộp không lưu con trỏ |
 | Ô Túi Đế Vương, 4 × 5 | CDlgInventoryExtra 0xe9a9ac | Item_00..Item_19, +0x290, hộp Win_InventoryExtra1 (dưới) và 2 (trên) |
 | Mua trong hộp Mua | CDlgQshopCheckSingle 0xe8752c | Btn_Buy, +0x2a4 |
+| Ô SL trong hộp Mua | CDlgQshopCheckSingle | Edt_InputNum, +0x294 |
 | Mua từng món Shop J | CDlgQshopSubItem 0xe86c7c | Btn_Buy1..Btn_Buy10, chỉ có tên |
 
 Danh sách hộp được chụp trong AUIManager::Render (0xaa1cc0), theo đúng thứ tự trên dưới mà game dùng khi thử chuột.
@@ -52,11 +64,14 @@ Danh sách món Shop J là hộp con, lấy cỡ từ control Sub_Item 501×354 
 ## Đã xác minh trong game
 
 23/12 14:26 (phóng to, tỷ lệ 0,949) và 14:29 (cửa sổ thường, 0,781): đủ 35 ô Túi B, Hủy, Sắp xếp, 20 ô mỗi Túi
-Đế Vương và 10 nút Mua của Shop J, khớp mọi vị trí đã lưu. Hai bản chụp này là dữ liệu kiểm thử.
+Đế Vương và 10 nút Mua của Shop J, khớp mọi vị trí đã lưu.
+
+23/12 15:11 (cửa sổ thường, hộp Mua đang mở): thêm nút Mua của hộp Mua, và báo đúng 4 nút Shop J bị hộp Mua che.
+Cả ba bản chụp là dữ liệu kiểm thử.
 
 ## Chưa chứng minh được, cần bản dò trong game
 
-- Nút Mua trong hộp Mua; tooltip có nằm ngoài danh sách hộp hay không.
+- Tooltip có nằm ngoài danh sách hộp hay không.
 - Chụp WGC và click ngầm khi full màn hình. Game có đường đổi độ phân giải màn hình; nếu vùng vẽ khác vùng cửa sổ
   thì cả bản dò lẫn F7 đều dừng.
 - Tab đang mở của Túi B và trang đang mở của Shop J: chưa kiểm, giống cách chạy cũ.

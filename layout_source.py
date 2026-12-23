@@ -55,7 +55,8 @@ LAYOUT = {
     }),
     # XML ghi cao 225, nhưng game (0xa97812) lấy số lớn hơn giữa XML và ảnh nền của hộp: 229, khớp log 23/12 14:26.
     "keep": (KEEP_BAGS, (240, 229), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
-    "popup": (("Win_QshopCheckSingle",), (350, 200), {"Btn_Buy": Spec(0x2a4, (130, 155, 100, 30))}),
+    "popup": (("Win_QshopCheckSingle",), (350, 200), {"Btn_Buy": Spec(0x2a4, (130, 155, 100, 30)),
+                                                          "Edt_InputNum": Spec(0x294, (95, 97, 56, 24))}),
     "shop": (("Win_QShop",), (836, 576), {}),
     "shop_list": (("Win_QshopSubItem",), (500, 354), {
         f"Btn_Buy{i + 1}": Spec(None, ((215, 465)[i % 2], 45 + 71 * (i // 2), 28, 18)) for i in range(10)}),
@@ -208,7 +209,7 @@ class Target(NamedTuple):
         title = TITLES[self.kind] + (f" {self.bag}" if self.bag else "")
         if self.control.startswith("Item_"):
             return f"ô #{int(self.control[5:]) + 1} {title}"
-        return f"nút {self.control} của {title}"
+        return f"{'ô SL' if self.control == 'Edt_InputNum' else 'nút'} {self.control} của {title}"
 
 
 def bag_cell(index):
@@ -230,6 +231,7 @@ def shop_buy(slot):
 SORT = Target("bag", "Btn_Arrange")
 DESTROY = Target("bag", "Btn_Destroy")
 CONFIRM = Target("popup", "Btn_Buy")
+QUANTITY = Target("popup", "Edt_InputNum")
 
 
 class Frame(NamedTuple):
@@ -384,7 +386,8 @@ class LayoutReader:
     MOVED_PX = 3  # Lệch quá chừng này so với lúc quét thì tọa độ cũ không còn đáng tin.
 
     def __init__(self, session, pid, hwnd, digest=None, pos=None, *, record=lambda data: None,
-                 trace=lambda row: None):
+                 trace=lambda row: None, unload_failed=lambda: None):
+        self._unload_failed = unload_failed
         self._session, self.pid, self.hwnd = session, pid, hwnd
         self._digest, self._pos, self._record, self._trace = digest, pos, record, trace
         self._script = self._api = None
@@ -437,6 +440,8 @@ class LayoutReader:
             except Exception as exc:
                 # Đóng phiên sau đó vẫn gỡ hook; game đã đóng thì hook mất theo tiến trình.
                 self._trace({"cleanup_error": f"{type(exc).__name__}: {exc}", "at": name})
+                if name == "unload":
+                    self._unload_failed()
 
     def snapshot(self):
         if self._api is None:

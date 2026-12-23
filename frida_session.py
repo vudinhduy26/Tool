@@ -1,0 +1,159 @@
+"""Phiên Frida trong game: mỗi người dùng một phiên, hoặc một phiên dùng chung cho mỗi PID.
+
+Mỗi lần gắn rồi gỡ giữ lại khoảng 4 MB địa chỉ của game 32-bit tới khi đóng game, nhiều lượt F7 thì không gắn được
+nữa. SHARED giữ một phiên cho mỗi PID giữa các lượt; script (và hook) vẫn được gỡ sau mỗi lượt.
+"""
+from __future__ import annotations
+
+import atexit
+import ctypes
+import threading
+from ctypes import wintypes
+
+import win32api
+
+
+class _Region(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_uint64), ("allocation", ctypes.c_uint64), ("allocation_protect", wintypes.DWORD),
+                ("pad1", wintypes.DWORD), ("size", ctypes.c_uint64), ("state", wintypes.DWORD),
+                ("protect", wintypes.DWORD), ("type", wintypes.DWORD), ("pad2", wintypes.DWORD)]
+
+
+def free_space_mb(pid):
+    """(khoảng liền lớn nhất, tổng) địa chỉ trống dưới 4 GB, tính bằng MB. Chỉ hỏi bản đồ vùng nhớ, không đọc nội dung.
+
+    None nếu Windows không cho hỏi.
+    """
+    query = ctypes.windll.kernel32.VirtualQueryEx
+    query.argtypes = (wintypes.HANDLE, ctypes.c_void_p, ctypes.POINTER(_Region), ctypes.c_size_t)
+    query.restype = ctypes.c_size_t
+    try:
+        handle = win32api.OpenProcess(0x400, False, pid)  # PROCESS_QUERY_INFORMATION
+    except Exception:
+        return None
+    try:
+        address, best, total, region = 0x10000, 0, 0, _Region()
+        while address < 0xFFFF0000 and query(int(handle), address, ctypes.byref(region), ctypes.sizeof(region)):
+            end = min(region.base + region.size, 0xFFFF0000)
+            if region.state == 0x10000:  # MEM_FREE, cấp phát theo bội số 64 KB
+                best = max(best, end - (address + 0xFFFF & ~0xFFFF))
+                total += end - address
+            if end <= address:
+                break
+            address = end
+        return (round(best / 2**20, 1), round(total / 2**20, 1)) if total else None
+    finally:
+        handle.Close()
+
+
+def attach_hint(exc: BaseException) -> str:
+    """Gợi ý cách xử lý cho lỗi gắn đã gặp trên game thật."""
+    # Sau một lần thiếu nhớ, Frida báo các lần sau trong cùng tool bằng lỗi "refused to load frida-agent".
+    if any(text in str(exc) for text in ("allocate target memory", "refused to load frida-agent")):
+        return (" Có thể game 32-bit không còn đủ vùng nhớ trống để nạp Frida (thường sau nhiều giờ chơi và nhiều lần "
+                "gắn/gỡ hook). Hãy khởi động lại game rồi thử lại.")
+    return ""
+
+
+class OwnSession:
+    """Mỗi lần gắn là một phiên riêng, gỡ là đóng phiên."""
+
+    def acquire(self, frida, pid, _log):
+        return frida.attach(pid)
+
+    def watch(self, session, handler):
+        session.on("detached", handler)
+
+    def release(self, session, _handler=None, *, clean=True):
+        session.detach()
+
+
+class _Entry:
+    def __init__(self, session):
+        self.session, self.users, self.watchers = session, 0, []
+
+
+class SharedSessions:
+    """Một phiên cho mỗi PID. Người dùng cuối trả phiên thì phiên vẫn mở, trong game không còn script nào."""
+
+    def __init__(self):
+        # Không giữ _lock khi gọi Frida: luồng báo sự kiện của Frida cũng cần khóa này.
+        self._lock, self._attaching = threading.Lock(), threading.Lock()
+        self._entries = {}
+
+    def acquire(self, frida, pid, log):
+        with self._attaching:
+            with self._lock:
+                entry = self._entries.get(pid)
+                if entry is not None and not entry.session.is_detached:
+                    entry.users += 1
+                    return entry.session
+                old = [p for p, e in self._entries.items() if p == pid or not e.users]
+                old = [self._entries.pop(p) for p in old]
+            for stale in old:  # Đổi cửa sổ game: không để phiên thừa ở game cũ.
+                self._close(stale)
+            space = free_space_mb(pid)
+            session = frida.attach(pid)
+            entry = _Entry(session)
+            try:
+                session.on("detached", lambda reason, *_rest: self._lost(entry, reason))
+            except BaseException:
+                session.detach()
+                raise
+            entry.users = 1
+            with self._lock:
+                self._entries[pid] = entry
+        room = f"; game còn trống {space[1]:.0f} MB, khoảng liền lớn nhất {space[0]:.0f} MB" if space else ""
+        log(f"Frida: mở phiên dùng chung cho PID={pid}, giữ tới khi đóng tool hoặc đóng game{room}.")
+        return session
+
+    def watch(self, session, handler):
+        with self._lock:
+            entry = self._find(session)
+            if entry is not None and not session.is_detached:
+                entry.watchers.append(handler)
+                return
+        raise RuntimeError("phiên Frida vừa bị ngắt")
+
+    def release(self, session, handler=None, *, clean=True):
+        """clean=False: gỡ script lỗi nên đóng hẳn phiên để chắc chắn không còn hook."""
+        with self._lock:
+            entry = self._find(session)
+            if entry is None:
+                return  # Phiên đã đứt, hook mất theo.
+            if handler in entry.watchers:
+                entry.watchers.remove(handler)
+            entry.users -= 1
+            if clean:
+                return
+            self._entries = {p: e for p, e in self._entries.items() if e is not entry}
+        self._close(entry, quiet=False)
+
+    def close(self):
+        with self._lock:
+            entries, self._entries = list(self._entries.values()), {}
+        for entry in entries:
+            self._close(entry)
+
+    def _find(self, session):
+        return next((e for e in self._entries.values() if e.session is session), None)
+
+    def _close(self, entry, *, quiet=True):
+        try:
+            entry.session.detach()
+        except Exception:
+            if not quiet:
+                raise
+        finally:
+            self._lost(entry, "application-requested")  # Người dùng khác của phiên này phải dừng.
+
+    def _lost(self, entry, reason):
+        with self._lock:
+            self._entries = {p: e for p, e in self._entries.items() if e is not entry}
+            watchers, entry.watchers = entry.watchers, []
+        for handler in watchers:
+            handler(reason)
+
+
+SHARED = SharedSessions()
+atexit.register(SHARED.close)

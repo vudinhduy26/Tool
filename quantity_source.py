@@ -256,7 +256,8 @@ class QuantityReader:
     INTERVAL_S = 0.1
 
     def __init__(self, session, pid, hwnd, digest=None, pos=None, *, allowed=None, max_misses=8,
-                 record=lambda row: None):
+                 record=lambda row: None, unload_failed=lambda: None):
+        self._unload_failed = unload_failed
         self._session, self.pid, self.hwnd = session, pid, hwnd
         self._digest, self._pos = digest, pos
         self._allowed, self._max_misses, self._record = allowed, max_misses, record
@@ -304,12 +305,16 @@ class QuantityReader:
     def close(self):
         script, api = self._script, self._api
         self._script = self._api = None
-        for action in (getattr(api, "stop", None), getattr(script, "unload", None)):
-            try:
-                if action is not None:
-                    action()
-            except Exception:
-                pass  # Game đã đóng: hook mất theo tiến trình.
+        try:
+            if api is not None:
+                api.stop()
+        except Exception:
+            pass  # Gỡ script bên dưới vẫn gỡ hook.
+        try:
+            if script is not None:
+                script.unload()
+        except Exception:
+            self._unload_failed()  # Game đã đóng thì hook mất theo; còn sống thì chủ phiên phải đóng phiên.
 
     def poll(self, *, opening=False):
         """Một đợt: kiểm lại cửa sổ, nguồn và ô rồi trả các mẫu vẽ sau đợt trước.
