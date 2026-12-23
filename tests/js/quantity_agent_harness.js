@@ -110,5 +110,12 @@ for (const s of [0.75, 1, 1.25, 1.5]) scenario('scale' + s, () => {}, [BACK, QTY
   draw(QTY);
   out.closed = { after: api.take(), contentReads: contentReads() };
 }
+{
+  const api = boot();
+  api.stop();
+  api.start(digest, ['', '10']);
+  draw(QTY); api.arm(api.take().spot.id);
+  out.limited = ['10', '7'].map(value => { text(QTY, value); draw(QTY); return api.take().samples.map(r => r.text); });
+}
 try { boot(0.75, '.?AVCDlgQShop@@'); out.rtti = 'started'; } catch (e) { out.rtti = e.message; }
 console.log(JSON.stringify(out));

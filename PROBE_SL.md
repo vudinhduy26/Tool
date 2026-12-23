@@ -48,4 +48,6 @@ calls → editHits → popupHits → spotHits: số lần Render, đúng loại 
 mismatch chỉ chứa số đo của hộp Mua khi sai bố cục. accepted và center_px là ô được duyệt và tâm
 theo pixel vùng game. focus cho biết hộp đang trỏ tiêu điểm vào ô.
 
-**Giới hạn:** chưa có mẫu số lượng thật nào được xác minh với cách mới. Nguồn này chưa bật cho F7.
+**Đã xác minh trong game** (23/12 10:56, TNGH_FREE): tâm ô (730, 460) px, 136 mẫu trong 16,9 giây, đọc đúng
+từng lần gõ và xóa 1, 10, trống, 100, 1001. Phần đọc nằm ở quantity_source.py, dùng chung với F7 và
+Thử nhập SL. Bản game khác vẫn chưa được hỗ trợ.

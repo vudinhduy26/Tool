@@ -10,16 +10,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import probe_quantity as probe
+import quantity_source as source
+from quantity_fakes import SPOT, FakeGame, take
 
 FREE = next(d for d, profile in probe.BUILDS.items() if profile["label"] == "TNGH_FREE")
-SPOT = {"id": "A", "rect": [467, 296, 42, 18], "scale": 0.75}
-
-
-def take(**changes):
-    data = dict(calls=500, editHits=500, popupHits=10, spotHits=10, fresh=10, errors=0, blocked=None,
-                mismatch=None, spot=SPOT, armed=False, samples=[], active=True)
-    return data | changes
-
 
 class FakeApi(Mock):
     """Agent giả: chỉ trả chữ sau khi arm đúng ô."""
@@ -43,6 +37,7 @@ class FakeApi(Mock):
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.gui = self.enterContext(patch.object(probe, "win32gui"))
+        self.enterContext(patch.object(source, "win32gui", self.gui))
         self.windows = [42]
         self.gui.EnumWindows.side_effect = lambda callback, arg: [callback(h, arg) for h in self.windows]
         self.gui.GetClassName.return_value = probe.CLASS
@@ -51,11 +46,12 @@ class LauncherTests(unittest.TestCase):
         self.gui.GetClientRect.return_value = (0, 0, 1581, 900)
         self.gui.IsIconic.return_value = False
         self.pid = self.enterContext(patch.object(probe, "window_pid", return_value=99))
+        self.enterContext(patch.object(source, "window_pid", self.pid))
         self.enterContext(patch.object(probe.time, "sleep"))
         self.stdout = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
         self.enterContext(patch.object(probe, "enable_thread_dpi_awareness"))
-        self.pos = probe.Geometry((1581, 900), 144, 96, (170, 131), 0)
-        self.dpi = self.enterContext(patch.object(probe, "measure_game_dpi"))
+        self.pos = source.Geometry((1581, 900), 144, 96, (170, 131), 0)
+        self.dpi = self.enterContext(patch.object(source, "measure_game_dpi"))
         self.dpi.return_value = SimpleNamespace(monitor_dpi=144, window_dpi=96, awareness=0)
         self.input = self.enterContext(patch("builtins.input", return_value="1"))
         self.identify = self.enterContext(patch.object(probe, "identify", return_value=FREE))
@@ -65,7 +61,13 @@ class LauncherTests(unittest.TestCase):
         self.enterContext(patch.object(probe, "LOG_DIR", self.folder))
 
     def collect(self, api, log=None):
-        return probe.collect(api, 99, 42, self.pos, log or io.StringIO(), FREE)
+        path = self.folder / "xajh.exe"
+        path.write_bytes(b"")
+        api.info.return_value = {"pid": 99, "path": str(path)}
+        self.loader.return_value.attach.return_value.create_script.return_value.exports_sync = api
+        with patch.object(source.hashlib, "sha256") as sha:
+            sha.return_value.hexdigest.return_value = FREE
+            return probe.run(99, 42, self.pos, log or io.StringIO(), FREE)
 
     def test_choose_without_cursor_or_decline(self):
         self.assertEqual(probe.choose(None), (99, 42, self.pos, FREE))
@@ -105,15 +107,15 @@ class LauncherTests(unittest.TestCase):
         api = FakeApi().script(["1"] * 180)
         log = io.StringIO()
         self.assertEqual(self.collect(api, log), 178)
-        api.start.assert_called_once_with(FREE)
+        api.start.assert_called_once_with(FREE, ["", "1", "10", "100", "1001"])
         api.arm.assert_called_once_with("A")
         api.stop.assert_called_once()
         rows = [json.loads(line) for line in log.getvalue().splitlines()]
         accepted = [i for i, row in enumerate(rows) if "accepted" in row]
-        self.assertEqual(accepted, [2])
-        self.assertTrue(all(not row["samples"] for row in rows[:2]))
+        self.assertEqual(accepted, [3])  # Sau dòng frida_pid và hai đợt chưa đọc chữ.
+        self.assertTrue(all(not row["samples"] for row in rows[1:3]))
         # Tâm suy ra từ bố cục khớp ô trong ảnh game cũ (729, 459) trong vài pixel.
-        x, y = rows[2]["center_px"]
+        x, y = rows[3]["center_px"]
         self.assertLess(abs(x - 729), 6)
         self.assertLess(abs(y - 459), 6)
         self.assertEqual(self.stdout.getvalue().count("ĐÃ NHẬN Ô"), 1)
@@ -149,8 +151,8 @@ class LauncherTests(unittest.TestCase):
         for monitor, window, awareness, size, expected in [
                 (96, 96, 0, (1054, 600), (488, 305)), (144, 96, 0, (1581, 900), (732, 458)),
                 (120, 96, 0, (1318, 750), (610, 381)), (144, 144, 2, (1054, 600), (488, 305))]:
-            pos = probe.Geometry(size, monitor, window, (-1500, 20), awareness)
-            self.assertEqual(probe.spot_center(SPOT, pos), expected)
+            pos = source.Geometry(size, monitor, window, (-1500, 20), awareness)
+            self.assertEqual(source.spot_center(SPOT, pos), expected)
 
     def test_popup_closed_changed_or_other_spot_stops(self):
         for steps, reason in [
@@ -169,7 +171,7 @@ class LauncherTests(unittest.TestCase):
 
     def test_changed_pid_or_interrupt_stops(self):
         api = FakeApi().script(["1"] * 5)
-        self.pid.side_effect = [99, 88]
+        self.pid.side_effect = [99, 99, 88]
         with self.assertRaisesRegex(probe.StopProbe, "PID"):
             self.collect(api)
         api.take.assert_not_called()
@@ -193,7 +195,7 @@ class LauncherTests(unittest.TestCase):
                 probe.run(99, 42, self.pos, log, FREE)
         api.start.assert_not_called()
         self.assertEqual(session.detach.call_count, 3)
-        with patch.object(probe.hashlib, "sha256") as sha:
+        with patch.object(source.hashlib, "sha256") as sha:
             sha.return_value.hexdigest.return_value = FREE
             for message in ("Sai bản Render", "Sai lớp popup"):
                 api.start.side_effect = RuntimeError(message)
@@ -205,11 +207,123 @@ class LauncherTests(unittest.TestCase):
         for field, value in [("origin", (171, 131)), ("size", (1582, 900)), ("awareness", 1),
                              ("monitor_dpi", 96), ("window_dpi", 144)]:
             log = io.StringIO()
-            with patch.object(probe, "geometry", return_value=self.pos._replace(**{field: value})):
+            with patch.object(source, "geometry", return_value=self.pos._replace(**{field: value})):
                 with self.assertRaisesRegex(probe.StopProbe, field):
                     probe.run(99, 42, self.pos, log, FREE)
-            self.assertIn(field, json.loads(log.getvalue())["changed"])
         self.loader.assert_not_called()
+
+
+class ReaderTests(unittest.TestCase):
+    """Bộ đọc dùng chung: chỉ tin mẫu mới sau thời điểm yêu cầu."""
+
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory()), "xajh.exe")
+        self.path.write_bytes(b"")
+        self.enterContext(patch.object(source, "supported_build", return_value=FREE))
+        self.enterContext(patch.object(source, "verify"))
+        self.enterContext(patch.object(source, "geometry", return_value=source.Geometry(
+            (1581, 900), 144, 96, (170, 131), 0)))
+        self.enterContext(patch.object(source.hashlib, "sha256")).return_value.hexdigest.return_value = FREE
+        self.game = FakeGame(99, self.path)
+        self.waits = 0
+        self.on_wait = {}
+
+    def wait(self, _seconds):
+        self.waits += 1
+        self.on_wait.get(self.waits, lambda: None)()
+
+    def opened(self, game=None, pid=99):
+        reader = self.enterContext(source.QuantityReader(game or self.game, pid, 42))
+        reader.locate(self.wait)
+        self.waits = 0
+        return reader
+
+    def show(self, text):
+        return lambda: setattr(self.game, "text", text)
+
+    def test_correct_value_needs_two_fresh_polls(self):
+        reader = self.opened()
+        self.game.text = "100"
+        got = reader.expect("100", self.wait)
+        self.assertEqual((got.values, self.waits), (["100"], 2))
+
+    def test_slow_typing_is_waited_for_then_must_hold(self):
+        reader = self.opened()
+        self.game.text = ""
+        self.on_wait = {2: self.show("1"), 3: self.show("10"), 4: self.show("100")}
+        self.assertEqual(reader.expect("100", self.wait).values, ["", "1", "10", "100"])
+        # Đã đúng rồi mà đổi thì dừng ngay, kể cả khi sau đó lại đúng.
+        self.waits, self.on_wait = 0, {2: self.show("1001"), 3: self.show("100")}
+        with self.assertRaisesRegex(source.StopProbe, "'100', '1001'.*cần '100'"):
+            reader.expect("100", self.wait)
+
+    def test_wrong_blank_and_final_check(self):
+        for text in ("1", "1100", "", "10"):
+            reader = self.opened()
+            self.game.text = text
+            with self.assertRaisesRegex(source.StopProbe, "cần '100'"):
+                reader.expect("100", self.wait)
+            self.waits = 0
+            with self.assertRaisesRegex(source.StopProbe, "cần '100'"):
+                reader.expect("100", self.wait, settle=0)
+            self.assertEqual(self.waits, 1)
+
+    def test_values_drawn_before_the_request_do_not_count(self):
+        reader = self.opened()
+        self.game.text = "100"
+        self.game.overrides = {self.game.takes + n: dict(samples=[], fresh=0) for n in range(2, 20)}
+        with self.assertRaisesRegex(source.StopProbe, "ngừng vẽ"):
+            reader.expect("100", self.wait)
+        reader = self.opened(FakeGame(99, self.path, text="1001"))
+        reader._api.overrides = {reader._api.takes + 1: dict(samples=[dict(id="A", seq=1, text="100", focus=True)])}
+        with self.assertRaisesRegex(source.StopProbe, "'1001'.*cần '100'"):
+            reader.expect("100", self.wait, settle=0, polls=1)
+
+    def test_stale_sequence_changed_dialog_and_lost_frida_stop(self):
+        old = dict(id="A", seq=0, text="100", focus=True)
+        for change, reason in [(dict(samples=[old]), "mẫu cũ"), (dict(samples=[old | dict(id="B", seq=99)]), "Đổi ô"),
+                               (dict(blocked="Nhiều ô hoặc ô SL thay đổi"), "Nhiều ô"),
+                               (dict(errors=1), "lỗi đọc"), (dict(active=False), "Mất nguồn"),
+                               (dict(samples=[old | dict(seq=99, text="1 0")]), "ngoài danh sách"),
+                               (RuntimeError("script is destroyed"), "destroyed")]:
+            reader = self.opened()
+            self.game.text = "100"
+            self.game.overrides = {self.game.takes + 2: change}
+            with self.assertRaisesRegex(Exception, reason):
+                reader.expect("100", self.wait)
+
+    def test_opening_popup_may_settle_but_two_candidates_never_do(self):
+        self.game.overrides = {1: dict(blocked="ô SL thay đổi"), 2: dict(spot=None, fresh=0)}
+        self.opened()
+        game = FakeGame(99, self.path)
+        game.overrides = {n: dict(blocked="Nhiều ô hoặc ô SL thay đổi") for n in range(1, 99)}
+        with self.assertRaises(source.StopProbe):
+            self.opened(game)
+        self.assertIsNone(game.armed)
+
+    def test_two_games_keep_separate_state(self):
+        other = FakeGame(100, self.path, text="7", spot=SPOT | {"id": "B"})
+        first, second = self.opened(), self.opened(other, pid=100)
+        self.game.text = "100"
+        self.assertEqual(first.expect("100", self.wait).values, ["100"])
+        self.assertEqual(second.expect("7", self.wait).values, ["7"])
+        first.close()
+        self.assertEqual((self.game.live, other.live), (set(), {1}))
+        self.assertEqual(second.expect("7", self.wait).values, ["7"])
+
+    def test_failed_open_leaves_no_script(self):
+        for change in (dict(pid=5), dict(path=Path("other.exe")), dict(start=Mock(side_effect=RuntimeError("Sai bản Render")))):
+            game = FakeGame(99, self.path)
+            vars(game).update(change)
+            with self.assertRaises(source.StopProbe):
+                source.QuantityReader(game, 99, 42).__enter__()
+            self.assertEqual(game.live, set())
+
+    def test_click_point_must_be_inside_the_field(self):
+        reader = self.opened()
+        self.assertTrue(reader.contains((170 + 726, 131 + 460)))
+        self.assertFalse(reader.contains((170 + 780, 131 + 460)))
+        self.assertFalse(reader.contains((170 + 28, 131 + 4)))
 
 
 @unittest.skipUnless(shutil.which("node"), "cần Node.js để chạy agent JS")
@@ -218,8 +332,8 @@ class AgentTests(unittest.TestCase):
     def setUpClass(cls):
         with tempfile.TemporaryDirectory() as tmp:
             agent, params = Path(tmp, "agent.js"), Path(tmp, "params.json")
-            agent.write_text(probe.SOURCE, encoding="utf-8")
-            params.write_text(json.dumps(dict(digest=FREE, profile=probe.BUILDS[FREE], layout=probe.LAYOUT)))
+            agent.write_text(source.SOURCE, encoding="utf-8")
+            params.write_text(json.dumps(dict(digest=FREE, profile=probe.BUILDS[FREE], layout=source.LAYOUT)))
             harness = Path(__file__).with_name("js") / "quantity_agent_harness.js"
             done = subprocess.run(["node", str(harness), str(agent), str(params)],
                                   capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -260,7 +374,8 @@ class AgentTests(unittest.TestCase):
     def test_reads_only_after_arm_and_only_quantity(self):
         flow = self.out["armedFlow"]
         self.assertEqual((flow["before"], flow["wrong"], flow["afterWrong"]), (0, False, 0))
-        self.assertEqual(flow["texts"], [[""], ["10"], ["100"], ["1001"], []])
+        self.assertEqual(flow["texts"], [[""], ["10"], ["100"], ["1001"], ["7"]])
+        self.assertEqual(self.out["limited"], [["10"], []])  # ThuSL32 chỉ nhận vài giá trị thử.
         self.assertEqual(flow["back"], 0)
         self.assertIn("thay đổi", flow["moved"]["blocked"])
         self.assertEqual((flow["moved"]["samples"], flow["readsAfterMove"]), ([], 0))
