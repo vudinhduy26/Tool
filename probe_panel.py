@@ -32,10 +32,11 @@ RETRY_S = 6.0      # Ô đặt món đang trống thì thử lại sau chừng n
 MAX_PICTURES = 20
 BAG_TRIES, BAG_WANTED, SLOTS_WANTED = 8, 2, 3
 LEGEND = "Win_EquipServ_LegendRebuild"
+BAGS = ("Win_Inventory", *layout.KEEP_BAGS)
 STEPS = {
     "weapon": "Vũ khí trong ô đặt món (mở bảng Tẩy Luyện, đặt vũ khí vào ô)",
     "tu_linh": "Món Tứ Linh (mở Nâng cấp trang bị > Truyền Kỳ > Đúc lại, đặt món vào ô)",
-    "bag": "Món có dòng OPT trong Túi B (mở Túi B)",
+    "bag": "Món có dòng OPT trong Túi B hoặc Túi Đế Vương (mở túi)",
     "resize": "Đổi cỡ cửa sổ game khi một trong các bảng trên còn mở",
     "real": "Đối chiếu chuột thật: tự rê vào một món đã được Rê ảo đọc, giữ yên 3 giây",
 }
@@ -104,7 +105,7 @@ def find_targets(snap):
         for c in d.get("controls", ()):
             control = c["name"] or ""
             group = ("place" if control == "Img_Equip" else "slot" if re.fullmatch(r"Img_Equip\d+", control) else
-                     "bag" if name == "Win_Inventory" and re.fullmatch(r"Item_\d\d", control) else None)
+                     "bag" if name in BAGS and re.fullmatch(r"Item_\d\d", control) else None)
             if group is None or not c["shown"]:
                 continue
             try:
@@ -120,7 +121,7 @@ def step_of(row, legend_open):
     dialog, control = row["dialog"] or "", row["control"] or ""
     if row["compare"] or not row["opts"]:
         return None
-    if dialog == "Win_Inventory":
+    if dialog in BAGS:
         return "bag"
     if dialog == LEGEND or legend_open and dialog == "Win_EquipServ_Main":
         return "tu_linh"  # Ô đặt món hoặc hàng ô trang bị phía trên, khi đang mở Truyền Kỳ > Đúc lại.

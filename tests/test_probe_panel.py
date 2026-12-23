@@ -172,6 +172,7 @@ class ProbeTests(unittest.TestCase):
                                      ({"dialog": "Win_EquipServ_Main", "control": "Img_Equip4"}, True, "tu_linh"),
                                      ({"dialog": "Win_EquipServ_Main", "control": "Img_Equip4"}, False, None),
                                      ({"dialog": "Win_Inventory", "control": "Item_03"}, False, "bag"),
+                                     ({"dialog": "Win_InventoryExtra1", "control": "Item_03"}, False, "bag"),
                                      ({"dialog": "Win_QShop"}, False, None)):
             with self.subTest(change):
                 self.assertEqual(probe.step_of(row | change, legend), step)

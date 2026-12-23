@@ -7,11 +7,11 @@ Bản dò không click, không gõ phím. Nó gắn Frida vào game giống tool
 > `DoBang32.bat --chuot-that`, khi đó bạn tự rê từng món.
 
 1. Đóng tool auto. Mở game **TNGH_FREE** ở chế độ cửa sổ.
-2. Nhấp đúp **DoBang32.bat**, gõ số của cửa sổ game rồi Enter. Để chuột trên cửa sổ đen.
+2. Nhấp đúp **DoBang32.bat** (game mở bằng quyền Admin thì bấm chuột phải, chọn **Run as administrator**), gõ số của cửa sổ game rồi Enter. Để chuột trên cửa sổ đen.
 3. Làm theo danh sách trên cửa sổ đen, thứ tự nào cũng được. Bước xong thì có dấu `[X]`:
    - Mở bảng **Tẩy Luyện**, đặt vũ khí vào ô.
    - Mở **Nâng cấp trang bị > Truyền Kỳ > Đúc lại**, đặt món Tứ Linh vào ô.
-   - Mở **Túi B**.
+   - Mở **Túi B** hoặc **Túi Đế Vương** có món nhiều dòng OPT.
    - **Đổi cỡ cửa sổ** game khi một trong các bảng trên còn mở.
    - **Đối chiếu chuột thật:** tự rê vào một món bản dò vừa đọc, giữ yên 3 giây.
 4. Sau mỗi việc, đưa chuột ra cửa sổ đen để bản dò tự rê. Đừng bấm chuột trong game lúc nó đang rê.
