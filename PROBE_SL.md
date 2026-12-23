@@ -3,10 +3,11 @@
 1. Đóng tool auto. Tự mở hộp Mua Túi B, để rõ ô số lượng. **Không nhấn Enter, F7 hay Mua.**
 2. Nhấp đúp **ThuSL32.bat**. Trong 8 giây đưa chuột vào giữa ô số lượng đúng cửa sổ game,
    giữ yên không click. Đừng để console che ô. Hộp xác nhận hiện bản game, PID và đầu SHA-256.
-   Với bản LouLx đã thử ngày 23/12, chọn **Yes** khi thấy **TNGH_FREE** và **c6d8bec44f69**
-   trên đúng cửa sổ (PID có thể đổi). Với bố cục ảnh đã gửi, ô SL gần giữa, khoảng **47% từ trái,
-   51% từ trên**. Nếu thấy 60% từ trái, 12% từ trên thì đang trỏ gần đỉnh cửa sổ. Chọn **No**
-   nếu không chắc. Có thể di chuột bấm Yes vì điểm đã được khóa khi đếm ngược kết thúc.
+   Với bản LouLx đã thử, kiểm tra **TNGH_FREE** và **c6d8bec44f69**. Nếu bố cục giống ảnh cũ
+   1581×900 ở 150%, tâm khung đen khoảng **(729, 459)** trong vùng game. Điểm (749, 458)
+   của lượt 10:26 lệch phải khoảng 20 px so với tâm trong ảnh cũ. Không trỏ sát nút +/−.
+   Chọn **Try Again** để trỏ lại trong 8 giây, **Continue** nếu đúng giữa ô, **Cancel** để dừng.
+   Bản dò không tự đổi điểm theo ảnh cũ.
 3. Giữ nguyên SL. Nếu sau khoảng 3 giây bản dò báo dừng, gửi log luôn, **không nhập lại**.
    Chỉ khi thấy **ĐÃ NHẬN Ô** mới tự click vào ô SL, xóa trống rồi nhập **10 → 100 → 1001 → 10**.
    Giữ mỗi số và mỗi lần trống khoảng 3 giây. Xóa hết trước khi nhập số tiếp theo.
@@ -41,6 +42,11 @@ after_yes ghi changed rỗng nếu mọi trường khớp, hoặc từng cặp t
 Bản dò dừng khi có thay đổi, kể cả khi gốc cửa sổ dịch một pixel.
 Bộ đếm tích lũy calls → editHits → pointHits → dialogHits lần lượt cho biết số lần gọi
 Render, đúng loại AUIEditBox, trùng vùng giữa ô và đúng lớp hộp thoại được phép.
+Nếu không có điểm khớp sau 12 đợt, nearest ghi một độ lệch gần nhất cho mỗi giả thuyết
+trong giới hạn ±48 ngang, ±24 dọc. sumGame là điểm game trừ tâm ước tính theo gốc dialog
+cộng vị trí ô, localGame bỏ gốc dialog, sumPixels so sánh theo pixel client. Các cặp này
+có thể thuộc các đối tượng khác nhau và không chứng minh đã thấy ô SL. Không ghi chữ
+hay địa chỉ của các ô trượt. Chỉ sumGame được dùng để xét đúng tâm như trước.
 Chỉ đọc chữ sau khi nhận diện duy nhất qua hai đợt. Chỉ mời nhập khi hai đợt tiếp theo
 có cùng giá trị từ cùng đối tượng, số thứ tự mẫu tăng. Đây là bước dò, chưa xác nhận focus.
 

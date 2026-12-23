@@ -52,14 +52,32 @@ function stop() {
   if (timer) clearTimeout(timer);
   timer = null;
 }
-function observe(box, x, y) {
+// Geometry only. No identity, text, or address from a missed field is exported.
+// Signed distance from estimated centre. Retain one nearest miss per hypothesis.
+const nearest = {};
+function noteMiss(mode, dx, dy) {
+  if (Math.abs(dx) > 48 || Math.abs(dy) > 24) return;
+  const prior = nearest[mode];
+  if (!prior || dx*dx + dy*dy < prior[0]*prior[0] + prior[1]*prior[1])
+    nearest[mode] = [dx, dy];
+}
+function observe(box, x, y, px, py, scale) {
   if (!box.readPointer().equals(main.base.add(profile.edit))) return;
   editHits++;
   const dlg = box.add(0x10).readPointer();
-  const left = dlg.add(0x9c).readS32() + box.add(0x84).readS32();
-  const top = dlg.add(0xa0).readS32() + box.add(0x88).readS32();
+  const localX = box.add(0x84).readS32(), localY = box.add(0x88).readS32();
+  const left = dlg.add(0x9c).readS32() + localX;
+  const top = dlg.add(0xa0).readS32() + localY;
   // The ~63 x 27 physical input at 150% is ~42 x 18 game units.
-  if (x-left < 12 || x-left > 30 || y-top < 3 || y-top > 15) return;
+  if (x-left < 12 || x-left > 30 || y-top < 3 || y-top > 15) {
+    if (!pointHits) {
+      noteMiss('sumGame', x-left-21, y-top-9);
+      noteMiss('localGame', x-localX-21, y-localY-9);
+      if (scale !== 1)
+        noteMiss('sumPixels', px-left-Math.round(21*scale), py-top-Math.round(9*scale));
+    }
+    return;
+  }
   pointHits++;
   const key = dlg.toString() + '/' + box.toString();
   const vt = dlg.readPointer().sub(main.base).toUInt32();
@@ -96,7 +114,7 @@ function observe(box, x, y) {
 }
 rpc.exports = {
   info() { return {pid:Process.id, path:main.path}; },
-  start(x,y,digest) {
+  start(x,y,digest,px,py,scale) {
     profile = builds[digest];
     if (!profile) throw Error('Unknown build');
     dialogs = new Map(profile.dialogs);
@@ -108,10 +126,11 @@ rpc.exports = {
     listener = Interceptor.attach(render, { onEnter() {
       if (blocked) return;
       calls++;
-      try { observe(this.context.ecx,x,y); } catch (_) { errors++; }
+      try { observe(this.context.ecx,x,y,px,py,scale); } catch (_) { errors++; }
     }});
     timer = setTimeout(stop, 47000);
   },
+  misses() { return nearest; },
   take() {
     if (previousHits > 0 && dialogHits > previousHits && !blocked && !errors) identified = true;
     previousHits = dialogHits;
@@ -188,9 +207,27 @@ def geometry(hwnd, point):
     return Geometry(physical, game, size, dpi.monitor_dpi, dpi.window_dpi, point, origin, dpi.awareness)
 
 
+def point_hint(pos):
+    # Reference from the supplied screenshot only. Never adjust the point or authorize a read.
+    if (pos.size, pos.monitor_dpi, pos.window_dpi) != ((1581, 900), 144, 96):
+        return ""
+    dx, dy = pos.physical[0] - 729, pos.physical[1] - 459
+    if abs(dx) <= 10 and abs(dy) <= 7:
+        return "Gần tâm ô trong ảnh cũ (729, 459). Hãy kiểm tra lại trên game.\n"
+    return (f"So với tâm ô trong ảnh cũ (729, 459), lệch X {dx:+d}, Y {dy:+d} px.\n"
+            "Nếu bố cục như cũ, chọn Try Again và trỏ chính giữa khung đen.\n")
+
+
 def choose(pid):
+    while True:
+        selection = select_point(pid)
+        if selection is not None:
+            return selection
+
+
+def select_point(pid):
     print("Chỉ dò hộp Mua đã mở. Không nhấn Enter, Mua hoặc F7.")
-    print("Đưa chuột vào GIỮA ô số lượng đúng cửa sổ và giữ yên.", flush=True)
+    print("Đưa chuột vào GIỮA khung đen ô SL, tránh sát mép hoặc nút +/−.", flush=True)
     for second in range(8, 0, -1):
         print(second, end=" ", flush=True)
         time.sleep(1)
@@ -207,15 +244,18 @@ def choose(pid):
     if digest not in BUILDS:
         raise StopProbe(f"PID {selected} chạy xajh.exe chưa hỗ trợ SHA-256 {digest}. Chưa gắn Frida.")
     label = BUILDS[digest]["label"]
-    # MB_YESNO | MB_DEFBUTTON2 | MB_TOPMOST. No Enter required in game.
+    # MB_CANCELTRYCONTINUE | MB_TOPMOST. Default Cancel is safe.
     x, y = pos.physical
     w, h = pos.size
     prompt = (f"{label} • xajh.exe • {digest[:12]}\nPID {selected}, HWND {hwnd}, ô {pos.physical} px → {pos.game} trong game.\n"
               f"Điểm đã khóa cách mép trái {x/w:.0%}, cách mép trên {y/h:.0%} vùng game.\n"
-              "Ô SL trên hộp Mua ở gần giữa, hơi lệch trái. Đúng vị trí này?\n"
-              "Chọn Yes để dò 45 giây. Nếu không chắc, chọn No.\n"
+              f"{point_hint(pos)}"
+              "Continue = đúng giữa ô SL, Try Again = trỏ lại, Cancel = dừng.\n"
               "Chỉ đổi SL khi thấy ĐÃ NHẬN Ô. Không Enter/Mua.")
-    if ctypes.windll.user32.MessageBoxW(None, prompt, "Thử SL 32", 0x40104) != 6:
+    action = ctypes.windll.user32.MessageBoxW(None, prompt, "Thử SL 32", 0x40006)
+    if action == 10:  # IDTRYAGAIN
+        return None
+    if action != 11:  # IDCONTINUE
         raise StopProbe("Đã dừng trước khi gắn Frida.")
     return selected, hwnd, pos, digest
 
@@ -259,7 +299,8 @@ def missing_reason(data):
 def collect(api, pid, hwnd, pos, log, digest):
     verify(pid, hwnd, pos, log)
     try:
-        api.start(*pos.game, digest)
+        scale = 1 if pos.awareness == 2 else pos.monitor_dpi / pos.window_dpi
+        api.start(*pos.game, digest, *pos.physical, scale)
     except Exception as exc:
         if 'Sai bản Render' in str(exc):
             raise StopProbe("Tệp đúng SHA-256 nhưng chữ ký Render trong bộ nhớ khác. Không dò.") from exc
@@ -304,6 +345,8 @@ def collect(api, pid, hwnd, pos, log, digest):
                     ready = True
                     print("ĐÃ NHẬN Ô. Tự đổi SL: trống, 10, 100, 1001, 10. Không Enter/Mua.", flush=True)
                 elif poll >= 11:
+                    if data["editHits"] and not data["pointHits"]:
+                        print(json.dumps({"nearest": api.misses()}), file=log, flush=True)
                     raise StopProbe(missing_reason(data) + ". Không nhập số. Gửi log này.")
                 previous = current
             else:

@@ -40,15 +40,15 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(probe.StopProbe):
             probe.choose(77)
         self.user.MessageBoxW.assert_not_called()
-        self.user.MessageBoxW.return_value = 7
+        self.user.MessageBoxW.return_value = 2
         self.assertEqual(probe.main(), 1)
         self.loader.assert_not_called()
         self.assertFalse(list(self.folder.iterdir()))
-        self.user.MessageBoxW.return_value = 6
+        self.user.MessageBoxW.return_value = 11
         self.assertEqual(probe.choose(None), (99, 42, self.pos, self.digest))
 
     def test_blocked_permission_does_not_log_exception_details(self):
-        self.user.MessageBoxW.return_value = 6
+        self.user.MessageBoxW.return_value = 11
         self.loader.return_value.attach.side_effect = PermissionError("secret")
         self.assertEqual(probe.main(), 1)
         log, = self.folder.glob("*.jsonl")
@@ -89,7 +89,7 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(probe.StopProbe, "chưa hỗ trợ"):
             probe.choose(None)
         self.user.MessageBoxW.assert_not_called()
-        self.user.MessageBoxW.return_value = 6
+        self.user.MessageBoxW.return_value = 11
         for digest, profile in probe.BUILDS.items():
             self.identify.return_value = digest
             self.assertEqual(probe.choose(None)[-1], digest)
@@ -115,7 +115,7 @@ class LauncherTests(unittest.TestCase):
             api.start.side_effect = RuntimeError("Sai bản Render")
             with self.assertRaisesRegex(probe.StopProbe, "chữ ký Render"):
                 probe.run(99, 42, self.pos, log, self.digest)
-            api.start.assert_called_once_with(100, 150, self.digest)
+            api.start.assert_called_once_with(100, 150, self.digest, 100, 150, 1)
             api.take.assert_not_called()
 
     def test_game_units_from_150_percent_and_secondary_monitor(self):
@@ -138,7 +138,7 @@ class LauncherTests(unittest.TestCase):
             api.take.side_effect = KeyboardInterrupt
             with self.assertRaises(KeyboardInterrupt):
                 probe.collect(api, 99, 42, pos, io.StringIO(), self.digest)
-            api.start.assert_called_once_with(484, 307, self.digest)
+            api.start.assert_called_once_with(484, 307, self.digest, 726, 460, 1.5)
         self.convert.side_effect = None
         self.convert.return_value = (726, 460)
         with self.assertRaisesRegex(probe.StopProbe, "DPI"):
@@ -148,10 +148,15 @@ class LauncherTests(unittest.TestCase):
         for edit, point, dialog, reason in [(0, 0, 0, "loại AUI"), (5, 0, 0, "điểm SL"),
                                             (5, 3, 0, "hộp thoại"), (5, 3, 1, "ổn định")]:
             api = Mock()
+            api.misses.return_value = {"sumGame": [14, 0]}
             api.take.return_value = dict(calls=500, editHits=edit, pointHits=point, dialogHits=dialog,
                                          samples=[], errors=0, blocked=False, active=True)
+            log = io.StringIO()
             with self.assertRaisesRegex(probe.StopProbe, reason):
-                probe.collect(api, 99, 42, self.pos, io.StringIO(), self.digest)
+                probe.collect(api, 99, 42, self.pos, log, self.digest)
+            self.assertEqual(api.misses.call_count, int(edit > 0 and point == 0))
+            if api.misses.called:
+                self.assertEqual(json.loads(log.getvalue().splitlines()[-1]), {"nearest": {"sumGame": [14, 0]}})
             api.stop.assert_called_once()
             self.assertEqual(api.take.call_count, 12)
             self.assertNotIn("ĐÃ NHẬN Ô", self.stdout.getvalue())
@@ -169,14 +174,14 @@ class LauncherTests(unittest.TestCase):
         self.gui.GetClientRect.return_value = (0, 0, 1581, 900)
         self.dpi.return_value.monitor_dpi = 144
         self.gui.ClientToScreen.side_effect = lambda hwnd, pt: (
-            origin[0] + int(pt[0] / 1.5) * 1.5, origin[1] + int(pt[1] / 1.5) * 1.5)
+            origin[0] + int(int(pt[0] / 1.5) * 1.5), origin[1] + int(int(pt[1] / 1.5) * 1.5))
         self.convert.side_effect = lambda hwnd, pt: tuple(round((a-b)/1.5) for a,b in zip(pt, origin))
         for physical, game, percent in [((736, 462), (491, 308), "47%"),
                                         ((945, 105), (630, 70), "60%")]:
             screen = tuple(a+b for a,b in zip(physical, origin))
             self.gui.GetCursorPos.reset_mock()
             self.gui.GetCursorPos.side_effect = [screen, AssertionError("cursor moved to Yes")]
-            self.user.MessageBoxW.return_value = 6
+            self.user.MessageBoxW.return_value = 11
             pid, hwnd, pos, _ = probe.choose(None)
             self.assertIn(percent, self.user.MessageBoxW.call_args.args[1])
             self.assertEqual((pos.physical, pos.game), (physical, game))
@@ -186,6 +191,21 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(self.gui.GetCursorPos.call_count, 1)
             self.convert.assert_called_with(hwnd, screen)
             self.assertTrue(all(c.args[1] == (0, 0) for c in self.gui.ClientToScreen.call_args_list))
+
+    def test_102658_hint_and_explicit_reselection(self):
+        self.gui.ClientToScreen.return_value = (170, 131)
+        self.gui.GetClientRect.return_value = (0, 0, 1581, 900)
+        self.dpi.return_value.monitor_dpi = 144
+        self.gui.GetCursorPos.side_effect = [(919, 589), (899, 590)]
+        self.convert.side_effect = [(500, 306), (486, 306)]
+        self.user.MessageBoxW.side_effect = [10, 11]
+        _, _, pos, _ = probe.choose(None)
+        first, second = self.user.MessageBoxW.call_args_list
+        self.assertIn("X +20, Y -1", first.args[1])
+        self.assertIn("Gần tâm", second.args[1])
+        self.assertEqual(pos.physical, (729, 459))
+        self.assertEqual(pos.screen, (899, 590))
+        self.loader.assert_not_called()
 
     def test_actual_change_after_yes_rejected_before_attach(self):
         for field, value in [("origin", (201, 250)), ("size", (401, 300)), ("game", (101, 150)),
