@@ -235,6 +235,7 @@ class FridaTabReader:
              previous_key: Optional[str] = None, neutral: Callable[[], None] | None = None,
              attempts: int = ATTEMPTS, deadline_s: float = 0.0, timeout: float | None = None,
              first_timeout: float | None = None, guard=None, missing: Callable[[list], str] = describe_missing,
+             not_closed: Callable[[], None] | None = None,
              clock: Callable[[], float] = time.perf_counter) -> Optional[FridaItemRead]:
         """Rê và đọc một mô tả mới của đúng món. None nếu bị dừng.
 
@@ -287,6 +288,8 @@ class FridaTabReader:
                 closed = self._close_tooltip(neutral, shows_tooltip, wait, clock)
                 if closed is None:
                     return None
+                if closed is False and not_closed is not None:
+                    not_closed()  # Tab ghi nhớ chữ xanh cố định để không nhầm là tooltip.
             clear = disturbed or (not has_new() if closed is True else attempt == 1 and not marked)
             self._reader.arm(clear=clear)
             hover()
@@ -310,7 +313,7 @@ class FridaTabReader:
             last_item = item
             if item is not None and visible and not same and not disturbed:
                 problem = self.problem(hwnd)
-                if attempt == 1 and closed is False:
+                if attempt == 1 and closed is False and not_closed is None:
                     self._always_shown = True  # 'Không tắt' mà vẫn đọc được món mới: màu xanh đó không phải tooltip.
                 break
             if attempt >= attempts and clock() - start >= deadline_s:

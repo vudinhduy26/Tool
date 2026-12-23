@@ -19,7 +19,7 @@ import scan_only as so
 from app import AutoTayLuyenApp
 from config import AppConfig, WeaponSkillFilter
 from tooltip_text import dump_line, records_for_log, tooltip_log_lines
-from wgc_capture import WgcCaptureError, WgcWindowCapture, _FrameSizeChanged
+from wgc_capture import WgcCaptureError, WgcWindowCapture, WindowGeometry, _crop_box, _FrameSizeChanged
 
 
 def weapon(value, skill="[Hoa Sơn]Hữu Phong+1"):
@@ -393,6 +393,47 @@ class WeaponWiringTests(unittest.TestCase):
         self.assertEqual(order, ["mark", "click"])
 
 
+    def test_region_that_misses_the_tooltip_no_longer_matters(self):
+        # Vùng quét 205x121 chỉ trúng mép; chat hệ thống chữ xanh có dạng giống khối OPT.
+        def scene(tooltip):
+            image = Image.new("RGB", (800, 600), "#142a48")
+            draw = ImageDraw.Draw(image)
+            for row in range(6):
+                draw.rectangle((40, 450 + row * 20, 200, 460 + row * 20), fill=(0, 220, 0))
+            for row in range(5 if tooltip else 0):
+                draw.rectangle((420, 200 + row * 22, 520 + tooltip * row, 212 + row * 22), fill=(0, 255, 0))
+            return image
+
+        app = self.app(AppConfig())
+        app._frida_weapon = Mock()
+        state = {"tooltip": 0}
+        capture = lambda bounds: scene(state["tooltip"]).crop(  # noqa: E731
+            (bounds[0], bounds[1], bounds[0] + bounds[2], bounds[1] + bounds[3]))
+        seen = []
+
+        def read(*_args, shows_tooltip, not_closed, **_kw):
+            seen.append(shows_tooltip()[0])   # Chỉ có chat: lúc đầu tưởng là tooltip.
+            not_closed()
+            seen.append(shows_tooltip()[0])   # Đã biết chat là chữ cố định.
+            state["tooltip"] = 5
+            seen.append(shows_tooltip()[0])
+            return ft.FridaItemRead(parse([{"out": NEW}]), image=shows_tooltip()[1])
+
+        app._frida_weapon.read.side_effect = read
+        client, region = (0, 0, 800, 600), (600, 20, 60, 60)
+        reading = app._read_weapon_frida(app.config, 1, region, Mock(), capture, threading.Event(), None, 1.0,
+                                         client=client, whole_client=lambda: True)
+        self.assertEqual(seen, [True, False, True])
+        self.assertEqual(reading.detected[:2], (417, 197))
+        wgc = Mock()
+        wgc.grab.side_effect = lambda bounds, _stop: capture(bounds)
+        app._confirm_weapon_wgc(app.config, (1, client, region, (400, 190)), reading, wgc, threading.Event())
+        for other in (0, 9):  # Tooltip mất hoặc OPT đổi trước khi bấm: dừng.
+            state["tooltip"] = other
+            with self.assertRaisesRegex(ValueError, "mất hoặc thay đổi"):
+                app._confirm_weapon_wgc(app.config, (1, client, region, (400, 190)), reading, wgc, threading.Event())
+
+
 class NewMachineTests(WeaponWiringTests):
     def test_defaults_without_config_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -485,13 +526,75 @@ class WgcResizeTests(unittest.TestCase):
         with patch("wgc_capture._crop_box", return_value=(0, 0, 10, 10)):
             return resize, capture.grab((0, 0, 10, 10), threading.Event())
 
-    def test_buffer_is_recreated_once(self):
+    def bitmap(self, surface, content):
+        """Ảnh thật từ một bề mặt: nội dung trắng ở góc trên trái, phần đệm thừa màu đỏ."""
+        width, height = surface
+        full = Image.new("RGB", surface, "red")
+        full.paste("white", (0, 0, *content))
+        data = full.convert("RGBA").tobytes("raw", "BGRA")
+
+        class Buffer(bytearray):
+            length = 0
+
+        bmp = Mock(pixel_width=width, pixel_height=height)
+        bmp.copy_to_buffer.side_effect = lambda buffer: buffer.__setitem__(slice(None), data)
+        operation = Mock(status=1)
+        operation.get_results.return_value = bmp
+        software = Mock()
+        software.create_copy_from_surface_async.return_value = operation
+        geometry = SimpleNamespace(dwm=(441, 31, *content), window=(441, 31, *surface))
+        return WgcWindowCapture(1, geometry, threading.Event(), Mock(), software, Buffer, 0, Mock(), surface)
+
+    def test_surface_larger_than_content_is_cropped_from_the_top_left(self):
+        # Windows 10, client 1664x936: 5 lượt đều lỗi dù cửa sổ đứng yên.
+        capture = self.bitmap((1680, 975), (1666, 967))
+        with patch("wgc_capture.write_log") as log:
+            for _ in range(2):
+                image = capture._read_bitmap(Mock(), (1666, 967), (1, 30, 1665, 966), threading.Event(), 0)
+        self.assertEqual(image.size, (1664, 936))
+        self.assertEqual(image.getcolors(), [(1664 * 936, (255, 255, 255))])
+        log.assert_called_once()
+        for part in ("1680x975", "1666x967", "bộ đệm (1680, 975)", "GetWindowRect"):
+            self.assertIn(part, log.call_args.args[1])
+
+    def test_ultrawide_screen_with_a_padded_surface(self):
+        # Màn 2560x1080, DPI 96. Windows 10 có viền trong suốt 8 px nên khung DWM nhỏ hơn GetWindowRect.
+        for client in ((448, 63, 1664, 936), (600, 60, 1248, 936), (0, 23, 2560, 1017)):
+            x, y, w, h = client
+            dwm, window = (x, y - 23, w, h + 23), (x - 8, y - 23, w + 16, h + 31)
+            geometry = WindowGeometry((1, 2), client, dwm, window)
+            target = (x + w - 205, y + h - 121, 205, 121)
+            for content in (dwm, window):   # content_size theo khung nào thì tọa độ tính theo khung đó.
+                with self.subTest(client=client, content=content):
+                    size = content[2:]
+                    surface = (size[0] + 16, size[1] + 8)
+                    box = _crop_box(geometry, size, target)
+                    self.assertEqual(box[:2], (target[0] - content[0], target[1] - content[1]))
+                    capture = self.bitmap(surface, size)
+                    mark = Image.new("RGB", (205, 121), "blue")
+                    full = Image.new("RGB", surface, "red")
+                    full.paste(mark, box[:2])
+                    data = full.convert("RGBA").tobytes("raw", "BGRA")
+                    bitmap = capture._software_bitmap.create_copy_from_surface_async.return_value.get_results.return_value
+                    bitmap.copy_to_buffer.side_effect = lambda buffer, d=data: buffer.__setitem__(slice(None), d)
+                    with patch("wgc_capture.write_log"):
+                        image = capture._read_bitmap(Mock(), size, box, threading.Event(), 0)
+                    self.assertEqual(image.getcolors(), [(205 * 121, (0, 0, 255))])
+            with self.assertRaisesRegex(WgcCaptureError, "DWM .*GetWindowRect .*client"):
+                _crop_box(geometry, (w - 100, h), target)  # Lạ hẳn thì dừng, không kéo giãn cho vừa.
+
+    def test_smaller_surface_is_never_used(self):
+        capture = self.bitmap((1000, 900), (1000, 900))
+        with self.assertRaisesRegex(_FrameSizeChanged, "ảnh 1000x900, nội dung 1666x967"):
+            capture._read_bitmap(Mock(), (1666, 967), (0, 0, 10, 10), threading.Event(), 0)
+
+    def test_small_buffer_is_recreated_a_limited_number_of_times(self):
         image = Image.new("RGB", (10, 10), "white")
         resize, got = self.grab([_FrameSizeChanged("cỡ"), image])
         resize.assert_called_once_with((100, 80))
         self.assertIs(got, image)
         with self.assertRaises(WgcCaptureError):
-            self.grab([_FrameSizeChanged("cỡ")] * 2)
+            self.grab([_FrameSizeChanged("cỡ")] * 3)
 
 
 if __name__ == "__main__":

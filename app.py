@@ -41,7 +41,7 @@ from bag_cursorless import wgc_problem
 from frida_tooltip import FridaTabReader, describe_missing, describe_read, parse_latest
 from weapon_scan import (
     OPT_COUNT, WeaponEvaluation, WeaponFrameUnavailable, WeaponReading, contains_region, crop_rect,
-    evaluate_weapon_reading, filter_green_text,
+    StaticGreen, evaluate_weapon_reading, filter_green_text,
     parse_weapon_skill, recognize_weapon_sect, resolve_weapon_region, same_green_ink,
     skill_filter_error, weapon_search_region, weapon_skill_rule_warning,
 )
@@ -1228,7 +1228,8 @@ class AutoTayLuyenApp:
 
         with quick_hover_context() if mode == "quick_restore" else nullcontext():
             return self._read_weapon_frida(cfg, hwnd, region, hover_weapon, capture, stop, previous, scale,
-                                           neutral=neutral, guard=guard)
+                                           neutral=neutral, guard=guard, client=client,
+                                           whole_client=lambda: wgc is not None or not foreground_region_problem(hwnd, client))
 
     def _weapon_frida_reader(self) -> FridaTabReader:
         if self._frida_weapon is None:
@@ -1237,7 +1238,8 @@ class AutoTayLuyenApp:
         return self._frida_weapon
 
     def _read_weapon_frida(self, cfg: AppConfig, hwnd: int, region, hover_weapon, capture, stop: threading.Event,
-                           previous, scale: float, *, neutral=None, guard=None) -> Optional[WeaponReading]:
+                           previous, scale: float, *, neutral=None, guard=None,
+                           client=None, whole_client=lambda: False) -> Optional[WeaponReading]:
         """Đọc 5 OPT + kỹ năng của vũ khí bằng Frida. Không OCR. Lỗi/không chắc → reading.issue để luồng gọi DỪNG."""
         blank = Image.new("RGB", (max(1, region[2]), max(1, region[3])), (15, 23, 42))
         reader = self._weapon_frida_reader()
@@ -1248,19 +1250,44 @@ class AutoTayLuyenApp:
                 f"Frida không gắn được vào game: {exc}. Đã dừng, không bấm tẩy. Chạy tool bằng quyền Admin; "
                 "nếu báo thiếu bộ nhớ thì khởi động lại game."), scale=scale)
 
+        # Tự tìm tooltip trong cả cửa sổ game; vùng quét chọn lệch (máy khác 23/12: chỉ trúng mép) không còn làm sai
+        # việc xác nhận hiện/tắt. Màn hình bị cửa sổ khác che một phần thì chỉ nhìn được vùng quét như cũ.
+        static = getattr(self, "_weapon_static_green", None)
+        if static is None:
+            static = self._weapon_static_green = StaticGreen()
+        # Bớt 1 px: cửa sổ phóng to có client dài hơn khung ảnh WGC đúng 1 px.
+        search = (client[0], client[1], client[2] - 1, client[3] - 1) if client is not None else None
+        last = {}
+
         def shows_tooltip():
+            last.clear()
+            if search is not None and whole_client():
+                try:
+                    scene = capture(search)
+                except WeaponFrameUnavailable:
+                    return False, None
+                last["scene"] = scene
+                found = static.new_tooltip(scene)
+                if found is not None:
+                    last["found"] = found
+                    return True, crop_rect(scene, found)
             try:
                 image = capture(region)
             except WeaponFrameUnavailable:
                 return False, None
             _ink, bands, _clipped = filter_green_text(image)
-            return bands >= MIN_TOOLTIP_BANDS, image
+            # Đã nhìn cả cửa sổ mà không thấy khối OPT: chỉ tin vùng quét nếu nó có đủ 5 dòng.
+            return bands >= (OPT_COUNT if "scene" in last else MIN_TOOLTIP_BANDS), image
+
+        def not_closed() -> None:
+            if "scene" in last:
+                static.learn(last["scene"])
 
         read = reader.read(
             hwnd, hover_weapon, wait=stop.wait,
             parse=lambda records: parse_latest(records, opt_count=OPT_COUNT, need_skill=True),
             shows_tooltip=shows_tooltip, previous_key=(previous.text_key or None) if previous is not None else None,
-            neutral=neutral, guard=guard,
+            neutral=neutral, guard=guard, not_closed=not_closed if search is not None else None,
             missing=lambda records: describe_missing(records, opt_count=OPT_COUNT, need_skill=True),
             deadline_s=cfg.weapon_change_timeout if previous is not None else 0.0)
         if read is None:
@@ -1270,10 +1297,13 @@ class AutoTayLuyenApp:
         if read.problem or read.item is None:
             return WeaponReading(image, image, [], None, read.wait_ms / 1000,
                                  issue=f"[Frida] {read.problem}. Đã dừng, không bấm tẩy tiếp.", scale=scale)
+        if "found" in last:
+            self.root.after(0, self._log, f"Tooltip tự tìm thấy trong cửa sổ game: {last['found']}, vùng quét đã chọn {region}.")
         skill = parse_weapon_skill(read.item.skill or "")
         issue = "" if skill else f"[Frida] không tách được tên/cấp kỹ năng «{read.item.skill}». Đã dừng."
         return WeaponReading(image, image, list(read.item.opts), skill, read.wait_ms / 1000, issue, scale=scale,
-                             text_key=read.item.key)
+                             text_key=read.item.key, detected=last.get("found"),
+                             search=search if "found" in last else None)
 
     def _log_from_thread(self, msg: str) -> None:
         try:
@@ -1624,7 +1654,7 @@ class AutoTayLuyenApp:
         bounds = region
         if reading.detected is not None:
             # Chụp lại cả vùng quanh rồi cắt trên ảnh đã chuẩn hóa, đúng như lúc đọc, để không lệch pixel khi đổi DPI.
-            bounds = weapon_search_region(region, client)
+            bounds = reading.search or weapon_search_region(region, client)
 
         # Quick restore may dismiss the tooltip as soon as the read releases the cursor.
         if cfg.effective_weapon_hover_mode == "quick_restore":
@@ -1644,8 +1674,10 @@ class AutoTayLuyenApp:
         if reading.detected is not None:
             raw = crop_rect(raw, reading.detected)
         ink, bands, clipped = filter_green_text(raw)
-        accepted_ink, _, _ = filter_green_text(reading.raw)
-        if bands != OPT_COUNT + 1 or clipped or not same_green_ink(accepted_ink, ink, tolerance=0.01):
+        accepted_ink, accepted_bands, _ = filter_green_text(reading.raw)
+        # Khối tự tìm chỉ gồm các dòng OPT liền nhau: phải còn y nguyên như lúc đọc.
+        complete = bands == accepted_bands if reading.search else bands == OPT_COUNT + 1 and not clipped
+        if not complete or not same_green_ink(accepted_ink, ink, tolerance=0.01):
             raise ValueError("WGC: tooltip đã mất hoặc thay đổi trước khi bấm tẩy. Hãy chạy lại Test đọc.")
         wgc.verify()
 

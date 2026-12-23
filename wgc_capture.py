@@ -12,6 +12,7 @@ import win32gui
 import win32process
 from PIL import Image
 
+from app_logger import write_log
 from win_input import get_client_screen_rect, get_window_info
 
 
@@ -19,6 +20,7 @@ Rect = tuple[int, int, int, int]
 FRAME_TIMEOUT = 0.85
 MAX_FRAME_AGE_NS = 500_000_000
 POLL_INTERVAL = 0.015
+MAX_POOL_RESIZES = 2
 
 
 class WgcCaptureError(ValueError):
@@ -26,7 +28,7 @@ class WgcCaptureError(ValueError):
 
 
 class _FrameSizeChanged(WgcCaptureError):
-    """Bộ đệm được tạo theo cỡ cửa sổ cũ; cần tạo lại theo cỡ khung hình hiện tại."""
+    """Bộ đệm nhỏ hơn khung hình hiện tại nên ảnh bị cắt; cần tạo lại bộ đệm."""
 
 
 class WindowGeometryChanged(WgcCaptureError):
@@ -77,7 +79,8 @@ def _crop_box(geometry: WindowGeometry, size: tuple[int, int], bounds: Rect) -> 
     # if its physical dimensions exactly match the frame instead.
     frame = next((rect for rect in (geometry.dwm, geometry.window) if rect[2:] == size), None)
     if frame is None:
-        raise WgcCaptureError(f"WGC: kích thước frame {size} không khớp khung cửa sổ.")
+        raise WgcCaptureError(f"WGC: kích thước frame {size} không khớp khung cửa sổ "
+                              f"(DWM {geometry.dwm}, GetWindowRect {geometry.window}, client {geometry.client}).")
     cx, cy, cw, ch = geometry.client
     fx, fy, fw, fh = frame
     x, y, w, h = bounds
@@ -96,7 +99,7 @@ def _usable_frame(timestamp: int, newer_than: int, now: int) -> bool:
 
 class WgcWindowCapture:
     def __init__(self, hwnd, geometry, closed, pool, software_bitmap, buffer_type, async_started,
-                 resize_pool=None):
+                 resize_pool=None, pool_size=None):
         self.hwnd = hwnd
         self.geometry = geometry
         self._closed = closed
@@ -106,6 +109,8 @@ class WgcWindowCapture:
         self._async_started = async_started
         self._last_timestamp = 0
         self._resize_pool = resize_pool
+        self._pool_size = pool_size
+        self._noted = False
 
     def verify(self) -> None:
         message = f"WGC: HWND={self.hwnd} đã đóng hoặc đổi vị trí, kích thước hay DPI. Hãy chạy lại Test OCR."
@@ -122,14 +127,22 @@ class WgcWindowCapture:
                     raise WgcCaptureError("WGC: đã dừng hoặc hết thời gian đọc ảnh từ GPU.")
             bitmap = operation.get_results()
             try:
-                if (bitmap.pixel_width, bitmap.pixel_height) != size:
-                    raise _FrameSizeChanged("WGC: bộ đệm ảnh thay đổi kích thước.")
-                width, height = size
+                # Bề mặt có cỡ của bộ đệm (item.size lúc tạo), còn nội dung là content_size nằm ở góc trên trái. Trên
+                # Windows 10 item.size có thể lớn hơn content_size (log máy khác 23/12: lỗi mọi lượt dù cửa sổ đứng yên).
+                width, height = bitmap.pixel_width, bitmap.pixel_height
+                if (width, height) != size:
+                    note = (f"ảnh {width}x{height}, nội dung {size[0]}x{size[1]}, bộ đệm {self._pool_size}, "
+                            f"cửa sổ DWM {self.geometry.dwm}, GetWindowRect {self.geometry.window}")
+                    if width < size[0] or height < size[1]:
+                        raise _FrameSizeChanged(f"WGC: bộ đệm ảnh nhỏ hơn cửa sổ ({note}).")
+                    if not self._noted:
+                        self._noted = True
+                        write_log("wgc", f"Bộ đệm lớn hơn nội dung, cắt theo nội dung ở góc trên trái: {note}.")
                 byte_count = width * height * 4
                 pixels = self._buffer_type(byte_count)
                 pixels.length = byte_count
                 bitmap.copy_to_buffer(pixels)
-                return Image.frombytes("RGB", size, bytes(pixels), "raw", "BGRX").crop(box)
+                return Image.frombytes("RGB", (width, height), bytes(pixels), "raw", "BGRX").crop(box)
             finally:
                 bitmap.close()
         finally:
@@ -141,7 +154,7 @@ class WgcWindowCapture:
     def grab(self, bounds: Rect, stop: Event) -> Image.Image:
         newer_than = max(self._last_timestamp, time.perf_counter_ns())
         deadline = time.monotonic() + FRAME_TIMEOUT
-        resized = False
+        resizes = 0
         self.verify()
         while not stop.is_set() and time.monotonic() < deadline:
             if self._closed.is_set():
@@ -163,16 +176,16 @@ class WgcWindowCapture:
                 try:
                     image = self._read_bitmap(frame, size, box, stop, deadline)
                 except _FrameSizeChanged:
-                    # Khung cửa sổ vẫn đúng (_crop_box vừa kiểm) nhưng bộ đệm còn cỡ cũ (log 23/12 20:57:37, ngay sau
-                    # khi đổi cỡ game): tạo lại bộ đệm MỘT lần rồi lấy khung mới.
-                    if resized or self._resize_pool is None:
+                    # Khung cửa sổ vẫn đúng (_crop_box vừa kiểm) nhưng cửa sổ đã lớn hơn lúc tạo bộ đệm.
+                    if resizes >= MAX_POOL_RESIZES or self._resize_pool is None:
                         raise
-                    resized = True
+                    resizes += 1
                     image = None
             finally:
                 frame.close()
             if image is None:
                 self._resize_pool(size)
+                self._pool_size = size
                 continue
             self.verify()
             if not _usable_frame(timestamp, newer_than, time.perf_counter_ns()):
@@ -239,7 +252,7 @@ def open_wgc_window(hwnd: int, client: Rect | None = None):
         resources.callback(session.close)
         session.is_cursor_capture_enabled = False
         capture = WgcWindowCapture(hwnd, geometry, closed, pool, SoftwareBitmap, Buffer, AsyncStatus.STARTED,
-                                   resize_pool)
+                                   resize_pool, (item.size.width, item.size.height))
         capture.verify()
         session.start_capture()
         yield capture

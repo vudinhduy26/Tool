@@ -184,6 +184,7 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 - Máy chưa có `config.json` dùng sẵn **Windows Graphics Capture**. Lần đầu bấm **Test đọc** hoặc **F9**, tool hỏi có bật **Rê ảo** không và nêu rủi ro gắn Frida. Bấm **No** thì dùng **Rê ngầm**. Tool không bao giờ tự bật Rê ảo.
 - **Rê ngầm** chỉ gửi `WM_MOUSEMOVE`, còn game hỏi vị trí chuột thật mỗi khung hình. Chuột thật nằm trong cửa sổ game thì tooltip không mở/tắt theo tool. Vì vậy tool chờ chuột thật ra ngoài cửa sổ game tối đa 10 giây rồi dừng, không bấm tẩy.
 - **Rê ảo** cho phép để yên chuột thật trong game. Chuột thật di chuyển trong game lúc đang đọc thì lần đọc đó bị bỏ và rê lại.
+- Tool tự tìm khối OPT xanh trong cả cửa sổ game để biết tooltip đang hiện hay đã tắt, nên vùng quét chọn hơi lệch vẫn đọc được. Ở kiểu chụp **Màn hình**, nếu có cửa sổ khác che game thì tool chỉ nhìn vùng quét.
 - Khi đọc thiếu, nhật ký ghi thiếu phần nào (ví dụ `OPT xanh mới có 4/5`, `thiếu dòng kỹ năng`), vài chuỗi tooltip gần nhất và chuột thật ở đâu. Chữ chat không được ghi, chỉ đếm số chuỗi.
 
 ### Rê ảo (hook, thử nghiệm)
