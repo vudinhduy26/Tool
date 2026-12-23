@@ -274,6 +274,57 @@ def parse_bag_tooltip(records: list[dict]) -> Optional[list[str]]:
     return bag_tooltip_lines(tooltip_lines(records))
 
 
+# ---------------- Ghi log an toàn: chỉ dòng của tooltip, không bao giờ ghi chữ chat ----------------
+
+_OPT_ONLY_RE = re.compile(r"^[^\W\d_][^\d:+\[\]]{0,30}\+\s*\d+(?:[.,]\d+)?\s*[%％]?$")
+_COLOR_CODE_RE = re.compile(r"\^#?[0-9A-Fa-f]{6}")
+
+
+def _is_tooltip_line(line: str) -> bool:
+    """Dòng chỉ gồm 'Tên + số' hoặc '[Phái có thật]Tên+cấp'. Dòng chat có tên người, dấu ':' hoặc lời nói nên không khớp."""
+    if _OPT_ONLY_RE.match(line):
+        return True
+    skill = SKILL_LINE_RE.match(line)
+    if skill is None or ":" in line:
+        return False
+    from matcher import recognize_skill_sect
+    return recognize_skill_sect(skill.group(1)) is not None
+
+
+def _mask(line: str) -> str:
+    """Giữ hình dạng của dòng (dấu câu, số chữ số) nhưng bỏ nội dung."""
+    return "".join("x" if ch.isalpha() else "0" if ch.isdigit() else ch for ch in line[:60])
+
+
+def tooltip_log_lines(text: str) -> Optional[list[str]]:
+    """Các dòng được phép ghi log của một chuỗi; None nếu chuỗi không giống tooltip món (chat, giao diện, thông báo).
+
+    Dòng lạ nằm trong mô tả món chỉ ghi hình dạng ('xxx: 00%'), để biết định dạng game đổi mà không lộ nội dung.
+    """
+    lines = clean_text(text)
+    # Dòng đơn không có mã màu có thể là người chơi tự gõ 'Lực Đạo + 200' trong khung chat.
+    if len(lines) < 2 and not _COLOR_CODE_RE.search(text or ""):
+        return None
+    allowed = [_is_tooltip_line(line) for line in lines]
+    if not any(allowed):
+        return None
+    return [line if ok else _mask(line) for line, ok in zip(lines, allowed)]
+
+
+def records_for_log(records: Iterable[dict], limit: int = 40) -> dict:
+    """Bản ghi chẩn đoán của một lần đọc: vài chuỗi tooltip cuối, còn chuỗi khác chỉ đếm theo chỗ gọi trong game."""
+    tooltip, others = [], {}
+    for record in records:
+        lines = tooltip_log_lines(record.get("out") or "")
+        if lines is None:
+            source = record.get("ra") or "?"
+            others[source] = others.get(source, 0) + 1
+        else:
+            colors = _COLOR_CODE_RE.findall(record.get("out") or "")
+            tooltip.append({"lines": lines, "colors": colors, "ra": record.get("ra"), "t": record.get("t")})
+    return {"tooltip": tooltip[-limit:], "other_count": sum(others.values()), "other_sources": others}
+
+
 _DESTROY_MARKERS = ("tieuhuy", "hoiphuc")
 
 
@@ -480,7 +531,7 @@ class TooltipTextReader:
 
 def dump_line(slot: str, capture: dict, frida_lines: Optional[list[str]], ocr_lines: Optional[list[str]]) -> str:
     """Một dòng JSONL để chẩn đoán: chuỗi thô (kèm hàm, format, địa chỉ gọi) + kết quả phân tích + OCR."""
-    # 80 chuỗi cuối là đủ thấy tooltip dựng sau cùng; giữ file log nhỏ.
+    # Chỉ chuỗi tooltip; chat và chuỗi giao diện khác chỉ được đếm.
     return json.dumps({"slot": slot, "dropped": capture.get("dropped", 0), "error": capture.get("error"),
-                       "records": (capture.get("records") or [])[-80:], "frida": frida_lines, "ocr": ocr_lines},
+                       "records": records_for_log(capture.get("records") or []), "frida": frida_lines, "ocr": ocr_lines},
                       ensure_ascii=False)

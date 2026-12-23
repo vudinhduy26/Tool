@@ -21,6 +21,7 @@ FRIDA_STABLE_S = 0.04     # Kết quả phải giữ nguyên chừng này (chố
 SCREEN_CONFIRM_S = 0.4    # Sau khi Frida đủ, chờ tối đa chừng này để thấy tooltip mới trên màn hình.
 EMPTY_PROBE_S = 0.6       # Ô trông như trống: rê thử chừng này, không có tooltip thì là trống thật.
 NEUTRAL_WAIT_S = 0.25     # Rê ra dòng 'Dùng' chờ tooltip cũ tắt trước lần thử lại.
+CLOSE_TIMEOUT_S = 1.0     # Rồi chờ tối đa chừng này để thấy tooltip cũ tắt trên ảnh.
 MAX_ATTEMPTS = 3          # Một lần rê + tối đa 2 lần thử lại.
 
 
@@ -91,7 +92,7 @@ def frida_read_problem(read: dict) -> Optional[str]:
     attempts = len(read.get("attempts") or []) or 1
     if read.get("lines") is None:
         return (f"Frida không bắt được tooltip đủ 4 OPT + kỹ năng sau {attempts} lần rê "
-                "(thiếu dòng, chuỗi dở dang hoặc game không hiện tooltip)")
+                f"({read.get('missing') or 'thiếu dòng, chuỗi dở dang hoặc game không hiện tooltip'})")
     if not read.get("confirmed"):
         return (f"không chắc tooltip là của ô này: màn hình không đổi sau {attempts} lần rê "
                 "(có thể chuỗi trễ của ô trước / lẫn ô)")

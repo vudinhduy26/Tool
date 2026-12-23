@@ -61,7 +61,8 @@ import layout_source as layout
 from frida_session import SHARED
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta, window_pid
 from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, destroy_marker_lines, dump_line,
-                          parse_bag_tooltip, tooltip_lines)
+                          parse_bag_tooltip, records_for_log, tooltip_lines)
+from frida_tooltip import describe_missing
 import scan_only as so
 from bag_counter import BagCounter
 from scan_only import (ScanOnlyBlocked, format_frida_row, format_scan_row, frida_only_decision, frida_read_problem,
@@ -2282,15 +2283,14 @@ class BagFilterTab(ttk.Frame):
             return self._read_bag_tooltip(raw_img)
         capture = self._text_hook().take()
         records = capture.get("records") or []
-        all_lines = tooltip_lines(records)
         frida_lines = parse_bag_tooltip(records)
         ocr_lines = ocr_mode = None
         if frida_lines is None or self.config.frida_text_compare:
             ocr_lines, ocr_mode = self._read_bag_tooltip(raw_img)
         self._dump_frida_text(slot, capture, frida_lines, ocr_lines)
         if frida_lines is None:
-            preview = " ; ".join(all_lines[-8:]) or "không có"
-            self._log_from_thread(f"{slot} Frida text: chưa nhận ra tooltip ({len(records)} chuỗi; cuối: {preview}) "
+            why = describe_missing(records, opt_count=RANDOM_OPT_COUNT, need_skill=True)
+            self._log_from_thread(f"{slot} Frida text: chưa nhận ra tooltip ({why}) "
                                   "→ dùng OCR.")
             return ocr_lines, ocr_mode
         if ocr_lines is None:
@@ -3512,6 +3512,19 @@ class BagFilterTab(ttk.Frame):
             if self._stop_event.wait(so.FRIDA_POLL_S):
                 return None
 
+    def _wait_bag_tooltip_closed(self, tt_reg, last_image) -> Optional[bool]:
+        """Tooltip của lần rê trước đã tắt chưa: hết chữ xanh, hoặc ảnh đã khác lần rê trước. None nếu bị dừng."""
+        last_arr = np.array(last_image.convert("RGB"))
+        start = time.perf_counter()
+        while True:
+            green, diff = BagFilterTab._tooltip_change(last_arr, self._grab_tooltip(tt_reg), self.config.tooltip_mode)
+            if green < 45 or diff >= 3.0:
+                return True
+            if time.perf_counter() - start >= so.CLOSE_TIMEOUT_S:
+                return False
+            if self._stop_event.wait(0.05):
+                return None
+
     def _screen_shows_new_tooltip(self, tt_reg, before_arr) -> Optional[tuple[bool, float, Image.Image]]:
         """Màn hình có tooltip mới ở vùng của ô này (so với ảnh trước khi rê)? Trả (có/không, ms, ảnh cuối);
         None nếu bị dừng."""
@@ -3564,11 +3577,16 @@ class BagFilterTab(ttk.Frame):
         attempts: list[dict] = []
         lines, confirmed, wait_ms, confirm_ms, image = None, False, 0, 0, None
         for attempt in range(1, so.MAX_ATTEMPTS + 1):
+            closed = None
             if attempt > 1:
                 # Thử lại từ trạng thái không có tooltip: ảnh 'trước' trống nên tooltip mới chắc chắn làm màn hình đổi,
                 # kể cả khi ô này giống hệt ô trước (hai món trùng chỉ số).
                 self._do_move(*neutral)
                 if self._stop_event.wait(so.NEUTRAL_WAIT_S):
+                    return None
+                # Tooltip cũ còn mở thì rê lại không làm game dựng chuỗi mới (cùng lỗi với tab Vũ Khí 23/12).
+                closed = self._wait_bag_tooltip_closed(tt_reg, image)
+                if closed is None:
                     return None
             before_arr = np.array(self._grab_tooltip(tt_reg).convert("RGB"))
             self._text_hook().arm()
@@ -3587,12 +3605,12 @@ class BagFilterTab(ttk.Frame):
             same_as_previous = lines is not None and lines == previous
             attempts.append({"attempt": attempt, "wait_ms": wait_ms, "confirm_ms": confirm_ms, "records": n_records,
                              "complete": lines is not None, "screen_changed": confirmed,
-                             "same_as_previous": same_as_previous})
+                             "same_as_previous": same_as_previous, "closed_before": closed})
             if probe and lines is None and not confirmed:
                 return {"lines": None, "confirmed": False, "image": image, "attempts": attempts, "empty": True,
                         "wait_ms": wait_ms, "confirm_ms": confirm_ms, "retries": 0,
                         "slot_ms": round((time.perf_counter() - slot_start) * 1000)}
-            fresh = attempt > 1  # Đã rê ra dòng 'Dùng' (tooltip cũ tắt) trước lần rê này.
+            fresh = closed is True  # Đã rê ra dòng 'Dùng' (tooltip cũ tắt) trước lần rê này.
             if lines is not None and ((confirmed and (fresh or not same_as_previous))
                                       or (fresh and not same_as_previous)):
                 # Đủ và chắc: màn hình đổi và chuỗi khác ô trước; hoặc đã thử lại từ trạng thái trống (rê ra dòng
@@ -3602,6 +3620,8 @@ class BagFilterTab(ttk.Frame):
             # Thiếu chuỗi, hoặc màn hình không đổi (tooltip cùng chỗ / chuỗi có thể của ô trước): thử lại cho chắc.
         return {"lines": lines, "confirmed": bool(confirmed and lines is not None), "image": image,
                 "attempts": attempts, "empty": False,
+                "missing": (None if lines is not None else
+                            describe_missing(self._last_frida_records, opt_count=RANDOM_OPT_COUNT, need_skill=True)),
                 "wait_ms": sum(a["wait_ms"] for a in attempts), "confirm_ms": sum(a["confirm_ms"] for a in attempts),
                 "retries": len(attempts) - 1, "slot_ms": round((time.perf_counter() - slot_start) * 1000)}
 
@@ -3689,7 +3709,7 @@ class BagFilterTab(ttk.Frame):
                     "tooltip_ms": tooltip_ms, "frida_ms": frida_ms, "ocr_ms": ocr_ms,
                     "frida_attached": self._frida_text_active, "frida_records": len(records)})
         if frida_lines is None and self._frida_text_active:
-            row["frida_raw_tail"] = [r.get("out") for r in records[-20:]]
+            row["frida_raw_tail"] = records_for_log(records, limit=20)
         self._log_from_thread(format_scan_row(slot, row))
         return row
 

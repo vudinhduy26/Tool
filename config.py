@@ -292,7 +292,8 @@ class AppConfig:
     @classmethod
     def load(cls, path: Path = CONFIG_PATH) -> "AppConfig":
         if not path.exists():
-            return cls()
+            # Máy mới: WGC không cần game ở tiền cảnh. Rê ảo gắn Frida nên không tự bật, app hỏi xác nhận ở lần đầu.
+            return cls(weapon_capture_mode="wgc")
         try:
             raw = _read_config_data(path)
         except Exception:

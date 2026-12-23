@@ -170,7 +170,9 @@ class ScanOneSlotTests(unittest.TestCase):
         tab = self.make([rec("Mục tiêu: Thành Lạc Dương")], ["[Hoa Son]Bat Phuong+2"], SKILL_ONLY)
         row = self.run_slot(tab)
         self.assertIsNone(row["frida"])
-        self.assertEqual(row["frida_raw_tail"], ["Mục tiêu: Thành Lạc Dương"])
+        self.assertEqual(row["frida_raw_tail"]["tooltip"], [])  # Chuỗi không phải tooltip chỉ được đếm.
+        self.assertEqual(row["frida_raw_tail"]["other_count"], 1)
+        self.assertNotIn("Lạc Dương", str(row["frida_raw_tail"]))
         self.assertEqual((row["action"], row["reason"]), ("HỦY", "thiếu Frida, theo OCR"))
 
 

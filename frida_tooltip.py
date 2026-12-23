@@ -14,7 +14,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from tooltip_text import SKILL_LINE_RE, STAT_LINE_RE, TooltipTextReader, clean_text
+from tooltip_text import (SKILL_LINE_RE, STAT_LINE_RE, TooltipTextReader, clean_text, records_for_log,
+                          tooltip_log_lines)
 from virtual_hover import window_pid
 
 _CODE_RE = re.compile(r"\^#?([0-9A-Fa-f]{6})")
@@ -26,9 +27,11 @@ _SET_SECTION_RE = re.compile(r"^(thuộc tính trang phục|trang bị\s*\d+\s*m
 
 POLL_S = 0.02          # Hỏi chuỗi mỗi 20 ms.
 STABLE_S = 0.04        # Mô tả phải giữ nguyên chừng này (chống chuỗi đang dựng dở).
-TIMEOUT_S = 2.0        # Tối đa chờ một mô tả đủ cho mỗi lần rê lại.
+TIMEOUT_S = 3.0        # Tối đa chờ một mô tả đủ cho mỗi lần rê lại (máy khác 23/12: tooltip dựng sau 1,0-1,8 s).
 FIRST_TIMEOUT_S = 3.0  # Lần rê đầu: game có lúc dựng tooltip muộn (log 22/12 11:11:27, Vũ Khí).
-CLOSE_TIMEOUT_S = 1.5  # Sau khi rê ra chỗ trống, chờ tối đa chừng này để thấy tooltip cũ tắt.
+CLOSE_TIMEOUT_S = 1.0  # Sau mỗi lần rê ra chỗ trống, chờ tối đa chừng này để thấy tooltip cũ tắt.
+CLOSE_TRIES = 2        # Số chỗ trống thử lần lượt nếu tooltip cũ chưa tắt.
+VISIBLE_TIMEOUT_S = 0.8  # Chuỗi có trước khi game vẽ tooltip: chờ tối đa chừng này để thấy tooltip trên ảnh.
 ATTEMPTS = 3           # Số lần rê tối thiểu trước khi kết luận lỗi.
 NEUTRAL_WAIT_S = 0.25  # Rê ra chỗ trống chờ tooltip cũ tắt trước lần thử lại.
 
@@ -70,6 +73,45 @@ class TooltipItem:
         return "\n".join(self.lines)
 
 
+def _green_opts(lines) -> list[str]:
+    return [line for color, line in lines
+            if color and is_green(color) and STAT_LINE_RE.search(line) and not _SET_BONUS_RE.match(line)]
+
+
+def describe_missing(records: list[dict], *, opt_count: Optional[int] = None, need_skill: bool = False,
+                     samples: int = 3) -> str:
+    """Thiếu phần nào của mô tả món và vài chuỗi tooltip gần nhất. Không bao giờ chứa chữ chat."""
+    best, best_rank, recent, count = None, (-1, -1), [], 0
+    for record in records:
+        text = record.get("out") or ""
+        shown = tooltip_log_lines(text)
+        if shown is None:
+            continue
+        count += 1
+        if shown in recent:
+            recent.remove(shown)
+        recent.append(shown)
+        lines = colored_lines(text)
+        if any(_SET_SECTION_RE.match(line) for _color, line in lines):
+            continue
+        skill_idx = next((i for i in range(len(lines) - 1, -1, -1) if SKILL_LINE_RE.match(lines[i][1])), None)
+        opts = len(_green_opts(lines[:skill_idx] if skill_idx is not None else lines))
+        rank = (min(opts, opt_count) if opt_count else opts, int(skill_idx is not None))
+        if rank >= best_rank:
+            best, best_rank = (opts, skill_idx is not None), rank
+    if not count:
+        return f"không có chuỗi mô tả món nào trong {len(records)} chuỗi (game không dựng lại tooltip)"
+    if best is None:
+        return "chỉ có bảng thuộc tính bộ, không có mô tả món"
+    missing = []
+    if best[0] < (opt_count or 1):
+        missing.append(f"OPT xanh mới có {best[0]}/{opt_count or 1}")
+    if need_skill and not best[1]:
+        missing.append("thiếu dòng kỹ năng")
+    tail = " || ".join(" ; ".join(lines[-8:])[:240] for lines in recent[-samples:])
+    return f"{', '.join(missing) or 'chuỗi đủ dòng nhưng chưa đứng yên'}; {count} chuỗi tooltip, gần nhất: {tail}"
+
+
 def parse_item(text: str, *, opt_count: Optional[int] = None, need_skill: bool = False) -> Optional[TooltipItem]:
     """OPT xanh (bỏ dòng thuộc tính bộ) và dòng kỹ năng '[Phái]Tên+N' của MỘT chuỗi mô tả; None nếu chưa đủ.
 
@@ -82,8 +124,7 @@ def parse_item(text: str, *, opt_count: Optional[int] = None, need_skill: bool =
     if need_skill and skill_idx is None:
         return None
     end = skill_idx if skill_idx is not None else len(lines)
-    opts = [line for color, line in lines[:end]
-            if color and is_green(color) and STAT_LINE_RE.search(line) and not _SET_BONUS_RE.match(line)]
+    opts = _green_opts(lines[:end])
     if opt_count is not None:
         if len(opts) < opt_count:
             return None
@@ -151,6 +192,18 @@ class FridaTabReader:
         self._pid_of = pid_of
         self._samples_path = samples_path
         self._lock = threading.Lock()
+        self._marked = False
+        self._always_shown = False  # Vùng quét luôn có chữ xanh: thôi chờ 'tắt' trước lần rê đầu.
+
+    def mark(self) -> None:
+        """Gọi NGAY TRƯỚC khi bấm tẩy/rèn: xóa chuỗi cũ và ghi tiếp, để mọi chuỗi còn lại chắc chắn có sau lần bấm.
+
+        Game có thể dựng lại tooltip đang mở trước khi tool kịp rê lại; trước đây arm() ở lần rê đầu xóa mất chuỗi đó.
+        """
+        reader = self._reader
+        if reader is not None and reader.attached:
+            reader.arm(clear=True)
+            self._marked = True
 
     def ensure(self, hwnd: int) -> str:
         """Gắn (hoặc giữ) hook vào PID của cửa sổ game đang chọn. Lỗi thì ném VirtualHoverError."""
@@ -180,13 +233,26 @@ class FridaTabReader:
              parse: Callable[[list], Optional[TooltipItem]], shows_tooltip: Callable[[], tuple[bool, object]],
              previous_key: Optional[str] = None, neutral: Callable[[], None] | None = None,
              attempts: int = ATTEMPTS, deadline_s: float = 0.0, timeout: float | None = None,
-             first_timeout: float | None = None,
+             first_timeout: float | None = None, guard=None, missing: Callable[[list], str] = describe_missing,
              clock: Callable[[], float] = time.perf_counter) -> Optional[FridaItemRead]:
         """Rê và đọc một mô tả mới của đúng món. None nếu bị dừng.
 
         shows_tooltip(): (tooltip có hiện trong vùng của tab không, ảnh) sau khi Frida đọc xong.
         previous_key: khóa kết quả trước lần bấm; đọc lại y hệt = kết quả cũ, thử lại tới `deadline_s` rồi báo lỗi.
+        guard: RealCursorGuard; chuột thật chen vào lúc đọc thì KHÔNG nhận kết quả của lần rê đó.
         """
+        marked, self._marked = self._marked and previous_key is not None, False
+        plain_wait = wait
+        if guard is not None:
+            wait = guard.watching(wait)
+
+        def has_new() -> bool:
+            # Chỉ khi đã mark() trước lần bấm mới biết chắc chuỗi trong bộ đệm có SAU lần bấm.
+            if not marked:
+                return False
+            found = parse(self._reader.take().get("records") or [])
+            return found is not None and found.key != previous_key
+
         timeout = TIMEOUT_S if timeout is None else timeout
         first_timeout = FIRST_TIMEOUT_S if first_timeout is None else first_timeout
         start = clock()
@@ -200,18 +266,23 @@ class FridaTabReader:
             problem = self.problem(hwnd)
             if problem:
                 break
-            # Lần thử lại: rê ra chỗ trống và chờ tooltip cũ TẮT rồi mới xóa chuỗi đã ghi và rê lại. Không thấy tắt
-            # (hoặc tab không có chỗ trống) thì GIỮ chuỗi: game có thể vừa dựng muộn sau lần chờ trước — trước đây
-            # arm() xóa mất chuỗi đó và rê lại tại chỗ không làm game dựng lại (lỗi lần đầu 22/12).
-            closed = None
-            if attempt > 1 and neutral is not None:
-                neutral()
-                if wait(NEUTRAL_WAIT_S):
+            if guard is not None:
+                problem = guard.wait_clear(plain_wait, clock)
+                if problem is None:
                     return None
-                closed = self._wait_closed(shows_tooltip, wait, clock)
+                if problem:
+                    break
+            # Game chỉ dựng chuỗi khi tooltip MỞ RA: rê vào lúc tooltip cũ còn mở thì không có chuỗi mới (log máy khác
+            # 23/12: sau lần bấm, lần rê đầu chỉ có 0-24 chuỗi dù tooltip hiện). Nên trước MỌI lần rê, kể cả lần đầu
+            # nếu tooltip đang mở, phải rê ra chỗ trống và thấy tooltip cũ TẮT. Không thấy tắt (hoặc tab không có chỗ
+            # trống) thì GIỮ chuỗi: game có thể vừa dựng muộn sau lần chờ trước (lỗi lần đầu 22/12).
+            closed = None
+            if neutral is not None and not has_new() and (
+                    attempt > 1 or (not self._always_shown and shows_tooltip()[0])):
+                closed = self._close_tooltip(neutral, shows_tooltip, wait, clock)
                 if closed is None:
                     return None
-            clear = attempt == 1 or closed is True
+            clear = not has_new() if closed is True else attempt == 1 and not marked
             self._reader.arm(clear=clear)
             hover()
             waited = wait_for_item(self._reader.take, parse, wait=wait, clock=clock,
@@ -221,18 +292,29 @@ class FridaTabReader:
             item, records, ms = waited
             total_wait += ms
             visible, image = shows_tooltip()
+            shown_from = clock()
+            while item is not None and not visible and clock() - shown_from < VISIBLE_TIMEOUT_S:
+                if wait(0.05):
+                    return None
+                visible, image = shows_tooltip()
+            disturbed = guard is not None and guard.disturbed()
             same = item is not None and previous_key is not None and item.key == previous_key
             log.append({"attempt": attempt, "wait_ms": ms, "records": len(records), "complete": item is not None,
                         "tooltip_visible": visible, "same_as_previous": same,
-                        "closed_before": closed, "cleared": clear})
+                        "closed_before": closed, "cleared": clear, "disturbed": disturbed})
             last_item = item
-            if item is not None and visible and not same:
+            if item is not None and visible and not same and not disturbed:
                 problem = self.problem(hwnd)
+                if attempt == 1 and closed is False:
+                    self._always_shown = True  # 'Không tắt' mà vẫn đọc được món mới: màu xanh đó không phải tooltip.
                 break
             if attempt >= attempts and clock() - start >= deadline_s:
-                if item is None:
+                if disturbed:
+                    problem = (f"chuột thật di chuyển trong cửa sổ game lúc đang đọc nên không chắc tooltip là của món "
+                               f"cần đọc (sau {attempt} lần rê). Hãy để yên chuột hoặc đưa chuột ra ngoài cửa sổ game")
+                elif item is None:
                     problem = (f"Frida không bắt được tooltip đủ dòng sau {attempt} lần rê "
-                               "(thiếu dòng, chuỗi dở dang hoặc game không hiện tooltip)")
+                               f"({missing(records)})")
                 elif same:
                     problem = (f"vẫn đọc ra kết quả cũ (giống trước khi bấm) sau {attempt} lần rê "
                                f"/{clock() - start:.1f} s: có thể chưa bấm được, hết nguyên liệu hoặc có hộp thoại che")
@@ -240,10 +322,24 @@ class FridaTabReader:
                     problem = (f"tooltip không hiện trong vùng quét của tab sau {attempt} lần rê "
                                "(có thể rê sai món/sai chỗ)")
                 break
+        if problem and guard is not None:
+            problem += f". {guard.describe()}"
         result = FridaItemRead(last_item, problem, log, total_wait, image)
         if problem or self._samples_path is not None:
             self._save_sample(result, records)
         return result
+
+    @classmethod
+    def _close_tooltip(cls, neutral, shows_tooltip, wait, clock) -> Optional[bool]:
+        """Rê ra chỗ trống (neutral() đổi chỗ mỗi lần gọi) tới khi tooltip cũ tắt. None nếu bị dừng."""
+        for _ in range(CLOSE_TRIES):
+            neutral()
+            if wait(NEUTRAL_WAIT_S):
+                return None
+            closed = cls._wait_closed(shows_tooltip, wait, clock)
+            if closed is not False:
+                return closed
+        return False
 
     @staticmethod
     def _wait_closed(shows_tooltip, wait, clock) -> Optional[bool]:
@@ -259,7 +355,7 @@ class FridaTabReader:
                 return None
 
     def _save_sample(self, result: FridaItemRead, records: list) -> None:
-        """Lưu chuỗi thô để thu mẫu/chẩn đoán (luôn khi lỗi; mọi lần đọc khi có samples_path)."""
+        """Lưu chuỗi tooltip để thu mẫu/chẩn đoán (luôn khi lỗi; mọi lần đọc khi có samples_path). Không ghi chữ chat."""
         try:
             from app_logger import LOGS_DIR
             path = (self._samples_path() if self._samples_path else None) or \
@@ -268,8 +364,7 @@ class FridaTabReader:
             row = {"time": datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3], "tab": self.tab,
                    "lines": result.item.lines if result.item else None, "problem": result.problem,
                    "attempts": result.attempts,
-                   # Thu mẫu (bản thử): giữ đủ chuỗi để thấy cả mô tả món lẫn bảng thuộc tính bộ.
-                   "records": [r.get("out") for r in (records if self._samples_path else records[-40:])]}
+                   "records": records_for_log(records)}
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         except Exception:
@@ -287,7 +382,7 @@ def describe_read(tab: str, read: FridaItemRead) -> str:
         head += " (" + "; ".join(
             f"lần {a['attempt']}: {a['wait_ms']} ms, {a['records']} chuỗi, "
             f"{'đủ dòng' if a['complete'] else 'chưa đủ'}, tooltip {'hiện' if a['tooltip_visible'] else 'không hiện'}, "
-            f"trước khi rê: {closed(a)}" for a in read.attempts) + ")"
+            f"trước khi rê: {closed(a)}{', CHUỘT THẬT CHEN VÀO' if a.get('disturbed') else ''}" for a in read.attempts) + ")"
     if read.problem:
         return f"{head} | LỖI: {read.problem}"
     item = read.item

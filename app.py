@@ -27,8 +27,8 @@ from app_logger import LOGS_DIR, write_log
 from bag_config import ALL_12_SECTS, SCAN_ONLY_FORCED
 from scan_only import SCAN_ONLY_TITLE
 from config import (
-    APP_DIR, CURSORLESS_HOVER_MODES, DEFAULT_WEAPON_CHANGE_TIMEOUT, MATCHES_DIR,
-    WEAPON_CHANGE_POLL_INTERVAL, AppConfig, StatRule, TNGH_STAT_PRESETS, WeaponSkillFilter,
+    APP_DIR, CONFIG_PATH, CURSORLESS_HOVER_MODES, DEFAULT_WEAPON_CHANGE_TIMEOUT, MATCHES_DIR,
+    WEAPON_CHANGE_POLL_INTERVAL, WEAPON_HOVER_MODES, AppConfig, StatRule, TNGH_STAT_PRESETS, WeaponSkillFilter,
     default_hoa_son_rules, weapon_change_timeout,
 )
 from matcher import EvaluationResult
@@ -36,7 +36,9 @@ from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
 from tu_linh_tab import TuLinhTab
 from virtual_hover import VirtualHoverError, VirtualHoverHook, frida_problem
-from frida_tooltip import FridaTabReader, describe_read, parse_latest
+from cursor_guard import OFF_GAME, OWNED, STILL, RealCursorGuard
+from bag_cursorless import wgc_problem
+from frida_tooltip import FridaTabReader, describe_missing, describe_read, parse_latest
 from weapon_scan import (
     OPT_COUNT, WeaponEvaluation, WeaponFrameUnavailable, WeaponReading, contains_region, crop_rect,
     evaluate_weapon_reading, filter_green_text,
@@ -98,6 +100,15 @@ VIRTUAL_HOVER_WARNING = (
     "Hook chỉ gắn khi chạy F9 hoặc Test rê ảo, và được gỡ khi xong, khi dừng hoặc khi đóng tool.\n\n"
     "Bật Rê ảo?"
 )
+FIRST_HOVER_CHOICE = (
+    "Máy này chưa chọn Kiểu rê cho tab Vũ Khí.\n\n"
+    "NÊN DÙNG Rê ảo + Windows Graphics Capture: chuột thật không tranh vị trí với tool, game không cần ở tiền cảnh. "
+    "Bấm No thì dùng Rê ngầm: khi chạy phải để chuột thật NGOÀI cửa sổ game.\n\n"
+)
+# Chuột thật được phép ở đâu lúc đọc, theo kiểu rê (rê nhanh tự canh chuột riêng).
+WEAPON_CURSOR_RULES = {"background": OFF_GAME, "virtual": STILL, "foreground": OWNED}
+# Tooltip vũ khí có 5 OPT + kỹ năng xanh; 1-2 dải xanh lẻ trong vùng quét (tên, thông báo) không phải tooltip.
+MIN_TOOLTIP_BANDS = 3
 LABEL_TO_WEAPON_HOVER = {label: mode for mode, label in WEAPON_HOVER_LABELS.items()}
 WEAPON_CAPTURE_LABELS = {"screen": "Màn hình (tiền cảnh)", "wgc": "Windows Graphics Capture (HWND)"}
 LABEL_TO_WEAPON_CAPTURE = {label: mode for mode, label in WEAPON_CAPTURE_LABELS.items()}
@@ -114,6 +125,8 @@ class AutoTayLuyenApp:
         self.root.minsize(560, 520)
 
         self.config = AppConfig.load()
+        if self.config.weapon_capture_mode == "wgc" and not CONFIG_PATH.exists() and wgc_problem():
+            self.config.weapon_capture_mode = "screen"  # Máy mới nhưng không chụp được bằng WGC.
         self.ocr = VietnameseOCREngine()
 
         self._running = False
@@ -648,6 +661,25 @@ class AutoTayLuyenApp:
         suffix = f" Bản sao cấu hình: {backup}" if backup else ""
         self._log(f"Đã lưu kiểu rê Vũ Khí: {label}.{suffix}")
 
+    def _offer_first_hover_mode(self) -> None:
+        """Máy chưa từng chọn kiểu rê: đề nghị Rê ảo + WGC một lần. Vẫn phải xác nhận rủi ro gắn Frida mới bật."""
+        if self.config.weapon_hover_mode in WEAPON_HOVER_MODES or frida_problem():
+            return
+        wanted = messagebox.askyesno("Chọn Kiểu rê cho máy này", FIRST_HOVER_CHOICE + VIRTUAL_HOVER_WARNING,
+                                     icon="warning", default="no")
+        mode = "virtual" if wanted else "background"
+        try:
+            self.config.save_weapon_hover_mode(mode)
+            if wanted and self.config.weapon_capture_mode != "wgc" and not wgc_problem():
+                self.config.save_weapon_capture_mode("wgc")
+        except (OSError, ValueError) as exc:
+            self._log(f"Không lưu được kiểu rê: {exc}")
+            return
+        self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[mode])
+        self.var_weapon_capture_mode.set(WEAPON_CAPTURE_LABELS[self.config.weapon_capture_mode])
+        self._log(f"Kiểu rê Vũ Khí: {WEAPON_HOVER_LABELS[mode]}; chụp ảnh xác nhận: "
+                  f"{WEAPON_CAPTURE_LABELS[self.config.weapon_capture_mode]}.")
+
     def _weapon_config_snapshot(self) -> AppConfig:
         self._sync_ui_to_config(save=False)
         self.config.refresh_scan_region()
@@ -1111,6 +1143,7 @@ class AutoTayLuyenApp:
         virtual_hover = mode == "virtual"
         quick_cursor = None
         hover_attempt = 0
+        neutral_count = 0
 
         @contextmanager
         def quick_hover_context():
@@ -1180,12 +1213,22 @@ class AutoTayLuyenApp:
             return scale_image(raw, scale)
 
         def neutral() -> None:
-            # Chỗ trống để tooltip vũ khí tắt trước lần rê lại (game chỉ dựng lại tooltip khi chuột vào lại biểu tượng).
-            move_hover((client[0] + 8, client[1] + 8))
+            # Chỗ trống để tooltip vũ khí tắt trước lần rê (game chỉ dựng lại tooltip khi chuột vào lại biểu tượng).
+            # Mỗi lần gọi đổi một chỗ: góc trên trái có thể có giao diện tự hiện tooltip khác.
+            nonlocal neutral_count
+            x, y, w, h = client
+            points = [point for point in ((x + 8, y + 8), (x + w // 2, y + 8), (x + 8, y + h // 2))
+                      if not contains_region(region, (*point, 1, 1))] or [(x + 8, y + 8)]
+            point = points[neutral_count % len(points)]
+            neutral_count += 1
+            move_hover(point)
+
+        rule = WEAPON_CURSOR_RULES.get(mode)
+        guard = RealCursorGuard(hwnd, rule, target=hover, log=self._log_from_thread) if rule else None
 
         with quick_hover_context() if mode == "quick_restore" else nullcontext():
             return self._read_weapon_frida(cfg, hwnd, region, hover_weapon, capture, stop, previous, scale,
-                                           neutral=neutral)
+                                           neutral=neutral, guard=guard)
 
     def _weapon_frida_reader(self) -> FridaTabReader:
         if self._frida_weapon is None:
@@ -1194,7 +1237,7 @@ class AutoTayLuyenApp:
         return self._frida_weapon
 
     def _read_weapon_frida(self, cfg: AppConfig, hwnd: int, region, hover_weapon, capture, stop: threading.Event,
-                           previous, scale: float, *, neutral=None) -> Optional[WeaponReading]:
+                           previous, scale: float, *, neutral=None, guard=None) -> Optional[WeaponReading]:
         """Đọc 5 OPT + kỹ năng của vũ khí bằng Frida. Không OCR. Lỗi/không chắc → reading.issue để luồng gọi DỪNG."""
         blank = Image.new("RGB", (max(1, region[2]), max(1, region[3])), (15, 23, 42))
         reader = self._weapon_frida_reader()
@@ -1211,13 +1254,14 @@ class AutoTayLuyenApp:
             except WeaponFrameUnavailable:
                 return False, None
             _ink, bands, _clipped = filter_green_text(image)
-            return bands > 0, image
+            return bands >= MIN_TOOLTIP_BANDS, image
 
         read = reader.read(
             hwnd, hover_weapon, wait=stop.wait,
             parse=lambda records: parse_latest(records, opt_count=OPT_COUNT, need_skill=True),
             shows_tooltip=shows_tooltip, previous_key=(previous.text_key or None) if previous is not None else None,
-            neutral=neutral,
+            neutral=neutral, guard=guard,
+            missing=lambda records: describe_missing(records, opt_count=OPT_COUNT, need_skill=True),
             deadline_s=cfg.weapon_change_timeout if previous is not None else 0.0)
         if read is None:
             return None
@@ -1306,12 +1350,16 @@ class AutoTayLuyenApp:
         target = None
         hidden_windows = []
         try:
+            if not foreground_hover and not virtual_hover:
+                self._offer_first_hover_mode()
             cfg = self._weapon_config_snapshot()
+            # Kiểu rê đã lưu là Rê ảo thì 'Test đọc' cũng phải gắn hook như F9.
+            use_hook = virtual_hover or (not foreground_hover and cfg.effective_weapon_hover_mode == "virtual")
             if foreground_hover:
                 if self.bag_tab.is_running or self.tulinh_tab.is_running:
                     raise ValueError("Hãy dừng tab đang chạy trước khi thử rê ngầm ở tiền cảnh.")
                 cfg = replace(cfg, weapon_capture_mode="wgc", weapon_hover_mode="background")
-            elif virtual_hover:
+            elif use_hook:
                 problem = frida_problem()
                 if problem:
                     raise ValueError(problem)
@@ -1393,13 +1441,13 @@ class AutoTayLuyenApp:
 
         def done(*result) -> None:
             # Gỡ hook trước khi trả nút Test để lượt sau không bị lượt này gỡ nhầm.
-            if virtual_hover:
+            if use_hook:
                 self._virtual_hover.detach("Xong Test rê ảo.")
             self.root.after(0, finish, *result)
 
         def worker() -> None:
             try:
-                if virtual_hover and not self._attach_virtual_hover(hwnd, label):
+                if use_hook and not self._attach_virtual_hover(hwnd, label):
                     done(None, "Gắn Rê ảo thất bại; không rê, không chụp.")
                     return
                 stop = watch if watch is not None else self._weapon_test_stop
@@ -1472,6 +1520,7 @@ class AutoTayLuyenApp:
             return
         if self._running or self._weapon_testing or (self._worker_thread and self._worker_thread.is_alive()):
             return
+        self._offer_first_hover_mode()
         try:
             cfg = self._weapon_config_snapshot()
         except (OSError, ValueError) as exc:
@@ -1650,6 +1699,9 @@ class AutoTayLuyenApp:
                                               f"GetCursorPos trả={fake}.")
                     else:
                         self._virtual_hover.release()
+                reader = getattr(self, "_frida_weapon", None)
+                if reader is not None:
+                    reader.mark()  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
                 if cfg.click_mode == "background":
                     message = weapon_background_click(hwnd, *point)
                     if not message:

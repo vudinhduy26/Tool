@@ -25,6 +25,10 @@ class WgcCaptureError(ValueError):
     pass
 
 
+class _FrameSizeChanged(WgcCaptureError):
+    """Bộ đệm được tạo theo cỡ cửa sổ cũ; cần tạo lại theo cỡ khung hình hiện tại."""
+
+
 class WindowGeometryChanged(WgcCaptureError):
     """Cửa sổ game vẫn mở nhưng đã đổi vị trí, kích thước hoặc màn hình (DPI)."""
 
@@ -91,7 +95,8 @@ def _usable_frame(timestamp: int, newer_than: int, now: int) -> bool:
 
 
 class WgcWindowCapture:
-    def __init__(self, hwnd, geometry, closed, pool, software_bitmap, buffer_type, async_started):
+    def __init__(self, hwnd, geometry, closed, pool, software_bitmap, buffer_type, async_started,
+                 resize_pool=None):
         self.hwnd = hwnd
         self.geometry = geometry
         self._closed = closed
@@ -100,6 +105,7 @@ class WgcWindowCapture:
         self._buffer_type = buffer_type
         self._async_started = async_started
         self._last_timestamp = 0
+        self._resize_pool = resize_pool
 
     def verify(self) -> None:
         message = f"WGC: HWND={self.hwnd} đã đóng hoặc đổi vị trí, kích thước hay DPI. Hãy chạy lại Test OCR."
@@ -117,7 +123,7 @@ class WgcWindowCapture:
             bitmap = operation.get_results()
             try:
                 if (bitmap.pixel_width, bitmap.pixel_height) != size:
-                    raise WgcCaptureError("WGC: bộ đệm ảnh thay đổi kích thước.")
+                    raise _FrameSizeChanged("WGC: bộ đệm ảnh thay đổi kích thước.")
                 width, height = size
                 byte_count = width * height * 4
                 pixels = self._buffer_type(byte_count)
@@ -135,6 +141,7 @@ class WgcWindowCapture:
     def grab(self, bounds: Rect, stop: Event) -> Image.Image:
         newer_than = max(self._last_timestamp, time.perf_counter_ns())
         deadline = time.monotonic() + FRAME_TIMEOUT
+        resized = False
         self.verify()
         while not stop.is_set() and time.monotonic() < deadline:
             if self._closed.is_set():
@@ -153,9 +160,20 @@ class WgcWindowCapture:
                 content = frame.content_size
                 size = content.width, content.height
                 box = _crop_box(self.geometry, size, bounds)
-                image = self._read_bitmap(frame, size, box, stop, deadline)
+                try:
+                    image = self._read_bitmap(frame, size, box, stop, deadline)
+                except _FrameSizeChanged:
+                    # Khung cửa sổ vẫn đúng (_crop_box vừa kiểm) nhưng bộ đệm còn cỡ cũ (log 23/12 20:57:37, ngay sau
+                    # khi đổi cỡ game): tạo lại bộ đệm MỘT lần rồi lấy khung mới.
+                    if resized or self._resize_pool is None:
+                        raise
+                    resized = True
+                    image = None
             finally:
                 frame.close()
+            if image is None:
+                self._resize_pool(size)
+                continue
             self.verify()
             if not _usable_frame(timestamp, newer_than, time.perf_counter_ns()):
                 continue
@@ -179,6 +197,7 @@ def open_wgc_window(hwnd: int, client: Rect | None = None):
         from winrt.windows.foundation import AsyncStatus
         from winrt.windows.graphics.capture import Direct3D11CaptureFramePool, GraphicsCaptureSession
         from winrt.windows.graphics.capture.interop import create_for_window
+        from winrt.windows.graphics import SizeInt32
         from winrt.windows.graphics.directx import DirectXPixelFormat
         from winrt.windows.graphics.directx.direct3d11.interop import create_direct3d11_device
         from winrt.windows.graphics.imaging import SoftwareBitmap
@@ -212,10 +231,15 @@ def open_wgc_window(hwnd: int, client: Rect | None = None):
             device, DirectXPixelFormat.B8_G8_R8_A8_UINT_NORMALIZED, 2, item.size,
         )
         resources.callback(pool.close)
+
+        def resize_pool(size) -> None:
+            pool.recreate(device, DirectXPixelFormat.B8_G8_R8_A8_UINT_NORMALIZED, 2, SizeInt32(*size))
+
         session = pool.create_capture_session(item)
         resources.callback(session.close)
         session.is_cursor_capture_enabled = False
-        capture = WgcWindowCapture(hwnd, geometry, closed, pool, SoftwareBitmap, Buffer, AsyncStatus.STARTED)
+        capture = WgcWindowCapture(hwnd, geometry, closed, pool, SoftwareBitmap, Buffer, AsyncStatus.STARTED,
+                                   resize_pool)
         capture.verify()
         session.start_capture()
         yield capture

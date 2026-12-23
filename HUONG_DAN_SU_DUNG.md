@@ -98,6 +98,7 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 1. Bấm **`Làm mới`** ở ô **`Cửa sổ game:`** và chọn đúng cửa sổ `LouLx Game - VN - ...`.
 2. Bấm **`Chọn điểm`** cho **`Nút Tẩy Luyện`** và **`Chọn vùng`** kéo bọc vùng hiển thị dòng thuộc tính vũ khí.
 3. Bấm **`Test đọc`** để kiểm tra độ chính xác.
+   - Máy mới: tool hỏi có bật **Rê ảo** không. Nên chọn **Yes** nếu chấp nhận rủi ro gắn Frida. Chọn **No** (Rê ngầm) thì khi chạy phải để chuột thật **ngoài** cửa sổ game.
 4. Cài điều kiện dòng mong muốn ở Mục 2 → bấm **`BẮT ĐẦU (F9)`** (`F10` hoặc `ESC` để dừng).
 
 ---

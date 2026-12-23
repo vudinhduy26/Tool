@@ -26,6 +26,7 @@ from PIL import Image, ImageTk
 from bag_config import BAG_CONFIG_PATH, CLIENT_COORDINATES, TEMPLATES_DIR, to_screen_pixels
 from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, cursorless_session, wgc_problem
 from app_logger import LOGS_DIR, write_log
+from cursor_guard import OWNED, STILL, RealCursorGuard
 from frida_tooltip import FridaTabReader, describe_read, parse_latest
 from config import APP_DIR, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import EvaluationResult, evaluate_ocr_lines, normalize_text
@@ -1190,10 +1191,13 @@ class TuLinhTab(ttk.Frame):
             crop, found_green = self._crop_green_opt_panel1(image)
             return found_green, crop
 
+        # Rê ảo: chuột thật ở ngoài game (đã chờ ở trên) hoặc đứng yên. Chuột thật: người dùng chưa kéo khỏi ô món.
+        guard = RealCursorGuard(hwnd, STILL if self._cursorless is not None else OWNED, target=(hx, hy),
+                                log=self._log_from_thread)
         t0 = time.perf_counter()
         read = reader.read(hwnd, hover, wait=self._stop_event.wait,
                            parse=lambda records: parse_latest(records, need_skill=False),
-                           shows_tooltip=shows_tooltip, previous_key=previous_key, neutral=neutral,
+                           shows_tooltip=shows_tooltip, previous_key=previous_key, neutral=neutral, guard=guard,
                            deadline_s=FRIDA_CHANGE_TIMEOUT_S if previous_key is not None else 0.0)
         if read is None:
             return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
@@ -1719,6 +1723,7 @@ class TuLinhTab(ttk.Frame):
                     # 1. Bấm nút Rèn lại
                     if no_mouse and self._wait_real_cursor_off_game():
                         return
+                    self._frida_reader().mark()  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
                     self._click(*self._pt(c.click_point))
 
                     if c.confirm_point:
