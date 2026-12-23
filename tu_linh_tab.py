@@ -26,6 +26,9 @@ from PIL import Image, ImageTk
 from bag_config import BAG_CONFIG_PATH, CLIENT_COORDINATES, TEMPLATES_DIR, to_screen_pixels
 from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, cursorless_session, wgc_problem
 from app_logger import LOGS_DIR, write_log
+from region_picker import RegionPicker, to_client
+from weapon_scan import filter_green_text, find_tooltips, size_changed
+from frida_session import SHARED
 from cursor_guard import OWNED, STILL, RealCursorGuard, cursor_state
 from frida_tooltip import FridaTabReader, describe_read, parse_latest
 from config import APP_DIR, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
@@ -146,6 +149,7 @@ class TuLinhConfig:
     click_point: Optional[Tuple[int, int]] = None  # Nút Rèn lại
     confirm_point: Optional[Tuple[int, int]] = None
     scan_region: Optional[Tuple[int, int, int, int]] = None
+    scan_region_client: Optional[Tuple[int, int]] = None  # Kích thước khung game lúc vẽ vùng.
     active_item: str = "thanh_long"
     auto_next_item: bool = True  # Tẩy xong món này tự click chọn món Tứ Linh tiếp theo để tẩy nối tiếp
     # Tự mở giao diện Đúc lại Truyền Kỳ: Túi B -> Cấp T.Bị -> Truyền Kỳ -> Đúc lại Truyền Kỳ
@@ -225,6 +229,7 @@ class TuLinhConfig:
             click_point=_pt("click_point"),
             confirm_point=_pt("confirm_point"),
             scan_region=_reg("scan_region"),
+            scan_region_client=_pt("scan_region_client"),
             active_item=active,
             auto_next_item=bool(raw.get("auto_next_item", True)),
             auto_open_forge=bool(raw.get("auto_open_forge", True)),
@@ -260,6 +265,7 @@ class TuLinhTab(ttk.Frame):
     _dpi_note = None
     _frida: Optional[FridaTabReader] = None
     _last_frida_key: Optional[str] = None
+    _last_read = None  # FridaItemRead gần nhất, chỉ dùng khi mở cửa sổ vẽ vùng.
     _game_client: Optional[Tuple[int, int, int, int]] = None
 
     def __init__(
@@ -384,10 +390,10 @@ class TuLinhTab(ttk.Frame):
         ttk.Button(f1, text="Chọn điểm", command=self._pick_confirm_pt).grid(row=3, column=2, padx=2)
         ttk.Button(f1, text="Bỏ", width=6, command=self._clear_confirm_pt).grid(row=3, column=3, padx=2)
 
-        ttk.Label(f1, text="Vùng quét Tooltip:").grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Label(f1, text="Vùng OPT dự phòng:").grid(row=4, column=0, sticky="w", pady=2)
         self.lbl_scan_reg = ttk.Label(f1, text="(Tự động cạnh ô món)", foreground="#475569", font=("Consolas", 9))
         self.lbl_scan_reg.grid(row=4, column=1, sticky="w", padx=6)
-        ttk.Button(f1, text="Chọn vùng", command=self._pick_scan_reg).grid(row=4, column=2, padx=2)
+        ttk.Button(f1, text="Vẽ vùng", command=self._pick_scan_reg).grid(row=4, column=2, padx=2)
         ttk.Button(f1, text="Test đọc", command=self._test_ocr).grid(row=4, column=3, padx=2)
 
         opt_r = ttk.Frame(f1)
@@ -812,11 +818,47 @@ class TuLinhTab(ttk.Frame):
         self.sync_ui_to_config()
 
     def _pick_scan_reg(self) -> None:
-        def cb(r) -> None:
-            self.config.scan_region = r
-            self._test_ocr()
+        # Rê vào ô món cho bảng hiện ra, chụp khung game rồi mở cửa sổ vẽ trên ảnh đó.
+        if self.config.current_profile().slot_point is None:
+            messagebox.showwarning("Chưa chọn ô món", "Hãy bấm 'Chọn ô món' trước để tool rê cho bảng thuộc tính hiện ra.")
+            return
+        self._test_ocr(pick_region=True)
 
-        self._pick("region", cb)
+    def _open_region_picker(self, scene, scale, client, guess, opts, problem) -> None:
+        def save(rect) -> None:
+            region = to_client(rect, scale, client)
+            self.config.scan_region = to_ref_region(region, self._find_game_hwnd())
+            self.config.scan_region_client = tuple(client[2:])
+            self._refresh_labels()
+            self.sync_ui_to_config()
+            self._log(f"Đã lưu vùng OPT dự phòng {region[2]}x{region[3]} trong khung game {client[2]}x{client[3]}. "
+                      "Đổi cỡ cửa sổ game thì phải vẽ lại.")
+
+        RegionPicker(self.root, "Vẽ vùng OPT - Tứ Linh", scene, opts, save, guess=guess, problem=problem)
+
+    def _capture_for_region(self, prof):
+        """(ảnh cả khung game lúc bảng hiện, scale, client, khung đoán, OPT, lý do lỗi). Chạy trên luồng worker."""
+        client = self._game_client or get_physical_client_rect(self._find_game_hwnd())
+        if not client:
+            raise ValueError("Không đọc được vùng client game. Hãy mở cửa sổ game và thử lại.")
+        self._last_read = None
+        problem = ""
+        try:
+            self._scan_item_tooltip(prof)
+        except ValueError as exc:
+            problem = str(exc)
+        read = self._last_read
+        if self._stop_event.is_set():
+            return None
+        bounds = (client[0], client[1], client[2] - 1, client[3] - 1)
+        scale = self._tooltip_scale(bounds)
+        scene = scale_image(self._capture(bounds), scale)
+        guess = None
+        if read is not None and read.panel is not None:
+            guess = tuple(round(v * scale) for v in read.panel.crop(client[:2], client[2:]))
+        elif found := find_tooltips(scene):
+            guess = found[0]
+        return scene, scale, client, guess, list(read.item.opts) if read is not None and read.item else [], problem
 
     def _find_game_hwnd(self) -> Optional[int]:
         target = getattr(self, "game_target", None)
@@ -1125,6 +1167,13 @@ class TuLinhTab(ttk.Frame):
             out.append(ln)
         return out
 
+    def _scan_region_problem(self, hwnd) -> str:
+        """Vùng OPT vẽ tay khi khung game cỡ khác: không tự đoán. Vùng lưu từ bản cũ chưa có kích thước thì dùng như cũ."""
+        size, client = self.config.scan_region_client, get_physical_client_rect(hwnd) if hwnd else None
+        if self.config.scan_region is None or size is None or not client or tuple(size) == tuple(client[2:]):
+            return ""
+        return size_changed("Vùng OPT Tứ Linh", size, client[2:])
+
     def _resolve_scan_region(self, slot_point: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int, int, int]]:
         if self.config.scan_region is not None:
             return self._reg(self.config.scan_region)
@@ -1162,6 +1211,7 @@ class TuLinhTab(ttk.Frame):
                              "game dựng lại tooltip. Bấm 'Chọn ô món'. Đã dừng, không bấm Rèn lại.")
         reg = self._resolve_scan_region(prof.slot_point)
         hwnd = self._find_game_hwnd()
+        region_problem = self._scan_region_problem(hwnd)
         if not hwnd:
             raise ValueError("[Frida Tứ Linh] Không thấy cửa sổ game đang chọn. Đã dừng.")
         reader = self._frida_reader()
@@ -1184,7 +1234,19 @@ class TuLinhTab(ttk.Frame):
             if rest is not None:
                 self._move(*rest)
 
+        client = self._game_client or get_physical_client_rect(hwnd)
+
+        def panel_image(panel):
+            x, y, w, h = panel.crop(client[:2], client[2:])
+            if min(w, h) < 20:
+                return False, None
+            bounds = (client[0] + x, client[1] + y, w, h)
+            image = scale_image(self._capture(bounds), self._tooltip_scale(bounds))
+            return filter_green_text(image)[1] > 0, image
+
         def shows_tooltip():
+            if region_problem:
+                return False, None
             if reg is None:
                 return True, Image.new("RGB", (60, 40), (15, 23, 42))
             image = scale_image(self._capture(reg), self._tooltip_scale(reg))
@@ -1198,13 +1260,16 @@ class TuLinhTab(ttk.Frame):
         read = reader.read(hwnd, hover, wait=self._stop_event.wait,
                            parse=lambda records: parse_latest(records, need_skill=False),
                            shows_tooltip=shows_tooltip, previous_key=previous_key, neutral=neutral, guard=guard,
-                           deadline_s=FRIDA_CHANGE_TIMEOUT_S if previous_key is not None else 0.0)
+                           deadline_s=FRIDA_CHANGE_TIMEOUT_S if previous_key is not None else 0.0,
+                           panel_image=panel_image if client else None)
         if read is None:
             return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
+        self._last_read = read
         self._log_from_thread(describe_read(f"Tứ Linh {self._active_item_name()}", read))
         if read.problem or read.item is None:
             raise ValueError(f"[Frida Tứ Linh] {self._active_item_name()}: {read.problem}. "
-                             "Đã dừng an toàn, không bấm Rèn lại.")
+                             "Đã dừng an toàn, không bấm Rèn lại."
+                             + (f" Vùng dự phòng không dùng được: {region_problem}" if region_problem else ""))
         image = read.image if read.image is not None else Image.new("RGB", (60, 40), (15, 23, 42))
         self._last_frida_key = read.item.key
         return self._filter_set_bonus_lines(list(read.item.lines)), image, time.perf_counter() - t0
@@ -1257,7 +1322,7 @@ class TuLinhTab(ttk.Frame):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _test_ocr(self) -> None:
+    def _test_ocr(self, pick_region: bool = False) -> None:
         self.sync_ui_to_config()
         prof = self.config.current_profile()
         if not self.config.scan_region and prof.slot_point is None:
@@ -1268,7 +1333,26 @@ class TuLinhTab(ttk.Frame):
             return
         no_mouse = self.config.no_mouse_mode
 
+        def pick() -> None:
+            shot = error = None
+            try:
+                shot = self._capture_for_region(prof)
+            except Exception as exc:
+                error = str(exc)
+
+            def opened() -> None:
+                if not no_mouse:
+                    self.root.deiconify()
+                if shot is not None:
+                    self._open_region_picker(*shot)
+                elif error:
+                    self._log(f"[Vẽ vùng OPT] {error}")
+                    messagebox.showwarning("Chưa vẽ được vùng OPT", error)
+            self.root.after(0, opened)
+
         def scan() -> None:
+            if pick_region:
+                return pick()
             try:
                 lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
             except ValueError as exc:
@@ -1328,7 +1412,7 @@ class TuLinhTab(ttk.Frame):
 
     def _virtual_hook(self) -> VirtualHoverHook:
         if self._hook is None:
-            self._hook = VirtualHoverHook(self._log_from_thread)
+            self._hook = VirtualHoverHook(self._log_from_thread, sessions=SHARED)
         return self._hook
 
     @contextmanager

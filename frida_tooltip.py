@@ -14,6 +14,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from frida_session import SHARED
+from quantity_source import StopProbe
 from tooltip_text import (SKILL_LINE_RE, STAT_LINE_RE, TooltipTextReader, clean_text, records_for_log,
                           tooltip_log_lines)
 from virtual_hover import window_pid
@@ -174,6 +176,7 @@ class FridaItemRead:
     attempts: list = field(default_factory=list)
     wait_ms: int = 0
     image: object = None
+    panel: object = None  # layout_source.Panel khớp món này; None = xác nhận bằng ảnh.
 
     @property
     def ok(self) -> bool:
@@ -187,12 +190,18 @@ class FridaTabReader:
                  samples_path: Callable[[], object] | None = None):
         self.tab = tab
         self._log = log
-        self._factory = reader_factory or (lambda: TooltipTextReader(log))
+        self._factory = reader_factory or (lambda: TooltipTextReader(log, sessions=SHARED))
         self._reader: Optional[TooltipTextReader] = None
         self._pid_of = pid_of
         self._samples_path = samples_path
         self._lock = threading.Lock()
         self._mark = None  # Trạng thái chuột thật lúc mark(); None = chưa mark.
+        self._layout = None         # LayoutReader mở trên cùng phiên Frida của tab.
+        self._layout_pid = None     # PID đã thử mở; mở không được thì không thử lại tới khi đổi game.
+        self._panel_notes = set()
+        # Chỉ tin khung bảng thuộc tính sau khi chữ trong bảng đã khớp đúng món Lua vừa dựng, trong phiên này.
+        self._panel_proven = False
+        self._owners = {}           # Điểm rê -> (control, hộp) mà game báo khi đọc đúng món ở điểm đó.
         self._always_shown = False  # Vùng quét luôn có chữ xanh: thôi chờ 'tắt' trước lần rê đầu.
 
     def mark(self, cursor: tuple) -> None:
@@ -213,8 +222,84 @@ class FridaTabReader:
                 self._reader = self._factory()
             return self._reader.attach(hwnd)
 
+    def panels(self, hwnd: int):
+        """Bảng thuộc tính game đang vẽ: danh sách Panel (rỗng = không có bảng), None = không hỏi được game."""
+        reader = self._reader
+        if reader is None or not reader.attached or not hasattr(reader, "layout_reader"):
+            return None
+        if self._layout_pid != reader.pid:
+            self._close_layout()
+            self._layout_pid = reader.pid
+            try:
+                self._layout = reader.layout_reader(hwnd).__enter__()
+                self._log(f"[Frida {self.tab}] đọc được khung bảng thuộc tính từ game, SHA-256 {self._layout.digest}.")
+            except Exception as exc:  # Bản game lạ: câu lỗi có SHA-256.
+                self._log(f"[Frida {self.tab}] không lấy được khung bảng thuộc tính từ game: {exc}. "
+                          "Tự tìm bảng trên ảnh, hoặc dùng vùng đã vẽ.")
+        if self._layout is None:
+            return None
+        try:
+            return self._layout.panels()
+        except Exception as exc:
+            if str(exc) not in self._panel_notes:
+                self._panel_notes.add(str(exc))
+                self._log(f"[Frida {self.tab}] chưa đọc được bảng thuộc tính: {exc}")
+            if not isinstance(exc, StopProbe):
+                self._close_layout()
+                self._layout_pid = reader.pid
+            return None
+
+    def _close_layout(self) -> None:
+        layout, self._layout, self._layout_pid = self._layout, None, None
+        self._panel_proven = False
+        self._owners.clear()
+        self._panel_notes.clear()
+        if layout is not None:
+            layout.close()
+
+    def _look(self, hwnd, parse, item, shows_tooltip, panel_image, target=None):
+        """(món đang hiện chưa, ảnh, bảng). Hỏi thẳng game trước; chỉ dùng ảnh khi game chưa trả lời chắc chắn.
+
+        item=None: chỉ hỏi còn bảng của món nào đang mở không.
+        """
+        panels = self.panels(hwnd) if panel_image is not None else None
+        if panels is not None:
+            parsed = [(panel, parse([{"out": panel.text}])) for panel in panels]
+            if item is None:
+                if self._panel_proven:
+                    return any(found is not None for _panel, found in parsed), None, None
+            else:
+                match = next((panel for panel, found in parsed if found == item), None)
+                if match is not None:
+                    drawn, image = panel_image(match)
+                    if drawn:
+                        self._panel_proven = True
+                        self._owners[target] = (match.control, match.dialog)
+                    return drawn, image, match if drawn else None
+                if self._panel_proven:
+                    return False, None, None  # Bảng đang hiện là của món khác, hoặc đã tắt.
+        visible, image = shows_tooltip()
+        return visible, image, None
+
+    def _item_on_panel(self, hwnd, parse, target, wait):
+        """Món đọc từ chính bảng đang hiện khi Lua không dựng chuỗi mới. Phải đúng ô đã đọc trước đó và đứng yên."""
+        owner = self._owners.get(target)
+        if not self._panel_proven or target is None or owner is None or None in owner:
+            return None
+        previous = None
+        for _ in range(2):
+            found = next((item for panel in self.panels(hwnd) or [] if (panel.control, panel.dialog) == owner
+                          and (item := parse([{"out": panel.text}])) is not None), None)
+            if found is None or previous not in (None, found):
+                return None
+            previous = found
+            if wait(STABLE_S):
+                return None
+        return previous
+
     def detach(self, reason: str = "") -> None:
         with self._lock:
+            self._close_layout()
             if self._reader is not None:
                 self._reader.detach(reason)
 
@@ -236,17 +321,24 @@ class FridaTabReader:
              attempts: int = ATTEMPTS, deadline_s: float = 0.0, timeout: float | None = None,
              first_timeout: float | None = None, guard=None, missing: Callable[[list], str] = describe_missing,
              not_closed: Callable[[], None] | None = None,
+             panel_image: Callable[[object], tuple[bool, object]] | None = None,
              clock: Callable[[], float] = time.perf_counter) -> Optional[FridaItemRead]:
         """Rê và đọc một mô tả mới của đúng món. None nếu bị dừng.
 
         shows_tooltip(): (tooltip có hiện trong vùng của tab không, ảnh) sau khi Frida đọc xong.
         previous_key: khóa kết quả trước lần bấm; đọc lại y hệt = kết quả cũ, thử lại tới `deadline_s` rồi báo lỗi.
+        panel_image(panel): (thấy chữ xanh trong khung bảng không, ảnh khung đó); None = tab không dùng khung bảng.
         guard: RealCursorGuard; chuột thật chen vào lúc đọc thì KHÔNG nhận kết quả của lần rê đó.
         """
         mark, self._mark = self._mark, None
         marked = (mark is not None and previous_key is not None and guard is not None and guard.calm_since(mark))
         disturbed = False
         plain_wait = wait
+        target = getattr(guard, "target", None)
+
+        def any_open() -> tuple[bool, object]:
+            return self._look(hwnd, parse, None, shows_tooltip, panel_image)[:2]
+
         if guard is not None:
             wait = guard.watching(wait)
 
@@ -262,7 +354,7 @@ class FridaTabReader:
         first_timeout = FIRST_TIMEOUT_S if first_timeout is None else first_timeout
         start = clock()
         log: list[dict] = []
-        last_item, image, records = None, None, []
+        last_item, image, records, panel = None, None, [], None
         total_wait = 0
         attempt = 0
         problem = ""
@@ -284,8 +376,8 @@ class FridaTabReader:
             # trống) thì GIỮ chuỗi: game có thể vừa dựng muộn sau lần chờ trước (lỗi lần đầu 22/12).
             closed = None
             if neutral is not None and not has_new() and (
-                    attempt > 1 or (not self._always_shown and shows_tooltip()[0])):
-                closed = self._close_tooltip(neutral, shows_tooltip, wait, clock)
+                    attempt > 1 or (not self._always_shown and any_open()[0])):
+                closed = self._close_tooltip(neutral, any_open, wait, clock)
                 if closed is None:
                     return None
                 if closed is False and not_closed is not None:
@@ -299,21 +391,26 @@ class FridaTabReader:
                 return None
             item, records, ms = waited
             total_wait += ms
-            visible, image = shows_tooltip()
+            on_panel = False
+            if item is None and closed is not False:
+                item = self._item_on_panel(hwnd, parse, target, wait)
+                on_panel = item is not None
+            visible, image, panel = self._look(hwnd, parse, item, shows_tooltip, panel_image, target)
             shown_from = clock()
             while item is not None and not visible and clock() - shown_from < VISIBLE_TIMEOUT_S:
                 if wait(0.05):
                     return None
-                visible, image = shows_tooltip()
+                visible, image, panel = self._look(hwnd, parse, item, shows_tooltip, panel_image, target)
             disturbed = guard is not None and guard.disturbed()
             same = item is not None and previous_key is not None and item.key == previous_key
             log.append({"attempt": attempt, "wait_ms": ms, "records": len(records), "complete": item is not None,
                         "tooltip_visible": visible, "same_as_previous": same,
-                        "closed_before": closed, "cleared": clear, "disturbed": disturbed})
+                        "closed_before": closed, "cleared": clear, "disturbed": disturbed,
+                        "frame": "game" if panel is not None else "ảnh", "from_panel": on_panel})
             last_item = item
             if item is not None and visible and not same and not disturbed:
                 problem = self.problem(hwnd)
-                if attempt == 1 and closed is False and not_closed is None:
+                if attempt == 1 and closed is False and not_closed is None and panel is None:
                     self._always_shown = True  # 'Không tắt' mà vẫn đọc được món mới: màu xanh đó không phải tooltip.
                 break
             if attempt >= attempts and clock() - start >= deadline_s:
@@ -332,7 +429,7 @@ class FridaTabReader:
                 break
         if problem and guard is not None:
             problem += f". {guard.describe()}"
-        result = FridaItemRead(last_item, problem, log, total_wait, image)
+        result = FridaItemRead(last_item, problem, log, total_wait, image, panel)
         if problem or self._samples_path is not None:
             self._save_sample(result, records)
         return result

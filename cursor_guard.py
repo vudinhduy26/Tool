@@ -39,6 +39,11 @@ class RealCursorGuard:
         self._hit = False
         self.interrupted = False  # Lần wait_clear() vừa rồi có thấy chuột thật động vào game không.
 
+    @property
+    def target(self) -> Optional[tuple[int, int]]:
+        """Điểm đang rê vào."""
+        return self._target
+
     def _where(self) -> tuple[Optional[tuple[int, int]], bool]:
         try:
             point = tuple(self._cursor())

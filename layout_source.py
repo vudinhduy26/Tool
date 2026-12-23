@@ -469,6 +469,10 @@ class LayoutReader:
         self._script = self._api = None
         self._grids = {}  # (loại, tên túi) -> khung các ô lúc bắt đầu, chỉ để biết điểm đã quét là ô số mấy.
 
+    @property
+    def digest(self):
+        return self._digest
+
     def __enter__(self):
         try:
             self._open()

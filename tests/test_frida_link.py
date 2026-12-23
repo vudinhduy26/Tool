@@ -221,7 +221,7 @@ class F7Tests(unittest.TestCase):
     def test_f7_never_uses_the_retrying_link(self):
         root = Path(fl.__file__).parent
         users = {p.name for p in root.glob("*.py") if "frida_link" in p.read_text(encoding="utf-8")}
-        self.assertEqual(users - {"frida_link.py"}, {"probe_layout.py"})
+        self.assertEqual(users - {"frida_link.py"}, {"probe_layout.py", "probe_panel.py"})
 
     def test_attach_failure_stops_after_one_try(self):
         for on in (True, False):

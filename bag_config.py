@@ -157,6 +157,7 @@ class BagFilterConfig:
     tooltip_width: int = 240
     tooltip_height: int = 460
     tooltip_fixed_region: Optional[Tuple[float, float, float, float]] = None
+    tooltip_fixed_client: Optional[Tuple[int, int]] = None  # Kích thước khung game lúc vẽ vùng cố định.
 
     # Hủy đồ rác
     destroy_btn_point: Optional[Tuple[float, float]] = None
@@ -314,6 +315,8 @@ class BagFilterConfig:
             tooltip_width=max(120, int(raw.get("tooltip_width", 240))),
             tooltip_height=max(120, int(raw.get("tooltip_height", 460))),
             tooltip_fixed_region=_reg("tooltip_fixed_region"),
+            tooltip_fixed_client=(tuple(int(v) for v in drawn) if isinstance(drawn := raw.get("tooltip_fixed_client"), list)
+                                  and len(drawn) == 2 else None),
             destroy_btn_point=_pt("destroy_btn_point"),
             destroy_order=str(raw.get("destroy_order", "btn_then_item")),
             destroy_confirm_point=_pt("destroy_confirm_point"),

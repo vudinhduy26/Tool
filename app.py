@@ -33,16 +33,18 @@ from config import (
 )
 from matcher import EvaluationResult
 from ocr_engine import VietnameseOCREngine
+from region_picker import RegionPicker, to_client
 from screen_selector import ScreenOverlaySelector
 from tu_linh_tab import TuLinhTab
 from virtual_hover import VirtualHoverError, VirtualHoverHook, frida_problem
+from frida_session import SHARED
 from cursor_guard import OFF_GAME, OWNED, STILL, RealCursorGuard, cursor_state
 from bag_cursorless import wgc_problem
 from frida_tooltip import FridaTabReader, describe_missing, describe_read, parse_latest
 from weapon_scan import (
     OPT_COUNT, WeaponEvaluation, WeaponFrameUnavailable, WeaponReading, contains_region, crop_rect,
     StaticGreen, evaluate_weapon_reading, filter_green_text,
-    parse_weapon_skill, recognize_weapon_sect, resolve_weapon_region, same_green_ink,
+    parse_weapon_skill, recognize_weapon_sect, resolve_weapon_region, same_green_ink, size_changed,
     skill_filter_error, weapon_search_region, weapon_skill_rule_warning,
 )
 from weapon_skill_catalog import weapon_skill_catalog
@@ -143,7 +145,7 @@ class AutoTayLuyenApp:
         self._click_count = 0
         self._target_hwnd: Optional[int] = None
         self._window_map: dict[str, int] = {}
-        self._virtual_hover = VirtualHoverHook(self._log_from_thread)
+        self._virtual_hover = VirtualHoverHook(self._log_from_thread, sessions=SHARED)
         self._frida_weapon: Optional[FridaTabReader] = None
         self._hover_mode_before_virtual = "background"
         # Game cả 3 tab điều khiển (chọn PID ở nút 🎮 trên cùng; trống = tự dò như cũ).
@@ -305,10 +307,10 @@ class AutoTayLuyenApp:
         ttk.Button(pos_frame, text="Chọn điểm", command=self._pick_click_point).grid(row=1, column=2, padx=3)
         ttk.Button(pos_frame, text="Test Click", command=self._test_click).grid(row=1, column=3, padx=3)
 
-        ttk.Label(pos_frame, text="Vùng dòng thuộc tính:").grid(row=2, column=0, sticky="w", pady=3)
+        ttk.Label(pos_frame, text="Vùng OPT dự phòng:").grid(row=2, column=0, sticky="w", pady=3)
         self.lbl_scan_reg = ttk.Label(pos_frame, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 10, "bold"))
         self.lbl_scan_reg.grid(row=2, column=1, sticky="w", padx=6)
-        ttk.Button(pos_frame, text="Chọn vùng", command=self._pick_scan_region).grid(row=2, column=2, padx=3)
+        ttk.Button(pos_frame, text="Vẽ vùng", command=self._pick_scan_region).grid(row=2, column=2, padx=3)
         ttk.Button(pos_frame, text="Test đọc", command=self._test_ocr).grid(row=2, column=3, padx=3)
         ttk.Label(pos_frame, text="Biểu tượng vũ khí:").grid(row=3, column=0, sticky="w", pady=3)
         self.lbl_hover_pt = ttk.Label(pos_frame, text="Chưa chọn")
@@ -785,7 +787,7 @@ class AutoTayLuyenApp:
             x, y, w, h = self.config.scan_region
             self.lbl_scan_reg.configure(text=f"X={x}, Y={y}, W={w}, H={h}", foreground="#15803d")
         else:
-            self.lbl_scan_reg.configure(text="Chưa chọn", foreground="#b91c1c")
+            self.lbl_scan_reg.configure(text="Chưa vẽ (không bắt buộc)", foreground="#64748b")
         self.lbl_hover_pt.configure(text="Đã chọn" if self.config.weapon_hover_point else "Chưa chọn")
 
     def _refresh_rules_tree(self) -> None:
@@ -915,23 +917,18 @@ class AutoTayLuyenApp:
     def _pick_scan_region(self) -> None:
         if self._running or self._weapon_testing:
             return
-        self.root.iconify()
-        self.root.after(200, self._do_pick_scan_region)
+        # Rê vào vũ khí cho bảng hiện ra, chụp khung game rồi mở cửa sổ vẽ trên ảnh đó.
+        self._test_ocr(pick_region=True)
 
-    def _do_pick_scan_region(self) -> None:
-        reg = ScreenOverlaySelector(
-            self.root, mode="region",
-            prompt="Khoanh trọn 5 OPT xanh và kỹ năng xanh cuối cùng. Esc để hủy.",
-        ).run()
-        self.root.deiconify()
-        if reg is None:
+    def _open_region_picker(self, reading: WeaponReading, client) -> None:
+        if reading.scene is None:
+            messagebox.showwarning("Chưa vẽ được vùng OPT", reading.issue or "Không chụp được khung game.")
             return
-        try:
-            _hwnd, client = self._weapon_client(self.var_window_title.get().strip())
-            resolve_weapon_region(reg, None, client)
-        except ValueError as exc:
-            messagebox.showwarning("Vùng quét không hợp lệ", str(exc))
-            return
+        RegionPicker(self.root, "Vẽ vùng OPT - Vũ Khí", reading.scene, reading.lines or reading.opts_seen,
+                     lambda rect: self._save_scan_region(to_client(rect, reading.scale, client), client),
+                     guess=reading.selection, problem=reading.issue)
+
+    def _save_scan_region(self, reg, client) -> None:
         old_region = self.config.scan_region, self.config.scan_reference_client
         self.config.scan_region, self.config.scan_reference_client = reg, client
         try:
@@ -941,9 +938,9 @@ class AutoTayLuyenApp:
             self._refresh_pos_labels()
             messagebox.showerror("Không lưu được vùng quét", str(exc))
             return
-        self._log(f"Đã chọn vùng quét: X={reg[0]}, Y={reg[1]}, W={reg[2]}, H={reg[3]}")
-        if self.config.weapon_hover_point is not None:
-            self._test_ocr()
+        self._refresh_pos_labels()
+        self._log(f"Đã lưu vùng OPT dự phòng {reg[2]}x{reg[3]} tại ({reg[0] - client[0]}, {reg[1] - client[1]}) trong khung "
+                  f"game {client[2]}x{client[3]}. Đổi cỡ cửa sổ game thì phải vẽ lại.")
 
     def _pick_weapon_hover(self) -> None:
         if self._running or self._weapon_testing:
@@ -1004,12 +1001,8 @@ class AutoTayLuyenApp:
         return hwnd, client
 
     def _weapon_configured_hwnd(self, cfg: AppConfig) -> int:
-        if cfg.scan_region is None or min(cfg.scan_region[2:]) < 10:
-            raise ValueError("Hãy chọn vùng chứa 5 OPT xanh và kỹ năng cuối.")
         if cfg.weapon_hover_point is None or cfg.weapon_hover_client_size is None:
             raise ValueError("Hãy chọn điểm rê trên biểu tượng vũ khí.")
-        if cfg.scan_reference_client is not None and not contains_region(cfg.scan_reference_client, cfg.scan_region):
-            raise ValueError("Vùng quét nằm ngoài khung game đã lưu. Hãy chọn lại vùng.")
         if not contains_region((0, 0, *cfg.weapon_hover_client_size), (*cfg.weapon_hover_point, 1, 1)):
             raise ValueError("Điểm rê nằm ngoài khung game đã lưu. Hãy chọn lại điểm rê.")
         if cfg.weapon_capture_mode == "wgc":
@@ -1027,14 +1020,25 @@ class AutoTayLuyenApp:
         client = get_client_screen_rect(hwnd)
         if client is None:
             raise ValueError("Game đang thu nhỏ hoặc chưa có khung client hợp lệ.")
-        region = resolve_weapon_region(cfg.scan_region, cfg.scan_reference_client, client)
-        x, y, w, h = client
-        hx, hy = cfg.weapon_hover_point
-        rw, rh = cfg.weapon_hover_client_size
-        hover = (x + round(hx * w / rw), y + round(hy * h / rh))
+        region = (client if self._weapon_region_problem(cfg, client)
+                  else resolve_weapon_region(cfg.scan_region, cfg.scan_reference_client, client))
+        if tuple(cfg.weapon_hover_client_size) != tuple(client[2:]):
+            raise ValueError(size_changed("Điểm rê vũ khí", cfg.weapon_hover_client_size, client[2:]))
+        hover = (client[0] + cfg.weapon_hover_point[0], client[1] + cfg.weapon_hover_point[1])
         if not contains_region(client, (*hover, 1, 1)):
             raise ValueError("Điểm rê nằm ngoài cửa sổ game. Hãy chọn lại.")
         return hwnd, client, region, hover
+
+    @staticmethod
+    def _weapon_region_problem(cfg: AppConfig, client) -> str:
+        """Vì sao không dùng được vùng OPT vẽ tay; rỗng = dùng được. Vùng này chỉ là dự phòng."""
+        if cfg.scan_region is None:
+            return "Chưa vẽ vùng OPT."
+        try:
+            resolve_weapon_region(cfg.scan_region, cfg.scan_reference_client, client)
+        except ValueError as exc:
+            return str(exc)
+        return ""
 
     def _hide_weapon_ui(self) -> None:
         self._weapon_root_state = self.root.state()
@@ -1124,9 +1128,9 @@ class AutoTayLuyenApp:
         if reference is not None:
             if not contains_region(reference, (x, y, 1, 1)):
                 raise ValueError("Điểm bấm nằm ngoài khung game đã lưu. Hãy chọn lại điểm bấm.")
-            rx, ry, rw, rh = reference
-            cx, cy, cw, ch = client
-            x, y = cx + round((x - rx) * cw / rw), cy + round((y - ry) * ch / rh)
+            if tuple(reference[2:]) != tuple(client[2:]):
+                raise ValueError(size_changed("Nút Tẩy Luyện", reference[2:], client[2:]))
+            x, y = x - reference[0] + client[0], y - reference[1] + client[1]
         elif cfg.scan_reference_client is not None and client != cfg.scan_reference_client:
             raise ValueError("Điểm bấm cũ chưa có khung tham chiếu. Hãy chọn lại điểm bấm Tẩy Luyện.")
         point = (x, y)
@@ -1134,7 +1138,8 @@ class AutoTayLuyenApp:
             raise ValueError("Điểm bấm ngoài vùng game hoặc trùng điểm rê. Hãy chọn lại điểm bấm.")
         return point
 
-    def _scan_weapon(self, cfg: AppConfig, target, stop: threading.Event, previous=None, *, wgc=None):
+    def _scan_weapon(self, cfg: AppConfig, target, stop: threading.Event, previous=None, *, wgc=None,
+                     keep_scene=False):
         hwnd, client, region, hover = target
         # Ảnh chụp được đưa về cỡ như khi game ở màn chính; mọi ngưỡng pixel phía sau giữ nguyên.
         scale = tooltip_scale(hwnd)
@@ -1218,7 +1223,7 @@ class AutoTayLuyenApp:
             nonlocal neutral_count
             x, y, w, h = client
             points = [point for point in ((x + 8, y + 8), (x + w // 2, y + 8), (x + 8, y + h // 2))
-                      if not contains_region(region, (*point, 1, 1))] or [(x + 8, y + 8)]
+                      if region == client or not contains_region(region, (*point, 1, 1))] or [(x + 8, y + 8)]
             point = points[neutral_count % len(points)]
             neutral_count += 1
             move_hover(point)
@@ -1227,9 +1232,19 @@ class AutoTayLuyenApp:
         guard = RealCursorGuard(hwnd, rule, target=hover, log=self._log_from_thread) if rule else None
 
         with quick_hover_context() if mode == "quick_restore" else nullcontext():
-            return self._read_weapon_frida(cfg, hwnd, region, hover_weapon, capture, stop, previous, scale,
-                                           neutral=neutral, guard=guard, client=client,
-                                           whole_client=lambda: wgc is not None or not foreground_region_problem(hwnd, client))
+            reading = self._read_weapon_frida(cfg, hwnd, region, hover_weapon, capture, stop, previous, scale,
+                                              neutral=neutral, guard=guard, client=client,
+                                              whole_client=lambda: wgc is not None or not foreground_region_problem(hwnd, client))
+            if keep_scene and reading is not None:
+                # Ảnh cả khung game lúc bảng còn hiện, kể cả khi đọc lỗi, để người dùng vẽ vùng trên đó.
+                bounds = (client[0], client[1], client[2] - 1, client[3] - 1)
+                selection = None
+                if reading.search is not None and reading.detected is not None:
+                    x, y, w, h = reading.detected
+                    selection = (x + round((reading.search[0] - bounds[0]) * scale),
+                                 y + round((reading.search[1] - bounds[1]) * scale), w, h)
+                reading = replace(reading, scene=capture(bounds), selection=selection)
+            return reading
 
     def _weapon_frida_reader(self) -> FridaTabReader:
         if self._frida_weapon is None:
@@ -1257,7 +1272,22 @@ class AutoTayLuyenApp:
             static = self._weapon_static_green = StaticGreen()
         # Bớt 1 px: cửa sổ phóng to có client dài hơn khung ảnh WGC đúng 1 px.
         search = (client[0], client[1], client[2] - 1, client[3] - 1) if client is not None else None
+        region_problem = self._weapon_region_problem(cfg, client) if client is not None else ""
         last = {}
+
+        def panel_image(panel):
+            """Ảnh đúng khung bảng thuộc tính do game cho biết; phải thấy chữ OPT xanh trong đó."""
+            last.clear()
+            x, y, w, h = panel.crop(search[:2], search[2:])
+            if min(w, h) < 20:
+                return False, None
+            bounds = (search[0] + x, search[1] + y, w, h)
+            try:
+                image = capture(bounds)
+            except WeaponFrameUnavailable:
+                return False, None
+            last["found"], last["bounds"] = (0, 0, *image.size), bounds
+            return filter_green_text(image)[1] >= MIN_TOOLTIP_BANDS, image
 
         def shows_tooltip():
             last.clear()
@@ -1269,8 +1299,10 @@ class AutoTayLuyenApp:
                 last["scene"] = scene
                 found = static.new_tooltip(scene)
                 if found is not None:
-                    last["found"] = found
+                    last["found"], last["bounds"] = found, search
                     return True, crop_rect(scene, found)
+            if region_problem:
+                return False, last.get("scene")
             try:
                 image = capture(region)
             except WeaponFrameUnavailable:
@@ -1289,21 +1321,27 @@ class AutoTayLuyenApp:
             shows_tooltip=shows_tooltip, previous_key=(previous.text_key or None) if previous is not None else None,
             neutral=neutral, guard=guard, not_closed=not_closed if search is not None else None,
             missing=lambda records: describe_missing(records, opt_count=OPT_COUNT, need_skill=True),
-            deadline_s=cfg.weapon_change_timeout if previous is not None else 0.0)
+            deadline_s=cfg.weapon_change_timeout if previous is not None else 0.0,
+            panel_image=panel_image if search is not None else None)
         if read is None:
             return None
         self.root.after(0, self._log, describe_read("Vũ Khí", read))
         image = read.image if read.image is not None else blank
         if read.problem or read.item is None:
+            hint = f" Vùng dự phòng không dùng được: {region_problem}" if region_problem and read.item is not None else ""
             return WeaponReading(image, image, [], None, read.wait_ms / 1000,
-                                 issue=f"[Frida] {read.problem}. Đã dừng, không bấm tẩy tiếp.", scale=scale)
-        if "found" in last:
-            self.root.after(0, self._log, f"Tooltip tự tìm thấy trong cửa sổ game: {last['found']}, vùng quét đã chọn {region}.")
+                                 issue=f"[Frida] {read.problem}. Đã dừng, không bấm tẩy tiếp.{hint}", scale=scale,
+                                 opts_seen=read.item.opts if read.item else ())
+        if read.panel is not None:
+            self.root.after(0, self._log, f"Bảng thuộc tính theo game: {last['bounds']} px, đang rê {read.panel.control} "
+                            f"trong {read.panel.dialog}.")
+        elif "found" in last:
+            self.root.after(0, self._log, f"Bảng thuộc tính tự tìm trên ảnh: {last['found']}.")
         skill = parse_weapon_skill(read.item.skill or "")
         issue = "" if skill else f"[Frida] không tách được tên/cấp kỹ năng «{read.item.skill}». Đã dừng."
         return WeaponReading(image, image, list(read.item.opts), skill, read.wait_ms / 1000, issue, scale=scale,
                              text_key=read.item.key, detected=last.get("found"),
-                             search=search if "found" in last else None)
+                             search=last.get("bounds"))
 
     def _log_from_thread(self, msg: str) -> None:
         try:
@@ -1372,10 +1410,11 @@ class AutoTayLuyenApp:
             self._log(f"Test click ({mode}) tại ({x}, {y}) sau 1 giây...")
             self.root.after(1000, test_foreground_click)
 
-    def _test_ocr(self, *, foreground_hover=False, virtual_hover=False) -> None:
+    def _test_ocr(self, *, foreground_hover=False, virtual_hover=False, pick_region=False) -> None:
         if self._running or self._weapon_testing:
             return
-        label = "[Test đọc tiền cảnh]" if foreground_hover else "[Test rê ảo]" if virtual_hover else "[Test đọc]"
+        label = "[Test đọc tiền cảnh]" if foreground_hover else "[Test rê ảo]" if virtual_hover \
+            else "[Vẽ vùng OPT]" if pick_region else "[Test đọc]"
         watch = None
         target = None
         hidden_windows = []
@@ -1422,7 +1461,7 @@ class AutoTayLuyenApp:
             self.lbl_weapon_skill_filter.configure(text=warning, foreground="#b45309")
         self._set_status("Đang chờ game để đọc thử...", "#0369a1")
 
-        def finish(reading=None, error="", region=None) -> None:
+        def finish(reading=None, error="", region=None, client=None) -> None:
             try:
                 if watch is None:
                     self._restore_weapon_ui()
@@ -1468,6 +1507,11 @@ class AutoTayLuyenApp:
             else:
                 self._log(f"{label if foreground_hover or virtual_hover else '[Lỗi đọc]'} {error}")
             self._set_status(error or summary, "#b91c1c" if error else "#15803d")
+            if pick_region:
+                if reading is not None:
+                    self._open_region_picker(reading, client)
+                else:
+                    messagebox.showwarning("Chưa vẽ được vùng OPT", error)
 
         def done(*result) -> None:
             # Gỡ hook trước khi trả nút Test để lượt sau không bị lượt này gỡ nhầm.
@@ -1495,7 +1539,7 @@ class AutoTayLuyenApp:
                     if foreground_hover and wgc is None:
                         raise ValueError("Test rê ngầm tiền cảnh cần Windows Graphics Capture (WGC).")
                     # Mọi nút thử đọc bằng Frida như lúc chạy thật.
-                    reading = self._scan_weapon(cfg, scan_target, stop, wgc=wgc)
+                    reading = self._scan_weapon(cfg, scan_target, stop, wgc=wgc, **({"keep_scene": True} if pick_region else {}))
                     if reading is not None and not stop.is_set():
                         self._check_weapon_view(scan_target[0], scan_target[1], scan_target[2],
                                                 require_foreground=wgc is None)
@@ -1503,7 +1547,7 @@ class AutoTayLuyenApp:
                             wgc.verify()
                 if watch is not None:
                     watch.check()
-                done(reading, "", scan_target[2])
+                done(reading, "", scan_target[2], scan_target[1])
             except Exception as exc:
                 done(None, str(exc))
 

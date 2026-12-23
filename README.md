@@ -21,7 +21,7 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 - Game không hỗ trợ DPI cao nên Windows phóng to cả cửa sổ game theo mức **Scale** (Display settings) của màn hình đang chứa game. Ví dụ màn chính 150%, màn phụ 100%: cùng một game nhưng trên màn phụ chữ tooltip nhỏ hơn 1,5 lần.
 - Tool đưa ảnh tooltip của cả 3 tab về đúng cỡ như khi game nằm trên **màn chính** trước khi tách dòng và OCR (hệ số = DPI màn chính / DPI màn chứa game). Tab Túi B đổi luôn **Rộng/Cao tooltip** và các lề cố định theo hệ số đó. Trên màn chính hệ số luôn là ×1.00, không đổi gì.
 - Nhật ký có dòng `[DPI] màn chứa game=… DPI=… | màn chính DPI=… | game không hỗ trợ DPI, DPI cửa sổ=96 | client=… | hệ số chuẩn hóa tooltip=×…` và `ảnh tooltip W×H px → chuẩn hóa … px`. Nếu vẫn đọc sai, gửi lại các dòng này cùng mức Scale và độ phân giải của từng màn hình.
-- Tab Vũ Khí (F9): kéo game sang màn khác khi đang chạy thì tool không bấm theo tọa độ cũ, chờ game đứng yên 0,6 giây rồi đo lại vùng quét, điểm rê, điểm bấm và đọc lại từ đầu. Tab Túi B và Tứ Linh: khi chạy với chế độ Không chiếm chuột (WGC) hoặc khi Túi B đã khóa vị trí game, tool dừng và báo đổi vị trí; bấm chạy lại sau khi kéo xong.
+- Tab Vũ Khí (F9): kéo game sang màn khác khi đang chạy thì tool không bấm theo tọa độ cũ, chờ game đứng yên 0,6 giây rồi đo lại và đọc lại từ đầu. Nếu khung game đổi kích thước (kể cả do màn kia khác DPI) thì tool dừng và báo chọn lại. Tab Túi B và Tứ Linh: khi chạy với chế độ Không chiếm chuột (WGC) hoặc khi Túi B đã khóa vị trí game, tool dừng và báo đổi vị trí; bấm chạy lại sau khi kéo xong.
 - Nên chọn vùng và điểm (Test đọc, lưới Túi B…) khi game đang ở **màn chính**.
 
 ## 1. Cài đặt lần đầu (cho máy mới)
@@ -166,7 +166,10 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 ## 5. Hướng dẫn Tab 3: Tẩy Luyện Vũ Khí (`F9` / `F10`)
 
 1. Bấm **`Làm mới`** ở ô **`Cửa sổ game:`** và chọn đúng cửa sổ `LouLx Game - VN - ...`.
-2. Bấm **`Chọn điểm`** cho **`Nút Tẩy Luyện`** và **`Chọn vùng`** kéo bọc vùng hiển thị dòng thuộc tính vũ khí.
+2. Bấm **`Chọn điểm`** cho **`Nút Tẩy Luyện`** và **`Chọn điểm rê`** ở giữa biểu tượng vũ khí. Không bắt buộc vẽ vùng OPT.
+   - Với bản game đã hỗ trợ, tool hỏi thẳng game khung bảng thuộc tính mỗi lần đọc. Bản game khác thì tool tự tìm khối OPT trên ảnh. Log ghi SHA-256 của bản game đang chạy.
+   - Chỉ khi hai cách trên không được mới cần **`Vẽ vùng`**: tool rê cho bảng hiện ra, chụp khung game, bạn kéo khung quanh bảng, xem phần cắt và các dòng OPT rồi mới lưu. Vùng cắt mất chữ thì không lưu được.
+   - Đổi kích thước cửa sổ game thì phải chọn lại nút, điểm rê và vùng đã vẽ. Tool dừng và báo, không tự đoán. Chỉ dời cửa sổ thì không cần.
 3. Bấm **`Test đọc`** để kiểm tra độ chính xác.
 4. Cài điều kiện dòng mong muốn ở Mục 2 → bấm **`BẮT ĐẦU (F9)`** (`F10` hoặc `ESC` để dừng).
 
@@ -184,7 +187,7 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 - Máy chưa có `config.json` dùng sẵn **Windows Graphics Capture**. Lần đầu bấm **Test đọc** hoặc **F9**, tool hỏi có bật **Rê ảo** không và nêu rủi ro gắn Frida. Bấm **No** thì dùng **Rê ngầm**. Tool không bao giờ tự bật Rê ảo.
 - **Rê ngầm** chỉ gửi `WM_MOUSEMOVE`, còn game hỏi vị trí chuột thật mỗi khung hình. Chuột thật nằm trong cửa sổ game thì tooltip không mở/tắt theo tool. Vì vậy tool chờ chuột thật ra ngoài cửa sổ game tối đa 10 giây rồi dừng, không bấm tẩy.
 - **Rê ảo** cho phép để yên chuột thật trong game. Chuột thật di chuyển trong game lúc đang đọc thì lần đọc đó bị bỏ và rê lại.
-- Tool tự tìm khối OPT xanh trong cả cửa sổ game để biết tooltip đang hiện hay đã tắt, nên vùng quét chọn hơi lệch vẫn đọc được. Ở kiểu chụp **Màn hình**, nếu có cửa sổ khác che game thì tool chỉ nhìn vùng quét.
+- Tool tự tìm khối OPT xanh trong cả cửa sổ game để biết tooltip đang hiện hay đã tắt, nên không cần vẽ vùng OPT. Ở kiểu chụp **Màn hình**, nếu có cửa sổ khác che game thì tool chỉ nhìn vùng đã vẽ.
 - Khi đọc thiếu, nhật ký ghi thiếu phần nào (ví dụ `OPT xanh mới có 4/5`, `thiếu dòng kỹ năng`), vài chuỗi tooltip gần nhất và chuột thật ở đâu. Chữ chat không được ghi, chỉ đếm số chuỗi.
 
 ### Rê ảo (hook, thử nghiệm)

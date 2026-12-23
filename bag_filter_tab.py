@@ -67,6 +67,8 @@ import scan_only as so
 from bag_counter import BagCounter
 from scan_only import (ScanOnlyBlocked, format_frida_row, format_scan_row, frida_only_decision, frida_read_problem,
                        scan_only_decision, slot_position)
+from region_picker import RegionPicker, to_client
+from weapon_scan import find_tooltips, size_changed
 from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_length, tooltip_scale
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
@@ -1031,6 +1033,9 @@ class BagFilterTab(ttk.Frame):
 
     def _check_coordinates(self, client, fields, *, shop_items=False) -> None:
         monitors = get_monitor_rects()
+        drawn = self.config.tooltip_fixed_client
+        if "tooltip_fixed_region" in fields and drawn is not None and tuple(drawn) != tuple(client[2:]):
+            raise ValueError(size_changed("Vùng Tooltip cố định", drawn, client[2:]))
         for field_name in fields:
             target = getattr(self.config, field_name)
             if target is not None:
@@ -1350,12 +1355,22 @@ class BagFilterTab(ttk.Frame):
         self.root.after(1000, scroll)
 
     def _pick_fixed_tooltip(self) -> None:
-        def cb(r) -> None:
-            self.config.tooltip_fixed_region = r
-            self.var_tooltip_mode.set(TOOLTIP_KEY_TO_LABEL["fixed"])
-            self._log(f"Đã chọn vùng tooltip cố định: {r}")
+        # Rê vào ô #1 cho bảng hiện ra, chụp khung game rồi mở cửa sổ vẽ trên ảnh đó.
+        self._test_first_slot(pick_region=True)
 
-        self._pick_region(cb)
+    def _open_region_picker(self, scene, scale, client, opts) -> None:
+        def save(rect) -> None:
+            region = to_client(rect, scale, client)
+            self.config.tooltip_fixed_region = to_client_coordinates(region, client)
+            self.config.tooltip_fixed_client = tuple(client[2:])
+            self.var_tooltip_mode.set(TOOLTIP_KEY_TO_LABEL["fixed"])
+            self._refresh_labels()
+            self.sync_ui_to_config()
+            self._log(f"Đã lưu vùng tooltip cố định {region[2]}x{region[3]} trong khung game {client[2]}x{client[3]}. "
+                      "Bảng của Túi B dời theo từng ô, nên chỉ dùng chế độ này khi bảng luôn hiện một chỗ.")
+
+        found = find_tooltips(scene)
+        RegionPicker(self.root, "Vẽ vùng tooltip cố định - Túi B", scene, opts, save, guess=found[0] if found else None)
 
     def _pick_destroy_btn(self) -> None:
         self._pick_point(lambda p: setattr(self.config, "destroy_btn_point", p))
@@ -2310,7 +2325,7 @@ class BagFilterTab(ttk.Frame):
         self._log_from_thread(f"{slot} Frida text vs OCR: {comparison}. OCR ({ocr_mode}): " + " ; ".join(ocr_lines))
         return frida_lines, f"{HOOK_SOURCE_LABEL}, OCR lệch chữ"
 
-    def _test_first_slot(self, no_mouse: bool = False) -> None:
+    def _test_first_slot(self, no_mouse: bool = False, *, pick_region: bool = False) -> None:
         self.sync_ui_to_config()
         if not self.config.bag_grid_region:
             messagebox.showwarning("Chưa chọn lưới", "Hãy bấm 'Chọn lưới Túi B' trước.")
@@ -2319,7 +2334,7 @@ class BagFilterTab(ttk.Frame):
         if no_mouse and not self._confirm_no_mouse():
             return
         fields = ["bag_grid_region"]
-        if self.config.tooltip_mode == "fixed":
+        if self.config.tooltip_mode == "fixed" and not pick_region:
             fields.append("tooltip_fixed_region")
         bg = self.config.background_mode or no_mouse
         label = "[Rê ảo ô #1]" if no_mouse else "[Test ô #1]"
@@ -2347,7 +2362,8 @@ class BagFilterTab(ttk.Frame):
             self._check_coordinates(client, fields)
             grid, slots = layout_grid(self, "bag")
             sx, sy = slots[0]
-            tt_reg = self._compute_tooltip_region(sx, sy)
+            # Vẽ vùng thì chụp cả khung game (bớt 1 px như Vũ Khí vì khung WGC có thể hụt 1 px).
+            tt_reg = (*client[:2], client[2] - 1, client[3] - 1) if pick_region else self._compute_tooltip_region(sx, sy)
             self._validate_coordinate("Vùng ảnh Tooltip", tt_reg, client, get_monitor_rects())
             before = np.array(self._grab_tooltip(tt_reg).convert("RGB")) if no_mouse else None
             self.root.after(0, lambda: self._log(f"{label} Rê tại {(sx, sy)} px, lưới={grid} px."))
@@ -2361,6 +2377,16 @@ class BagFilterTab(ttk.Frame):
             if not bg and (actual := get_physical_cursor_pos()) != (sx, sy):
                 raise ValueError(f"Con trỏ đã đổi sang {actual} px sau khi rê tới {(sx, sy)} px. Hãy giữ yên chuột khi test.")
             raw_img = self._grab_tooltip(tt_reg)
+            if pick_region:
+                records = self._text_hook().take().get("records") or [] if self._frida_text_active else []
+                opts = (parse_bag_tooltip(records) or [])[:-1]  # Dòng cuối là kỹ năng.
+
+                def opened() -> None:
+                    if not bg:
+                        self.root.deiconify()
+                    self._open_region_picker(raw_img, self._dpi_scale(), client, opts)
+                self.root.after(0, opened)
+                return
             if before is not None:
                 green, diff = BagFilterTab._tooltip_change(before, raw_img, self.config.tooltip_mode)
                 verdict = ("tooltip ĐÃ hiện/đổi → game nhận rê ảo" if diff >= 3.0

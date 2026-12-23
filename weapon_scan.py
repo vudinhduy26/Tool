@@ -30,18 +30,19 @@ def contains_region(outer: Rect, inner: Rect) -> bool:
     return iw > 0 and ih > 0 and x <= ix and y <= iy and ix + iw <= x + w and iy + ih <= y + h
 
 
+def size_changed(what: str, old, new) -> str:
+    """Giao diện game không co giãn theo tỷ lệ cửa sổ, nên vị trí chọn ở cỡ khác không quy đổi chắc chắn được."""
+    return (f"{what} được chọn khi khung game {old[0]}x{old[1]}, giờ là {new[0]}x{new[1]}. "
+            "Hãy chọn lại, tool không tự đoán vị trí.")
+
+
 def resolve_weapon_region(region: Rect, reference: Rect | None, client: Rect) -> Rect:
     if reference is not None:
         if not contains_region(reference, region):
             raise ValueError("Vùng đã lưu nằm ngoài khung game cũ. Hãy chọn lại.")
-        rx, ry, rw, rh = reference
-        cx, cy, cw, ch = client
-        x, y, w, h = region
-        left = cx + round((x - rx) * cw / rw)
-        top = cy + round((y - ry) * ch / rh)
-        right = cx + round((x + w - rx) * cw / rw)
-        bottom = cy + round((y + h - ry) * ch / rh)
-        region = (left, top, right - left, bottom - top)
+        if tuple(reference[2:]) != tuple(client[2:]):
+            raise ValueError(size_changed("Vùng OPT", reference[2:], client[2:]))
+        region = (region[0] - reference[0] + client[0], region[1] - reference[1] + client[1], *region[2:])
     if min(region[2:]) < 10 or not contains_region(client, region):
         raise ValueError("Vùng OCR phải nằm trọn trong phần hiển thị game. Hãy chọn lại.")
     return region
@@ -176,6 +177,8 @@ class WeaponReading:
     scale: float = 1.0
     # Đọc bằng Frida: khóa nội dung (OPT + kỹ năng) để nhận ra kết quả cũ sau khi bấm; rỗng = OCR.
     text_key: str = ""
+    # OPT Frida đọc được kể cả khi không xác nhận được bảng đang hiện; chỉ để hiện lúc vẽ vùng, không dùng để quyết định.
+    opts_seen: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
