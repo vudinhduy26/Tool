@@ -13,6 +13,8 @@ from typing import Callable, Optional
 
 import win32process
 
+from frida_session import OwnSession, attach_hint
+
 FRIDA_INSTALL_HINT = "Cài bằng: python -m pip install -r requirements-hook.txt (Frida của Python 64-bit gắn được game 32-bit)."
 HOOKED_FUNCTIONS = ("user32!GetCursorPos", "user32!GetActiveWindow", "user32!GetFocus",
                     "user32!GetAsyncKeyState", "user32!GetKeyState", "user32!GetCapture",
@@ -421,7 +423,7 @@ class VirtualHoverHook:
 
     def __init__(self, log: Callable[[str], None], *, frida_loader=load_frida,
                  client_point=default_client_point, send_move=default_send_move,
-                 describe=process_description, pid_of=window_pid, ttl_ms: int = DEFAULT_TTL_MS):
+                 describe=process_description, pid_of=window_pid, ttl_ms: int = DEFAULT_TTL_MS, sessions=None):
         self._log = log
         self._frida_loader = frida_loader
         self._client_point = client_point
@@ -429,6 +431,8 @@ class VirtualHoverHook:
         self._describe = describe
         self._pid_of = pid_of
         self._ttl_ms = int(ttl_ms)
+        self._sessions = sessions or OwnSession()
+        self._watcher = None
         self._lock = threading.RLock()
         self._session = None
         self._script = None
@@ -458,27 +462,35 @@ class VirtualHoverHook:
                 return f"Rê ảo đã gắn sẵn {self._describe(pid)}."
         self.detach("Đổi cửa sổ game.")
         frida = self._frida_loader()
-        session = script = None
+        session = script = watcher = None
         try:
-            session = frida.attach(pid)
+            session = self._sessions.acquire(frida, pid, self._log)
             script = session.create_script(AGENT_SOURCE)
             script.on("message", self._on_message)
             script.load()
-            session.on("detached", lambda reason, *rest: self._on_detached(session, reason, *rest))
+            watcher = lambda reason, *rest: self._on_detached(session, reason, *rest)  # noqa: E731
+            self._sessions.watch(session, watcher)
         except Exception as exc:
-            for cleanup in (getattr(script, "unload", None), getattr(session, "detach", None)):
-                if cleanup is not None:
-                    try:
-                        cleanup()
-                    except Exception:
-                        pass
+            clean = script is None
+            try:
+                if script is not None:
+                    script.unload()
+                    clean = True
+            except Exception:
+                pass
+            try:
+                if session is not None:
+                    self._sessions.release(session, watcher, clean=clean)
+            except Exception:
+                pass
             raise VirtualHoverError(
-                f"Gắn hook vào {self._describe(pid)} thất bại: {type(exc).__name__}: {exc}. "
-                "Có thể thiếu quyền Admin, game đã đóng, hoặc bị phần mềm bảo vệ của game chặn. "
+                f"Gắn hook vào {self._describe(pid)} thất bại: {type(exc).__name__}: {exc}."
+                f"{attach_hint(exc)} Có thể thiếu quyền Admin, game đã đóng, hoặc bị phần mềm bảo vệ của game chặn. "
                 "Giữ kiểu rê cũ."
             ) from exc
         with self._lock:
             self._session, self._script, self._pid, self._hwnd = session, script, pid, int(hwnd)
+            self._watcher = watcher
         message = f"Rê ảo: đã gắn vào {self._describe(pid)}, hook {', '.join(HOOKED_FUNCTIONS)}."
         self._log(message)
         return message
@@ -548,7 +560,7 @@ class VirtualHoverHook:
 
     def detach(self, reason: str = "") -> str:
         with self._lock:
-            session, script, pid = self._session, self._script, self._pid
+            session, script, pid, watcher = self._session, self._script, self._pid, self._watcher
             self._session = self._script = self._pid = self._hwnd = None
         if script is None and session is None:
             return ""
@@ -561,14 +573,16 @@ class VirtualHoverHook:
             stats = dict(api.stats())
         except Exception as exc:
             problems.append(f"tắt vị trí giả: {exc}")
-        for name, action in (("gỡ script", getattr(script, "unload", None)),
-                             ("tách phiên", getattr(session, "detach", None))):
-            if action is None:
-                continue
-            try:
-                action()
-            except Exception as exc:
-                problems.append(f"{name}: {exc}")
+        clean = False
+        try:
+            script.unload()
+            clean = True
+        except Exception as exc:
+            problems.append(f"gỡ script: {exc}")
+        try:
+            self._sessions.release(session, watcher, clean=clean)
+        except Exception as exc:
+            problems.append(f"tách phiên: {exc}")
         why = f" ({reason})" if reason else ""
         hook_error = stats.get("lastError")
         message = (f"Rê ảo: đã gỡ hook khỏi PID={pid}{why}; GetCursorPos giả {stats.get('hits', 0)} lần, "

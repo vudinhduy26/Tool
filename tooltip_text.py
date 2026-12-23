@@ -18,6 +18,8 @@ import threading
 import unicodedata
 from typing import Callable, Iterable, Optional
 
+from frida_session import OwnSession, attach_hint
+from layout_source import LayoutReader
 from quantity_source import QuantityReader
 from virtual_hover import VirtualHoverError, load_frida, process_description, window_pid
 
@@ -320,23 +322,16 @@ def describe_comparison(frida: list[str], ocr: list[str]) -> str:
 
 # ---------------- Phiên hook trong game ----------------
 
-def attach_hint(exc: BaseException) -> str:
-    """Gợi ý cách xử lý cho lỗi gắn đã gặp trên game thật."""
-    if "allocate target memory" in str(exc):
-        # Frida nạp agent vào game bằng một vùng nhớ liền; game 32-bit chạy lâu, gắn/gỡ hook nhiều lần
-        # (mỗi lượt F7 Không chiếm chuột) thì không gian địa chỉ bị chia vụn, không còn chỗ đủ lớn.
-        return (" Game 32-bit không còn vùng nhớ trống đủ lớn để nạp Frida (thường sau nhiều giờ chơi và nhiều lần "
-                "gắn/gỡ hook). Hãy khởi động lại game rồi thử lại.")
-    return ""
-
-
 class TooltipTextReader:
     """Một phiên Frida riêng (không đụng phiên rê ảo) chỉ ghi chuỗi; gắn khi chạy F7, gỡ khi dừng/thoát."""
 
     def __init__(self, log: Callable[[str], None], *, frida_loader=load_frida, pid_of=window_pid,
-                 describe=process_description):
+                 describe=process_description, sessions=None):
         self._log = log
         self._frida_loader = frida_loader
+        self._sessions = sessions or OwnSession()
+        self._watcher = None
+        self._dirty = False  # Có script phụ gỡ lỗi: phải đóng phiên để hết hook.
         self._pid_of = pid_of
         self._describe = describe
         self._lock = threading.RLock()
@@ -366,31 +361,28 @@ class TooltipTextReader:
                 return f"Frida text đã gắn sẵn {self._describe(pid)}."
         self.detach("Đổi cửa sổ game.")
         frida = self._frida_loader()
-        session = script = None
+        session = script = watcher = None
+        self._dirty = False
         try:
-            session = frida.attach(pid)
+            session = self._sessions.acquire(frida, pid, self._log)
             script = session.create_script(AGENT_SOURCE)
             script.on("message", self._on_message)
             script.load()
-            session.on("detached", lambda reason, *rest: self._on_detached(session, reason))
+            watcher = lambda reason, *_rest: self._on_detached(session, reason)  # noqa: E731
+            self._sessions.watch(session, watcher)
             api = getattr(script, "exports_sync", None) or script.exports
             hooked = list(api.hooked())
             problem = api.problem()
             if problem:
                 raise RuntimeError(f"không tìm thấy hàm Lua để hook ({problem}); game có thể đã cập nhật")
         except Exception as exc:
-            for cleanup in (getattr(script, "unload", None), getattr(session, "detach", None)):
-                if cleanup is not None:
-                    try:
-                        cleanup()
-                    except Exception:
-                        pass
+            self._close_session(session, script, watcher)
             raise VirtualHoverError(
                 f"Gắn Frida text vào {self._describe(pid)} thất bại: {type(exc).__name__}: {exc}."
                 f"{attach_hint(exc)} Dùng OCR."
             ) from exc
         with self._lock:
-            self._session, self._script, self._pid = session, script, pid
+            self._session, self._script, self._pid, self._watcher = session, script, pid, watcher
         message = f"Frida text: đã gắn (chỉ đọc) vào {self._describe(pid)}, hook {', '.join(hooked)}."
         self._log(message)
         return message
@@ -415,7 +407,31 @@ class TooltipTextReader:
         with self._lock:
             if self._session is None:
                 raise VirtualHoverError("Frida chưa gắn vào game hoặc đã bị gỡ.")
-            return QuantityReader(self._session, self._pid, hwnd, digest)
+            return QuantityReader(self._session, self._pid, hwnd, digest, unload_failed=self._mark_dirty)
+
+    def layout_reader(self, hwnd: int) -> LayoutReader:
+        """Bộ tìm khung nút và ô dùng chung phiên Frida của PID này. Dùng với `with`."""
+        with self._lock:
+            if self._session is None:
+                raise VirtualHoverError("Frida chưa gắn vào game hoặc đã bị gỡ.")
+            return LayoutReader(self._session, self._pid, hwnd, unload_failed=self._mark_dirty)
+
+    def _mark_dirty(self) -> None:
+        self._dirty = True
+
+    def _close_session(self, session, script, watcher) -> None:
+        clean = script is None
+        try:
+            if script is not None:
+                script.unload()
+                clean = True
+        except Exception:
+            pass
+        try:
+            if session is not None:
+                self._sessions.release(session, watcher, clean=clean and not self._dirty)
+        except Exception:
+            pass
 
     def counter_call(self, name: str, *args):
         """Gọi hàm bộ đếm trong agent (counter_discover/watch/read/stop/problem). Lỗi → {'error': ...}, không ném."""
@@ -427,7 +443,7 @@ class TooltipTextReader:
 
     def detach(self, reason: str = "") -> str:
         with self._lock:
-            session, script, pid = self._session, self._script, self._pid
+            session, script, pid, watcher = self._session, self._script, self._pid, self._watcher
             self._session = self._script = self._pid = None
         if script is None and session is None:
             return ""
@@ -438,12 +454,7 @@ class TooltipTextReader:
             stats = dict(api.stats())
         except Exception:
             pass
-        for action in (getattr(script, "unload", None), getattr(session, "detach", None)):
-            if action is not None:
-                try:
-                    action()
-                except Exception:
-                    pass
+        self._close_session(session, script, watcher)
         why = f" ({reason})" if reason else ""
         message = (f"Frida text: đã gỡ hook khỏi PID={pid}{why}; {stats.get('seq', 0)} lần ghi, "
                    f"lỗi trong hook={stats.get('errors', 0)}"
