@@ -60,7 +60,7 @@ from quantity_source import denied_error, supported_build
 import layout_source as layout
 from frida_session import SHARED
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta, window_pid
-from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, destroy_marker_lines, dump_line,
+from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, bag_conflict, describe_comparison, destroy_marker_lines, dump_line,
                           parse_bag_tooltip, tooltip_lines)
 import scan_only as so
 from bag_counter import BagCounter
@@ -3491,6 +3491,7 @@ class BagFilterTab(ttk.Frame):
     def _wait_frida_tooltip(self, timeout: float) -> Optional[tuple[Optional[list[str]], int, float]]:
         """Chờ tới khi chuỗi Lua cho một tooltip đủ 4 OPT + kỹ năng VÀ giữ nguyên qua FRIDA_STABLE_S.
 
+        Thấy mô tả của hai món khác nhau thì trả ngay không có dòng nào (chờ thêm cũng không phân biệt được).
         Trả (dòng hoặc None nếu hết giờ, số chuỗi đã ghi, ms đã chờ); None nếu bị dừng.
         """
         start = time.perf_counter()
@@ -3501,6 +3502,8 @@ class BagFilterTab(ttk.Frame):
             self._last_frida_records = records
             lines = parse_bag_tooltip(records)
             now = time.perf_counter()
+            if lines is None and bag_conflict(records):
+                return None, len(records), round((now - start) * 1000)
             if lines is not None and lines == seen:
                 if now - since >= so.FRIDA_STABLE_S:
                     return lines, len(records), round((now - start) * 1000)
@@ -3542,6 +3545,7 @@ class BagFilterTab(ttk.Frame):
             self._log_from_thread(f"{slot} ({row['position']}): trống thật (rê thử {read['wait_ms']} ms không có tooltip).")
             return row
         row = frida_only_decision(read["lines"], confirmed=read["confirmed"], attempts=len(read["attempts"]),
+                                  conflict=read.get("conflict", ""),
                                   evaluate=lambda found: self._evaluate_tooltip_lines(found))
         row.update({"slot": idx + 1, "position": slot_position(idx + 1, c.bag_cols),
                     "time": datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3], "point": [sx, sy],
@@ -3562,7 +3566,7 @@ class BagFilterTab(ttk.Frame):
         neutral = (bag_reg[0] + self._px(40), bag_reg[1] - self._px(17))
         slot_start = time.perf_counter()
         attempts: list[dict] = []
-        lines, confirmed, wait_ms, confirm_ms, image = None, False, 0, 0, None
+        lines, confirmed, wait_ms, confirm_ms, image, conflict = None, False, 0, 0, None, ""
         for attempt in range(1, so.MAX_ATTEMPTS + 1):
             if attempt > 1:
                 # Thử lại từ trạng thái không có tooltip: ảnh 'trước' trống nên tooltip mới chắc chắn làm màn hình đổi,
@@ -3584,11 +3588,16 @@ class BagFilterTab(ttk.Frame):
             if screen is None:
                 return None
             confirmed, confirm_ms, image = screen
+            # Xem lại chuỗi sau khi tooltip đã hiện: bảng so sánh với món đang mặc có thể dựng xong sau lần chờ trên.
+            self._last_frida_records = self._text_hook().take().get("records") or self._last_frida_records
+            conflict = bag_conflict(self._last_frida_records)
+            if conflict:
+                lines = None
             same_as_previous = lines is not None and lines == previous
             attempts.append({"attempt": attempt, "wait_ms": wait_ms, "confirm_ms": confirm_ms, "records": n_records,
                              "complete": lines is not None, "screen_changed": confirmed,
-                             "same_as_previous": same_as_previous})
-            if probe and lines is None and not confirmed:
+                             "same_as_previous": same_as_previous, "two_items": bool(conflict)})
+            if probe and lines is None and not confirmed and not conflict:
                 return {"lines": None, "confirmed": False, "image": image, "attempts": attempts, "empty": True,
                         "wait_ms": wait_ms, "confirm_ms": confirm_ms, "retries": 0,
                         "slot_ms": round((time.perf_counter() - slot_start) * 1000)}
@@ -3601,7 +3610,7 @@ class BagFilterTab(ttk.Frame):
                 break
             # Thiếu chuỗi, hoặc màn hình không đổi (tooltip cùng chỗ / chuỗi có thể của ô trước): thử lại cho chắc.
         return {"lines": lines, "confirmed": bool(confirmed and lines is not None), "image": image,
-                "attempts": attempts, "empty": False,
+                "attempts": attempts, "empty": False, "conflict": conflict,
                 "wait_ms": sum(a["wait_ms"] for a in attempts), "confirm_ms": sum(a["confirm_ms"] for a in attempts),
                 "retries": len(attempts) - 1, "slot_ms": round((time.perf_counter() - slot_start) * 1000)}
 
@@ -4174,7 +4183,8 @@ class BagFilterTab(ttk.Frame):
                         guard_problem = self._frida_guard_problem()
                         problem = frida_read_problem(read) or guard_problem
                         if problem:
-                            if read.get("lines") is None and not guard_problem and not suspect:
+                            if (read.get("lines") is None and not read.get("conflict") and not guard_problem
+                                    and not suspect):
                                 # Ô có đồ lúc chụp mà không có tooltip: món có thể vừa biến mất (Hủy trễ). Chỉ coi là
                                 # trống khi ảnh lưới chụp lại xác nhận; còn đồ thì rê lại một lượt, vẫn hụt thì DỪNG.
                                 gone = slot_vanished(idx)

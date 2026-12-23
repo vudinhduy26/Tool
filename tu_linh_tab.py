@@ -1194,6 +1194,7 @@ class TuLinhTab(ttk.Frame):
         read = reader.read(hwnd, hover, wait=self._stop_event.wait,
                            parse=lambda records: parse_latest(records, need_skill=False),
                            shows_tooltip=shows_tooltip, previous_key=previous_key, neutral=neutral,
+                           min_opts=1,  # Món Tứ Linh có thể chỉ có một OPT xanh.
                            deadline_s=FRIDA_CHANGE_TIMEOUT_S if previous_key is not None else 0.0)
         if read is None:
             return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0

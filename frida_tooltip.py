@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from tooltip_text import SKILL_LINE_RE, STAT_LINE_RE, TooltipTextReader, clean_text
+from tooltip_text import SKILL_LINE_RE, STAT_LINE_RE, TooltipTextReader, clean_text, conflict_text, distinct_items
 from virtual_hover import window_pid
 
 _CODE_RE = re.compile(r"\^#?([0-9A-Fa-f]{6})")
@@ -102,6 +102,20 @@ def parse_latest(records: list[dict], **kwargs) -> Optional[TooltipItem]:
     return None
 
 
+def item_conflict(records: list[dict], *, min_opts: int = 2, ignore: Optional[str] = None) -> str:
+    """Khác rỗng khi các chuỗi có mô tả của HAI món khác nhau (thường là bảng so sánh với món đang mặc, dựng SAU món
+    đang rê): không biết chắc chuỗi nào của món cần đọc. Món thiếu dòng/không có kỹ năng vẫn tính.
+
+    min_opts: số OPT xanh tối thiểu để coi một chuỗi là mô tả món. ignore: khóa món đã đọc trước lần bấm.
+    """
+    def key(raw: str) -> Optional[tuple]:
+        item = parse_item(raw)
+        return tuple(item.lines) if item is not None and len(item.opts) >= min_opts else None
+
+    items = [lines for lines in distinct_items(records, key) if "\n".join(lines) != ignore]
+    return conflict_text(items) if len(items) > 1 else ""
+
+
 def wait_for_item(take: Callable[[], dict], parse: Callable[[list], Optional[TooltipItem]], *, timeout: float,
                   wait: Callable[[float], bool], stable: float | None = None, poll: float | None = None,
                   clock: Callable[[], float] = time.perf_counter):
@@ -180,12 +194,13 @@ class FridaTabReader:
              parse: Callable[[list], Optional[TooltipItem]], shows_tooltip: Callable[[], tuple[bool, object]],
              previous_key: Optional[str] = None, neutral: Callable[[], None] | None = None,
              attempts: int = ATTEMPTS, deadline_s: float = 0.0, timeout: float | None = None,
-             first_timeout: float | None = None,
+             first_timeout: float | None = None, min_opts: int = 2,
              clock: Callable[[], float] = time.perf_counter) -> Optional[FridaItemRead]:
         """Rê và đọc một mô tả mới của đúng món. None nếu bị dừng.
 
         shows_tooltip(): (tooltip có hiện trong vùng của tab không, ảnh) sau khi Frida đọc xong.
         previous_key: khóa kết quả trước lần bấm; đọc lại y hệt = kết quả cũ, thử lại tới `deadline_s` rồi báo lỗi.
+        min_opts: xem item_conflict(); hai món khác nhau trong một lần rê thì không nhận món nào.
         """
         timeout = TIMEOUT_S if timeout is None else timeout
         first_timeout = FIRST_TIMEOUT_S if first_timeout is None else first_timeout
@@ -194,7 +209,7 @@ class FridaTabReader:
         last_item, image, records = None, None, []
         total_wait = 0
         attempt = 0
-        problem = ""
+        problem = conflict = ""
         while True:
             attempt += 1
             problem = self.problem(hwnd)
@@ -221,16 +236,24 @@ class FridaTabReader:
             item, records, ms = waited
             total_wait += ms
             visible, image = shows_tooltip()
+            # Xem lại chuỗi sau khi tooltip đã hiện: bảng so sánh có thể dựng xong sau lần chờ trên. Chuỗi cũ còn giữ
+            # (không xóa được) thì món đã đọc trước lần bấm không tính là món thứ hai.
+            records = self._reader.take().get("records") or records
+            conflict = item_conflict(records, min_opts=min_opts, ignore=None if clear else previous_key)
+            if conflict:
+                item = None
             same = item is not None and previous_key is not None and item.key == previous_key
             log.append({"attempt": attempt, "wait_ms": ms, "records": len(records), "complete": item is not None,
                         "tooltip_visible": visible, "same_as_previous": same,
-                        "closed_before": closed, "cleared": clear})
+                        "closed_before": closed, "cleared": clear, "two_items": bool(conflict)})
             last_item = item
             if item is not None and visible and not same:
                 problem = self.problem(hwnd)
                 break
             if attempt >= attempts and clock() - start >= deadline_s:
-                if item is None:
+                if conflict:
+                    problem = f"{conflict} (sau {attempt} lần rê). Hãy cởi món đang mặc cùng loại rồi thử lại"
+                elif item is None:
                     problem = (f"Frida không bắt được tooltip đủ dòng sau {attempt} lần rê "
                                "(thiếu dòng, chuỗi dở dang hoặc game không hiện tooltip)")
                 elif same:
