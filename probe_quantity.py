@@ -6,11 +6,14 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import win32api
 import win32gui
 
+from dpi_scale import measure_game_dpi
 from virtual_hover import load_frida, window_pid
+from win_input import enable_thread_dpi_awareness, hover_client_point
 
 BUILDS = {
     "b6d2116f04da8bdfa1223c9a5d74e8b73142281698d972fca378cbb334b4759f": {
@@ -39,7 +42,9 @@ let samples = new Map(), target = null, blocked = false, rejected = 0;
 // RTTI of numeric/shop dialogs in the pinned build. Never dereference arbitrary class names.
 const builds = __BUILDS__;
 let profile, dialogs;
-let dialogRva = null;
+// Wait for one complete polling interval with a unique candidate before reading text.
+let identified = false, previousHits = 0;
+let dialogRva = null, editHits = 0, pointHits = 0, dialogHits = 0;
 const allowed = new Set(['', '1', '10', '100', '1001']);
 function stop() {
   if (listener) listener.detach();
@@ -49,11 +54,13 @@ function stop() {
 }
 function observe(box, x, y) {
   if (!box.readPointer().equals(main.base.add(profile.edit))) return;
+  editHits++;
   const dlg = box.add(0x10).readPointer();
   const left = dlg.add(0x9c).readS32() + box.add(0x84).readS32();
   const top = dlg.add(0xa0).readS32() + box.add(0x88).readS32();
-  // Only a pointer near the middle of the calibrated ~60 x 24 input.
-  if (x-left < 12 || x-left > 48 || y-top < 3 || y-top > 24) return;
+  // The ~63 x 27 physical input at 150% is ~42 x 18 game units.
+  if (x-left < 12 || x-left > 30 || y-top < 3 || y-top > 15) return;
+  pointHits++;
   const key = dlg.toString() + '/' + box.toString();
   const vt = dlg.readPointer().sub(main.base).toUInt32();
   if (vt >= main.size) throw Error('dialog');
@@ -70,6 +77,8 @@ function observe(box, x, y) {
     rejected++;
     return;
   }
+  dialogHits++;
+  if (!identified) return;
   const buf = box.add(0xb8).readPointer();
   const n = buf.sub(8).readS32();
   if (n < 0 || n > 4 || buf.add(n*2).readU16() !== 0) throw Error('length');
@@ -104,7 +113,10 @@ rpc.exports = {
     timer = setTimeout(stop, 47000);
   },
   take() {
-    const result = {calls, errors, dialogRva, rejected, blocked, samples:Array.from(samples.values()), active:!!listener};
+    if (previousHits > 0 && dialogHits > previousHits && !blocked && !errors) identified = true;
+    previousHits = dialogHits;
+    const result = {calls, editHits, pointHits, dialogHits, errors, dialogRva, rejected,
+                    blocked, samples:Array.from(samples.values()), active:!!listener};
     samples.clear();
     return result;
   },
@@ -148,6 +160,28 @@ def denied_error(exc):
                 hint in str(exc).lower() for hint in ("denied", "permission", "winerror 5", "privilege")))
 
 
+class Geometry(NamedTuple):
+    physical: tuple[int, int]
+    game: tuple[int, int]
+    size: tuple[int, int]
+    monitor_dpi: int
+    window_dpi: int
+
+
+def geometry(hwnd, point):
+    dpi = measure_game_dpi(hwnd)
+    if not dpi or dpi.awareness not in (0, 1, 2) or min(dpi.monitor_dpi, dpi.window_dpi) <= 0:
+        raise StopProbe("Không xác định được DPI. Không nhập số.")
+    physical = win32gui.ScreenToClient(hwnd, point)
+    # Convert the origin and the point separately via Windows, including on secondary displays.
+    game = hover_client_point(hwnd, point)
+    size = win32gui.GetClientRect(hwnd)[2:]
+    ratio = 1 if dpi.awareness == 2 else dpi.window_dpi / dpi.monitor_dpi
+    if any(abs(px * ratio - unit) > 1.1 for px, unit in zip(physical, game)):
+        raise StopProbe("Quy đổi tọa độ không khớp DPI. Không nhập số.")
+    return Geometry(physical, game, size, dpi.monitor_dpi, dpi.window_dpi)
+
+
 def choose(pid):
     print("Chỉ dò hộp Mua đã mở. Không nhấn Enter, Mua hoặc F7.")
     print("Đưa chuột vào GIỮA ô số lượng đúng cửa sổ và giữ yên.", flush=True)
@@ -162,71 +196,105 @@ def choose(pid):
     selected = window_pid(hwnd)
     if pid is not None and selected != pid:
         raise StopProbe("PID không khớp. Chưa gắn Frida.")
-    xy = win32gui.ScreenToClient(hwnd, point)
+    pos = geometry(hwnd, point)
     digest = identify(selected)
     if digest not in BUILDS:
         raise StopProbe(f"PID {selected} chạy xajh.exe chưa hỗ trợ SHA-256 {digest}. Chưa gắn Frida.")
     label = BUILDS[digest]["label"]
     # MB_YESNO | MB_DEFBUTTON2 | MB_TOPMOST. No Enter required in game.
-    prompt = (f"{label} • xajh.exe • {digest[:12]}\nPID {selected}, HWND {hwnd}, vị trí ô {xy}.\n"
+    prompt = (f"{label} • xajh.exe • {digest[:12]}\nPID {selected}, HWND {hwnd}, ô {pos.physical} px → {pos.game} trong game.\n"
               "Bạn vừa trỏ đúng GIỮA ô số lượng trên hộp Mua Túi B?\n"
               "Chọn Yes để dò 45 giây. Nếu không chắc, chọn No.\n"
-              "Chỉ tự đổi SL khi đã thấy ĐANG DÒ. Không Enter/Mua.")
+              "Chỉ đổi SL khi thấy ĐÃ NHẬN Ô. Không Enter/Mua.")
     if ctypes.windll.user32.MessageBoxW(None, prompt, "Thử SL 32", 0x40104) != 6:
         raise StopProbe("Đã dừng trước khi gắn Frida.")
-    return selected, hwnd, xy, digest
+    return selected, hwnd, pos, digest
 
 
-def verify(pid, hwnd, xy):
+def verify(pid, hwnd, pos):
     if window_pid(hwnd) != pid:
         raise StopProbe("PID cửa sổ đã đổi. Đã dừng.")
     if (win32gui.GetClassName(hwnd) != CLASS
             or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)):
         raise StopProbe("Mất cửa sổ game đã chọn.")
-    _, _, width, height = win32gui.GetClientRect(hwnd)
-    if not (0 <= xy[0] < width and 0 <= xy[1] < height):
-        raise StopProbe("Điểm đã chọn nằm ngoài cửa sổ.")
+    point = win32gui.ClientToScreen(hwnd, pos.physical)
+    if geometry(hwnd, point) != pos:
+        raise StopProbe("Vùng game hoặc DPI thay đổi. Dừng nhập.")
 
 
-def collect(api, pid, hwnd, xy, log, digest):
-    verify(pid, hwnd, xy)
+def missing_reason(data):
+    if not data["calls"]:
+        return "Chưa thấy Render"
+    if not data["editHits"]:
+        return "Render chưa khớp loại AUIEditBox"
+    if not data["pointHits"]:
+        return "Đã thấy AUIEditBox nhưng không khớp điểm SL"
+    if not data["dialogHits"]:
+        return "Điểm khớp nhưng chưa xác nhận được loại hộp thoại"
+    return "Chưa có hai mẫu SL ổn định"
+
+
+def collect(api, pid, hwnd, pos, log, digest):
+    verify(pid, hwnd, pos)
     try:
-        api.start(*xy, digest)
+        api.start(*pos.game, digest)
     except Exception as exc:
         if 'Sai bản Render' in str(exc):
             raise StopProbe("Tệp đúng SHA-256 nhưng chữ ký Render trong bộ nhớ khác. Không dò.") from exc
         raise
     try:
-        print("ĐANG DÒ 45 giây. Tự đổi SL: trống, 10, 100, 1001, 10. Không Enter/Mua.")
+        print("ĐANG KIỂM TRA Ô. Giữ nguyên SL, chưa nhập số.")
         print("Dừng sớm bằng Ctrl+C tại cửa sổ này.", flush=True)
         count = 0
+        ready = False
+        misses = 0
+        previous = None
+        last_seq = 0
+        key = None
         until = time.monotonic() + 45
-        for _ in range(180):
+        for poll in range(180):
             if time.monotonic() >= until:
                 break
             time.sleep(0.25)
-            verify(pid, hwnd, xy)
+            verify(pid, hwnd, pos)
             data = api.take()
             if data["blocked"]:
                 raise StopProbe("Nhiều ô hoặc ô thay đổi. Đã dừng.")
             groups = data["samples"]
             if len(groups) > 1 or any(len(group) > 2 for group in groups):
                 raise StopProbe("Mẫu không rõ nguồn.")
+            current = None
             for group in groups:
                 for row in group:
+                    if row["seq"] <= last_seq or (key is not None and row["key"] != key):
+                        raise StopProbe("Đổi ô hoặc mẫu cũ. Dừng nhập.")
+                    key, last_seq = row["key"], row["seq"]
                     if row["text"] not in ("", "1", "10", "100", "1001"):
                         raise StopProbe("Giá trị ngoài danh sách thử.")
+                if group and all(row["text"] == group[0]["text"] for row in group):
+                    current = group[0]["text"]
                 count += len(group)
             print(json.dumps(data), file=log, flush=True)
-            if not data["active"]:
-                break
+            if not data["active"] or data["errors"]:
+                raise StopProbe("Mất nguồn hoặc lỗi đọc ô. Dừng nhập.")
+            if not ready:
+                if current is not None and current == previous:
+                    ready = True
+                    print("ĐÃ NHẬN Ô. Tự đổi SL: trống, 10, 100, 1001, 10. Không Enter/Mua.", flush=True)
+                elif poll >= 11:
+                    raise StopProbe(missing_reason(data) + ". Không nhập số. Gửi log này.")
+                previous = current
+            else:
+                misses = 0 if groups and groups[0] else misses + 1
+                if misses >= 12:
+                    raise StopProbe("Mất mẫu ô SL trong 3 giây. Dừng nhập.")
         return count
     finally:
         api.stop()
 
 
-def run(pid, hwnd, xy, log, digest):
-    verify(pid, hwnd, xy)
+def run(pid, hwnd, pos, log, digest):
+    verify(pid, hwnd, pos)
     session = load_frida().attach(pid)
     try:
         script = session.create_script(SOURCE)
@@ -242,7 +310,7 @@ def run(pid, hwnd, xy, log, digest):
         print(json.dumps(dict(frida_pid=info["pid"], frida_build=actual)), file=log, flush=True)
         if actual != digest or actual not in BUILDS:
             raise StopProbe(f"SHA-256 của tiến trình khác bản đã chọn: {actual}. Không dò.")
-        return collect(api, pid, hwnd, xy, log, digest)
+        return collect(api, pid, hwnd, pos, log, digest)
     finally:
         session.detach()
 
@@ -252,12 +320,16 @@ def main():
     parser.add_argument("pid", type=int, nargs="?")
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
-    ctypes.windll.user32.SetProcessDPIAware()
+    try:
+        enable_thread_dpi_awareness()
+    except Exception:
+        print("Không bật được đo tọa độ theo DPI màn hình. Không nhập số.")
+        return 1
     if args.offline:
         print("OFFLINE OK", sys.executable, load_frida().__version__)
         return 0
     try:
-        pid, hwnd, xy, digest = choose(args.pid)
+        pid, hwnd, pos, digest = choose(args.pid)
     except (StopProbe, KeyboardInterrupt) as exc:
         print(str(exc) or "Đã dừng.")
         return 1
@@ -270,9 +342,10 @@ def main():
     out = out.with_name(f"{out.name}_{time.time_ns()}.jsonl")
     with out.open("x", encoding="utf8") as log:
         print("Log:", out, flush=True)
-        print(json.dumps(dict(pid=pid, hwnd=hwnd, xy=xy, build=digest, profile=BUILDS[digest]["label"])), file=log, flush=True)
+        print(json.dumps(dict(pid=pid, hwnd=hwnd, build=digest,
+                              profile=BUILDS[digest]["label"], **pos._asdict())), file=log, flush=True)
         try:
-            count = run(pid, hwnd, xy, log, digest)
+            count = run(pid, hwnd, pos, log, digest)
             status = f"ĐÃ GHI LOG. Số mẫu ứng viên: {count}."
             if not count:
                 status += " Chưa đọc được ô SL."

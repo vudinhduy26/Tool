@@ -5,7 +5,8 @@
    giữ yên không click. Đừng để console che ô. Hộp xác nhận hiện bản game, PID và đầu SHA-256.
    Với bản LouLx đã thử ngày 23/12, chọn **Yes** khi thấy **TNGH_FREE** và **c6d8bec44f69**
    trên đúng cửa sổ (PID có thể đổi). Chọn **No** nếu không chắc.
-3. Khi thấy **ĐANG DÒ**, tự click vào ô SL, xóa trống rồi nhập lần lượt **10 → 100 → 1001 → 10**.
+3. Giữ nguyên SL. Nếu sau khoảng 3 giây bản dò báo dừng, gửi log luôn, **không nhập lại**.
+   Chỉ khi thấy **ĐÃ NHẬN Ô** mới tự click vào ô SL, xóa trống rồi nhập **10 → 100 → 1001 → 10**.
    Giữ mỗi số và mỗi lần trống khoảng 3 giây. Xóa hết trước khi nhập số tiếp theo.
    Không di chuyển cửa sổ, không mở ô khác. Nếu số tự đổi, ghi lại giá trị thực nhìn thấy.
 4. Đợi 45 giây hoặc nhấn **Ctrl+C trong cửa sổ dò** để dừng sớm. Sau **ĐÃ DỪNG** mới tự bấm
@@ -28,6 +29,14 @@ SHA-256 do Python tính từ đường dẫn Frida trả về. Agent kiểm tra 
 | --- | --- | --- | --- | --- | --- |
 | TNGH | 0x10856dc | 0xbab100 | 0xb84b10 | 0xb85fc0 | 0xbafcf0 |
 | TNGH_FREE | 0xedaed4 | 0xab3450 | 0xabbb30 | 0xabcf90 | 0xab80f0 |
+
+Điểm con trỏ và gốc vùng game được Windows đổi riêng từ pixel màn hình sang đơn vị của
+cửa sổ game rồi trừ nhau. Ví dụ ở 144/96 DPI, (726, 460) px trong client tương ứng khoảng
+(484, 307) trong game. Nhật ký ghi physical, game, size, monitor_dpi, window_dpi.
+Bộ đếm tích lũy calls → editHits → pointHits → dialogHits lần lượt cho biết số lần gọi
+Render, đúng loại AUIEditBox, trùng vùng giữa ô và đúng lớp hộp thoại được phép.
+Chỉ đọc chữ sau khi nhận diện duy nhất qua hai đợt. Chỉ mời nhập khi hai đợt tiếp theo
+có cùng giá trị từ cùng đối tượng, số thứ tự mẫu tăng. Đây là bước dò, chưa xác nhận focus.
 
 Cả hai bản cộng vị trí dialog vào tọa độ ô. Hàm so sánh dùng chuỗi tại +0xb8 và
 độ dài tại con trỏ chuỗi trừ 8. Đây là ứng viên, chưa biết có cập nhật theo mỗi lần gõ.
