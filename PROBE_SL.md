@@ -1,8 +1,10 @@
-﻿# Thử SL 32 trên hộp Mua đã mở
+# Thử SL 32 trên hộp Mua đã mở
 
 1. Đóng tool auto. Tự mở hộp Mua Túi B, để rõ ô số lượng. **Không nhấn Enter, F7 hay Mua.**
 2. Nhấp đúp **ThuSL32.bat**. Trong 8 giây đưa chuột vào giữa ô số lượng đúng cửa sổ game,
-   giữ yên không click. Kiểm tra PID ở hộp xác nhận. Chọn **Yes** nếu đúng, **No** nếu không chắc.
+   giữ yên không click. Đừng để console che ô. Hộp xác nhận hiện bản game, PID và đầu SHA-256.
+   Với bản LouLx đã thử ngày 23/12, chọn **Yes** khi thấy **TNGH_FREE** và **c6d8bec44f69**
+   trên đúng cửa sổ (PID có thể đổi). Chọn **No** nếu không chắc.
 3. Khi thấy **ĐANG DÒ**, tự click vào ô SL, xóa trống rồi nhập lần lượt **10 → 100 → 1001 → 10**.
    Giữ mỗi số và mỗi lần trống khoảng 3 giây. Xóa hết trước khi nhập số tiếp theo.
    Không di chuyển cửa sổ, không mở ô khác. Nếu số tự đổi, ghi lại giá trị thực nhìn thấy.
@@ -18,11 +20,17 @@ tối đa 180 đợt. Agent có hẹn giờ tự tháo hook sau 47 giây nếu c
 
 ## Nguồn và giới hạn
 
-Chỉ hỗ trợ bản x86 có SHA-256 ghi ở probe_quantity.py. Từ RTTI AUIEditBox,
-vtable RVA 0x10856dc, slot 8 trỏ tới Render RVA 0xbab100 có tham chiếu thông báo lỗi
-AUIEditBox::Render(). Hàm tính vị trí 0xb84b10 cộng tọa độ ô với vị trí dialog.
-Hàm 0xb85fc0 so sánh từng ký tự 16 bit với chuỗi tại +0xb8. Hàm 0xbafcf0
-đọc độ dài tại con trỏ chuỗi trừ 8. Đây là ứng viên, chưa biết có cập nhật theo mỗi lần gõ.
+Hai bản x86 có danh sách SHA-256 và RVA riêng trong probe_quantity.py. Trước khi gắn Frida,
+launcher kiểm tra tệp xajh.exe của PID dưới chuột. Sau khi gắn, kiểm tra lại PID, tên tệp và
+SHA-256 do Python tính từ đường dẫn Frida trả về. Agent kiểm tra slot 8 và chữ ký Render.
+
+| Bản | AUIEditBox vtable | Render | Vị trí ô | So sánh UTF-16 | Đọc độ dài |
+| --- | --- | --- | --- | --- | --- |
+| TNGH | 0x10856dc | 0xbab100 | 0xb84b10 | 0xb85fc0 | 0xbafcf0 |
+| TNGH_FREE | 0xedaed4 | 0xab3450 | 0xabbb30 | 0xabcf90 | 0xab80f0 |
+
+Cả hai bản cộng vị trí dialog vào tọa độ ô. Hàm so sánh dùng chuỗi tại +0xb8 và
+độ dài tại con trỏ chuỗi trừ 8. Đây là ứng viên, chưa biết có cập nhật theo mỗi lần gõ.
 
 Chỉ đọc ứng viên ở tâm ô được chủ xác nhận, giới hạn lớp dialog số/cửa hàng bằng RVA của
 vtable theo RTTI bản game này. Lớp lạ chỉ tăng rejected và ghi dialogRva để đối chiếu,
