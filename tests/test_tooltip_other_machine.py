@@ -6,6 +6,7 @@ import json
 import tempfile
 import threading
 import unittest
+from itertools import repeat
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -19,7 +20,7 @@ import scan_only as so
 from app import AutoTayLuyenApp
 from config import AppConfig, WeaponSkillFilter
 from tooltip_text import dump_line, records_for_log, tooltip_log_lines
-from wgc_capture import WgcCaptureError, WgcWindowCapture, WindowGeometry, _crop_box, _FrameSizeChanged
+from wgc_capture import WgcCaptureError, WgcWindowCapture, WindowGeometry, WindowGeometryChanged, _crop_box, _FrameSizeChanged
 
 
 def weapon(value, skill="[Hoa Sơn]Hữu Phong+1"):
@@ -508,14 +509,14 @@ class BagTests(unittest.TestCase):
 
 
 class WgcResizeTests(unittest.TestCase):
-    def grab(self, results):
+    def grab(self, results, verify=None):
         import time
         frame = Mock()
         frame.content_size = SimpleNamespace(width=100, height=80)
         pool, resize = Mock(), Mock()
         pool.try_get_next_frame.return_value = frame
         capture = WgcWindowCapture(1, Mock(), threading.Event(), pool, None, None, None, resize)
-        capture.verify = Mock()
+        capture.verify = Mock(side_effect=verify)
         capture._read_bitmap = Mock(side_effect=results)
 
         def now(_self=None):
@@ -523,7 +524,8 @@ class WgcResizeTests(unittest.TestCase):
             return SimpleNamespace(days=0, seconds=us // 1_000_000, microseconds=us % 1_000_000)
 
         type(frame).system_relative_time = property(now)
-        with patch("wgc_capture._crop_box", return_value=(0, 0, 10, 10)):
+        with patch("wgc_capture._crop_box", return_value=(0, 0, 10, 10)), patch("wgc_capture.write_log") as self.log:
+            self.resize, self.reads = resize, capture._read_bitmap
             return resize, capture.grab((0, 0, 10, 10), threading.Event())
 
     def bitmap(self, surface, content):
@@ -593,8 +595,40 @@ class WgcResizeTests(unittest.TestCase):
         resize, got = self.grab([_FrameSizeChanged("cỡ"), image])
         resize.assert_called_once_with((100, 80))
         self.assertIs(got, image)
-        with self.assertRaises(WgcCaptureError):
-            self.grab([_FrameSizeChanged("cỡ")] * 3)
+        with self.assertRaisesRegex(WgcCaptureError, "Đã thử 3 lượt"):
+            self.grab(repeat(_FrameSizeChanged("cỡ")))
+        self.assertLessEqual(self.reads.call_count, 9)
+
+    def test_final_failure_logs_what_is_needed_to_diagnose_another_machine(self):
+        with self.assertRaises(WgcCaptureError) as caught:
+            self.grab(repeat(_FrameSizeChanged("cỡ")))
+        self.log.assert_called_once()
+        for part in ("Windows ", "build ", "cỡ khung (100, 80)", "cỡ bề mặt", "bộ đệm", "DWM", "GetWindowRect", "client", "[DPI]"):
+            self.assertIn(part, self.log.call_args.args[1])
+            self.assertIn(part, str(caught.exception))
+
+    def test_black_frame_is_retried_and_window_change_is_not(self):
+        black, image = Image.new("RGB", (10, 10)), Image.new("RGB", (10, 10), "white")
+        self.assertIs(self.grab([black, image])[1], image)
+        with self.assertRaises(WindowGeometryChanged):
+            self.grab([image], verify=[None, WindowGeometryChanged("đổi cỡ")])
+        self.assertEqual(self.reads.call_count, 1)
+        self.log.assert_not_called()
+
+    def test_frame_one_pixel_off_keeps_the_top_left_corner(self):
+        """Lệch 1 px giữa DWM và khung ảnh: chưa gặp thật trên máy này nên chỉ giả lập."""
+        for client in ((0, 23, 1366, 705), (0, 23, 2560, 1017), (300, 150, 1600, 900)):
+            x, y, w, h = client
+            geometry = WindowGeometry((1, 2), client, (x - 1, y - 23, w + 2, h + 24), (x - 8, y - 23, w + 16, h + 31))
+            for dw, dh in ((0, 0), (1, 0), (0, 1), (-1, 0), (0, -1), (-1, -1), (1, 1)):
+                with self.subTest(client=client, off=(dw, dh)):
+                    box = _crop_box(geometry, (w + 2 + dw, h + 24 + dh), client)
+                    self.assertEqual(box[:2], (1, 23))
+                    self.assertLessEqual(max(w - (box[2] - box[0]), h - (box[3] - box[1])), 1)
+                    self.assertEqual(_crop_box(geometry, (w + 2 + dw, h + 24 + dh), (x + 50, y + 60, 70, 80)), (51, 83, 121, 163))
+            for off in ((3, 0), (0, -3)):
+                with self.assertRaises(WgcCaptureError):
+                    _crop_box(geometry, (w + 2 + off[0], h + 24 + off[1]), client)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,8 @@ nhìn bằng mắt: --nguyen-lieu 229173/10. Tham số này chỉ có ở lệnh
 --mon là món chủ cho phép đúc, đúng như bước xem trước in ra; OPT trong game khác thì không bấm lần nào.
 Có --bam-that thì xem trước, chờ 5 giây rồi bấm, trong cùng một phiên Frida; xem trước không đạt điều kiện thì không bấm.
 Vũ Khí: bấm F9 của tool, chỉ nút Đúc lại của bảng Đúc lại Thần Khí, tối đa 3 lần, không mua/hủy/chuyển món nào.
-Túi B: xem thu_tui_b.py. Mua một lượt 5 món, chỉ hủy hoặc chuyển đúng 5 món đó.
+Túi B: xem thu_tui_b.py. Mua một lượt 5 món, chỉ hủy hoặc chuyển đúng 5 món đó. --tiep-tuc <thư mục kết quả của lượt đã
+mua>: không mua, chỉ xử lý nốt đúng các món lượt đó đã đọc mà chưa hủy/chuyển.
 Cấu hình được chép từ thư mục tool chính sang thư mục kết quả rồi đọc bản chép; bản gốc không bao giờ bị ghi.
 Dừng: Ctrl+C, F12, F8, F10 hoặc Esc. Lệnh không tự nâng quyền.
 Kết quả: logs/ThuThat/<giờ chạy>_<phần>/ketqua.txt, nhatky.txt, mon.jsonl và ảnh cửa sổ game trước, sau mỗi lần bấm.
@@ -25,6 +26,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from kiem_tra_doc import Report, close_hooks, open_app
+from layout_source import held_title
 from thu_tui_b import BagTrial
 
 FLAG = "--thu"
@@ -68,6 +70,8 @@ def parse_args(argv):
     parser.add_argument("--mon", dest="item", default="", help="món được phép đúc: 'OPT 1; OPT 2; [Phái]Kỹ năng+1'")
     parser.add_argument("--nguyen-lieu", dest="material", default="",
                         help="'đang có/cần' chủ nhìn thấy trên bảng, chỉ dùng khi Frida và OCR đều không đọc được")
+    parser.add_argument("--tiep-tuc", dest="resume", type=Path,
+                        help="tui-b: thư mục kết quả của lượt đã mua; xử lý nốt đúng các món đó, KHÔNG mua thêm")
     parser.add_argument("--bam-that", dest="real", action="store_true")
     args = parser.parse_args(argv)
     args.name = unicodedata.normalize("NFC", args.name).strip()
@@ -80,6 +84,8 @@ def parse_args(argv):
         if args.part != "vu-khi" or not match or int(match[2]) <= 0:
             parser.error("--nguyen-lieu chỉ dùng cho vu-khi, dạng <đang có>/<cần>, ví dụ 229173/10")
         args.material = int(match[1]), int(match[2])
+    if args.resume and args.part != "tui-b":
+        parser.error("--tiep-tuc chỉ dùng cho tui-b")
     if args.pid <= 0:
         parser.error("PID không hợp lệ")
     return args
@@ -129,9 +135,17 @@ class Guard:
             raise Refused(f"Nhân vật trên cửa sổ là {character_of(title) or 'không rõ'!r} (tiêu đề {title!r}), "
                           f"không phải {self.name!r}.")
 
-    def dialogs(self, snapshot, expected=()) -> None:
-        """Lần đầu ghi các hộp đang mở; sau đó hộp nào mới hiện mà không nằm trong `expected` thì từ chối."""
-        names = {d["name"] or d["id"] for d in snapshot.dialogs if d["layer"]}
+    def dialogs(self, snapshot, expected=(), holding=None) -> None:
+        """Lần đầu ghi các hộp đang mở; sau đó hộp nào mới hiện mà không nằm trong `expected` thì từ chối.
+
+        holding: ô mà bước này vừa nhấc món lên. Chuột cầm món của ô khác, hay cầm món lúc không nhấc, đều từ chối.
+        """
+        held = snapshot.held()
+        if held is not None and held != holding:
+            raise Refused(f"Chuột đang dính món của {held_title(held)}"
+                          + (f", không phải {held_title(holding)}." if holding else " ngoài lúc chuyển hoặc hủy món. "
+                             "Hãy bấm trái vào đúng ô đó để đặt món về chỗ cũ."))
+        names = {d["name"] or d["id"] for d in snapshot.dialogs if d["layer"] and d["kind"] != "drag"}
         boxes = sorted(n for n in names if n.startswith(("Game_", "Win_Message")) and n not in expected)
         if boxes:
             raise Refused(f"Game đang hiện hộp hỏi {', '.join(boxes)}.")
@@ -452,7 +466,7 @@ def run(app_module, args) -> int:
         setattr(type(app.config), name, lambda self, *_a, **_kw: None)
     type(app.bag_tab.config).save = lambda self, *_a, **_kw: None
     trial = (WeaponTrial(app_module, app, guard, report, args.item, args.material) if kind is WeaponTrial
-             else BagTrial(app, guard, report, refused=Refused))
+             else BagTrial(app, guard, report, refused=Refused, resume=args.resume))
     remove_keys = listen_for_stop(guard)
     start = time.perf_counter()
 

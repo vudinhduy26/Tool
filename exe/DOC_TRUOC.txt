@@ -28,3 +28,5 @@ TNGH-Tool ban EXE (Windows 10/11 64-bit, khong can cai Python)
    .\TNGH-Thu.exe --thu tui-b --pid <PID> --nhan-vat '66B' --cau-hinh '<thu muc tool chinh>'
    Lenh tren chi xem truoc. Mua, huy, chuyen that thi them  --bam-that
    Ket qua: logs\ThuThat\<gio chay>_tui-b_...\ketqua.txt.
+   Luot truoc da mua ma dung giua chung: them  --tiep-tuc '<thu muc ket qua cua luot do>'  de xu ly not dung cac mon do.
+   Che do nay KHONG mua, khong can mo Shop J, va dung neu khong tim lai du cac mon theo OPT trong mon.jsonl.

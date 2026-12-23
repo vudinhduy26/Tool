@@ -10,7 +10,7 @@ from PIL import Image
 import bag_cursorless as bc
 import virtual_hover as vh
 from bag_config import BagFilterConfig
-from bag_filter_tab import BagFilterTab, GameWindowError
+from bag_filter_tab import WGC_STALL_RETRIES, BagFilterTab, GameWindowError
 from test_virtual_hover import FakeFrida
 from wgc_capture import WgcCaptureError
 
@@ -108,11 +108,11 @@ class WgcStallTests(unittest.TestCase):
         tab._cursorless = Mock(hwnd=HWND)
         tab._wgc = Mock()
         image = Image.new("RGB", (3, 4))
-        tab._wgc.grab.side_effect = [WgcCaptureError("WGC: hết thời gian chờ frame mới")] * 3 + [image]
+        tab._wgc.grab.side_effect = [WgcCaptureError("WGC: hết thời gian chờ frame mới")] * WGC_STALL_RETRIES + [image]
         with patch("bag_filter_tab.win32gui.IsWindow", return_value=True), \
                 patch("bag_filter_tab.win32gui.IsIconic", return_value=False):
             self.assertIs(tab._grab_wgc((1, 2, 3, 4)), image)
-        self.assertEqual(tab._wgc.grab.call_count, 4)
+        self.assertEqual(tab._wgc.grab.call_count, WGC_STALL_RETRIES + 1)
         stall_logs = [c.args[0] for c in tab._log.call_args_list if "chưa vẽ frame mới" in c.args[0]]
         self.assertEqual(len(stall_logs), 1)
 

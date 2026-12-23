@@ -61,6 +61,10 @@ function dialog(d, manager) {
     0x38: host, 0x4c: name(d.name), 0x80: d.layer ? 1 : 0, 0x94: 1, 0x98: d.scale, 0x9c: d.pos[0], 0xa0: d.pos[1],
     0xa4: d.size[0], 0xa8: d.size[1], 0xac: d.base[0], 0xb0: d.base[1], 0x1c4: d.image ? 1 : 0,
     0x24c: chain(d.controls.map(c => control(c, p)).reverse(), 8, 4) });
+  if (d.kind === 'drag') {
+    const from = d.held && scene.dialogs.find(o => o.name === d.held.dialog).controls.find(c => c.name === d.held.control);
+    mem.set(p + 0x28c, from ? Number(from.id) : 0);
+  }
   for (const [n, off] of Object.entries(members[d.kind] || {})) mem.set(p + off, Number(d.members[n]));
   return p;
 }
@@ -128,6 +132,9 @@ async function shot(change, ...managers) {
   out.unreadable = await shot(() => mem.delete(last + 0x9c), GAME, TOP);
   const item = scene.dialogs.find(d => d.kind === 'artifact').controls.find(c => c.name === 'Img_Item');
   out.badMaterial = await shot(() => mem.set(mem.get(Number(item.id) + 0xb8) - 8, 99999), GAME, TOP);
+  const drag = Number(scene.dialogs.find(d => d.kind === 'drag').id);
+  out.dragEmpty = await shot(() => mem.set(drag + 0x28c, 0), GAME, TOP);
+  out.dragBad = await shot(() => mem.set(drag + 0x28c, 0x777), GAME, TOP);
   out.badName = await shot(() => mem.delete(mem.get(last + 0x4c)), GAME, TOP);
   out.loop = await shot(() => { const n = mem.get(GAME + 0x90); mem.set(n, n); }, GAME, TOP);
   out.badPanel = await shot(() => { tamper = dlg => mem.set(dlg + 0x39c, 99); }, GAME, TOP);

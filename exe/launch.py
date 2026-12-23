@@ -122,7 +122,7 @@ def main() -> None:
         trial = thu_that.parse_args(sys.argv[1:])
         for name in ("TNGH_SCAN_ONLY", "TNGH_NO_BUY"):  # Xem trước thì khóa cả hai ngay từ lúc nạp app.
             os.environ[name] = "0" if trial.real else "1"
-        os.environ["TNGH_NO_BUY"] = "1" if trial.part == "vu-khi" else os.environ["TNGH_NO_BUY"]
+        os.environ["TNGH_NO_BUY"] = "1" if trial.part == "vu-khi" or trial.resume else os.environ["TNGH_NO_BUY"]
     if CHECK_READ:
         os.environ["TNGH_SCAN_ONLY"] = os.environ["TNGH_NO_BUY"] = "1"  # Trước khi nạp app.
         import kiem_tra_doc

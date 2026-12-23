@@ -6,11 +6,17 @@ _handle_good_item. Không chạy vòng _auto_loop, vì vòng đó lọc cả mó
 Món cũ và món mới phân biệt theo ô: ô có đồ trước khi mua là ô cũ. Sau khi mua phải có thêm đúng 5 ô, 'Dùng' tăng đúng 5, và
 bảng của mọi món cũ còn y nguyên; khác một điểm là dừng, không hủy. Mỗi bước chỉ được bấm các nút trong danh sách của bước
 đó, mỗi nút một số lần cố định, nên ô cũ, nút Mua lần hai, Sắp xếp, lăn chuột và chuột phải đều bị từ chối.
+
+Chuột cầm món (hộp DragDrop) chỉ được chấp nhận từ lúc bước đó nhấc món tới lúc bấm hủy hoặc thả, và phải là món của đúng ô
+vừa nhấc. Chạy tiếp (resume): không mua, các món cần xử lý lấy từ mon.jsonl của lượt đã mua và phải tìm lại đủ theo OPT.
 """
 from __future__ import annotations
 
+import json
 import re
 import time
+from collections import Counter
+from pathlib import Path
 
 import layout_source as layout
 from kiem_tra_doc import CURSORLESS_NAMES
@@ -37,17 +43,31 @@ def describe_bag_filter(c) -> str:
     return text
 
 
+def pending_items(source: Path) -> list[list[str]]:
+    """Các món lượt trước đã đọc mà chưa hủy, chưa chuyển, theo mon.jsonl trong thư mục kết quả của lượt đó."""
+    path = source / "mon.jsonl" if source.is_dir() else source
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    items = {row["slot"]: row["lines"] for row in rows if row["step"] == "đọc"}
+    for row in rows:
+        if row["step"] == "đã xử lý":
+            del items[row["slot"]]
+    if not 1 <= len(items) <= QTY or not all(len(lines) >= 2 and all(lines) for lines in items.values()):
+        raise ValueError(f"{path} có {len(items)} món chưa xử lý, cần 1 đến {QTY} món đọc đủ dòng.")
+    return list(items.values())
+
+
 class BagTrial:
     CONFIG = "bag_config.json"
     TITLE = "Túi B"
     TOTAL_S, HARD_S = 100.0, 120.0
     ALLOW = ("click", "drag", "key", "clear_number", "type_digits", "_press", "_key", "_activate", "set_key")
 
-    def __init__(self, app, guard, report, *, refused):
+    def __init__(self, app, guard, report, *, refused, resume=None):
         self.app, self.tab, self.guard, self.report, self.Refused = app, app.bag_tab, guard, report, refused
         self.clicks, self.armed, self.reason, self.done = 0, False, "", False
         self.items: dict[int, dict] = {}
         self.budget: dict = {}
+        self.resume, self.pending, self.source, self.stuck = resume, None, None, ""
 
     def configure(self, path):
         c = type(self.tab.config).load(path)
@@ -58,10 +78,13 @@ class BagTrial:
         c.no_mouse_mode = c.frida_text_mode = c.frida_layout_mode = c.scan_only = True  # arm() mới mở khóa bấm.
         c.frida_text_compare = c.auto_arrange_windows = c.buy_toggle_j = c.beep_on_match = c.save_match_screenshot = False
         c.buy_qty_value, c.max_batches = QTY, 1
+        if self.resume:
+            self.pending = pending_items(self.resume)
+            c.auto_buy_enabled = False
         self.tab.config = c
         if problem := self.tab._layout_start_problem():
             raise self.Refused(problem)
-        self.shop = self.tab._current_shop_target()
+        self.shop = None if self.pending else self.tab._current_shop_target()
         return c
 
     # ---- đọc game ----
@@ -155,7 +178,7 @@ class BagTrial:
         self.region, self.points = layout.bounds(frames), [f.center for f in frames]
         frames = tab._layout.cells("keep", tab._layout_wait, c.keep_layout_bag)
         self.keep_region, self.keep_points = layout.bounds(frames), [f.center for f in frames]
-        buy = tab._layout.point(self.shop, tab._layout_wait)
+        buy = self.shop and tab._layout.point(self.shop, tab._layout_wait)
         tab._layout.point(layout.DESTROY, tab._layout_wait)
         self.old = self._filled()
         self._wait(SETTLE_S)
@@ -167,10 +190,11 @@ class BagTrial:
             raise self.Refused(f"'Dùng' đọc được {self.usage and f'{self.usage[0]}/{self.usage[1]}'}, nhưng thấy {len(self.old)} "
                                "ô có đồ trong phần đang hiện. Hãy cuộn túi lên đầu và bấm Sắp xếp rồi chạy lại.")
         free = len(self.points) - len(self.old)
-        if free < QTY or self.usage[1] - self.usage[0] < QTY:
+        if self.pending:
+            self._find_pending()
+        elif free < QTY or self.usage[1] - self.usage[0] < QTY:
             raise self.Refused(f"Túi B chỉ thấy {free} ô trống, cần ít nhất {QTY}.")
         self.old_items = self._old_items()
-        item = c.shop_items[c.current_shop_index]
         keep = self._keep_cell()
         note(f"Nhân vật: {guard.name}, PID {guard.pid}")
         note(f"Túi B: Dùng {self.usage[0]}/{self.usage[1]}, {free} ô trống đang hiện. Món cũ, sẽ không bấm vào:")
@@ -179,9 +203,36 @@ class BagTrial:
             self.report.row(step="món cũ", slot=i + 1, name=self._name(parts), parts=parts)
         if not self.old:
             note("  không có")
-        note(f"Sẽ mua: một lượt {QTY} món {item.name!r}, nút Mua số {item.slot} của Shop J ở {buy} px.")
+        if self.pending:
+            note(f"Chạy tiếp {self.resume}: KHÔNG MUA. Tìm lại đủ {len(self.new)} món đã mua:")
+            for i in self.new:
+                ev = tab._evaluate_tooltip_lines(self.found[i])
+                note(f"  ô #{i + 1}: {'; '.join(self.found[i])} → {'ĐẠT, sẽ chuyển' if ev.is_match else 'không đạt, sẽ hủy'}")
+        else:
+            item = c.shop_items[c.current_shop_index]
+            note(f"Sẽ mua: một lượt {QTY} món {item.name!r}, nút Mua số {item.slot} của Shop J ở {buy} px.")
         note(f"Bộ lọc: {describe_bag_filter(c)}")
-        note(f"Món đạt: chuyển vào {c.keep_layout_bag}, bắt đầu từ ô #{keep + 1}. Món không đạt: hủy. Chỉ xử lý {QTY} món vừa mua.")
+        note(f"Món đạt: chuyển vào {c.keep_layout_bag}, bắt đầu từ ô #{keep + 1}. Món không đạt: hủy. Chỉ xử lý "
+             f"{len(self.new) if self.pending else QTY} món {'nêu trên' if self.pending else 'vừa mua'}.")
+
+    def _find_pending(self) -> None:
+        """Tách các món của lượt trước khỏi món cũ theo OPT. Thiếu, thừa hay trùng món khác đều dừng."""
+        self.found = {}
+        for i in sorted(self.old):
+            parts = self._board(self.points[i])
+            self.found[i] = parts and next((read for _i, text in parts if (read := bag_item_lines(text))), None)
+        self._park()
+        wanted = Counter(map(tuple, self.pending))
+        cells = [i for i, lines in self.found.items() if lines and tuple(lines) in wanted]
+        seen = Counter(tuple(self.found[i]) for i in cells)
+        if seen != wanted:
+            missing = ["; ".join(lines) for lines in wanted - seen]
+            extra = ["; ".join(lines) for lines in seen - wanted]
+            raise self.Refused("Món trong Túi B khác danh sách của lượt trước. "
+                               + (f"Không thấy: {' | '.join(missing)}. " if missing else "")
+                               + (f"Có thêm món giống hệt nên không phân biệt được: {' | '.join(extra)}." if extra else ""))
+        self.new = cells
+        self.old -= set(cells)
 
     def _picture(self):
         return self.tab._grab_region(tuple(self.tab._game_geometry()[1]))
@@ -217,13 +268,14 @@ class BagTrial:
             raise self.Refused("Chuột thật đang ở trên game.")
         names = []
         snap = self.tab._layout.snapshot()
+        picked = self.source and self.budget.get(self.source) == 0  # Bước này đã bấm nhấc món.
         for want in wants:
             target = want if not isinstance(want, tuple) else next(
                 (t for t in self.budget if isinstance(t, layout.Target) and snap.frame(t).contains(want)), None)
             if not self.budget.get(target):
                 raise self.Refused(f"Bước {self.step} không được phép {action} {want}.")
             names.append(target)
-        self._check_boxes(names, snap)
+        self._check_boxes(names, snap, layout.cell_key(self.source) if picked else None)
         number = self.clicks + 1
         label = " → ".join("Enter" if n == VK_RETURN else str(n) for n in names)
         self.report.image(f"lan_{number:02d}_truoc", self._picture())
@@ -238,15 +290,24 @@ class BagTrial:
         self.report.image(f"lan_{number:02d}_sau", self._picture())
         return result
 
-    def _check_boxes(self, names, snap) -> None:
-        """Trước Enter phải thấy đúng hộp hỏi bỏ món; trước các nút khác không được có hộp hỏi nào."""
+    def _check_boxes(self, names, snap, holding) -> None:
+        """Trước Enter phải thấy đúng hộp hỏi bỏ món; trước các nút khác không được có hộp hỏi nào.
+
+        holding: ô vừa nhấc trong bước này. Nút Hủy và ô thả chỉ được bấm khi chuột đang cầm đúng món của ô đó.
+        """
+        end = time.perf_counter() + BOX_S
         if VK_RETURN not in names:
             inside = layout.CONFIRM in names or layout.QUANTITY in names or any(isinstance(n, str) for n in names)
-            self.guard.dialogs(snap, {POPUP} if inside else ())
+            self.guard.dialogs(snap, {POPUP} if inside else (), holding)
+            while holding and snap.held() is None:
+                if time.perf_counter() > end:
+                    raise self.Refused(f"Đã bấm {layout.held_title(holding)} nhưng chuột không cầm món nào.")
+                self._wait(0.1)
+                snap = self.tab._layout.snapshot()
+                self.guard.dialogs(snap, (), holding)
             return
-        end = time.perf_counter() + BOX_S
         while True:
-            self.guard.dialogs(snap, {DROP_BOX})
+            self.guard.dialogs(snap, {DROP_BOX}, holding)
             if any(d["layer"] and d["name"] == DROP_BOX for d in snap.dialogs):
                 return
             if time.perf_counter() > end:
@@ -254,21 +315,25 @@ class BagTrial:
             self._wait(0.1)
             snap = self.tab._layout.snapshot()
 
-    def _allow(self, step: str, budget: dict) -> None:
-        self.step, self.budget = step, budget
+    def _allow(self, step: str, budget: dict, source=None) -> None:
+        self.step, self.budget, self.source = step, budget, source
 
     # ---- chạy thật ----
 
     def run(self) -> None:
-        self.buy()
+        if self.pending:
+            if self._filled() != self.old | set(self.new) or self._used() != self.usage:
+                raise self.Refused("Túi B vừa đổi so với lúc xem trước. Chưa bấm gì.")
+        else:
+            self.buy()
         self.read_new()
         for i in sorted(self.items, key=lambda i: not self.items[i]["match"]):  # Cất món đạt trước rồi mới hủy.
             (self.keep if self.items[i]["match"] else self.destroy)(i)
         self._check_old("Sau khi xong")
         kept = sum(item["match"] for item in self.items.values())
-        self._expect_used(self.usage[0], "lúc xong")
+        self._expect_used(len(self.old), "lúc xong")
         self.done = True
-        self.reason = f"xong: giữ {kept}, hủy {QTY - kept}; {len(self.old)} món cũ còn nguyên"
+        self.reason = f"xong: giữ {kept}, hủy {len(self.items) - kept}; {len(self.old)} món cũ còn nguyên"
 
     def buy(self) -> None:
         if self._filled() != self.old or self._used() != self.usage:
@@ -302,6 +367,8 @@ class BagTrial:
             problem = frida_read_problem(read) or ("" if read["game_board"] else "không theo bảng của game")
             if problem:
                 raise self.Refused(f"Món mới ở ô #{i + 1} đọc không chắc: {problem}.")
+            if self.pending and read["lines"] != self.found[i]:
+                raise self.Refused(f"Món ở ô #{i + 1} khác lúc xem trước. Chưa bấm gì.")
             previous = read["lines"]
             ev = self.tab._evaluate_tooltip_lines(read["lines"])
             self.items[i] = {"lines": read["lines"], "match": ev.is_match, "ev": ev, "image": read["image"],
@@ -321,11 +388,11 @@ class BagTrial:
         """Chờ đúng ô này trống, mọi ô khác giữ nguyên."""
         left = self.old | {n for n in self.items if self.items[n]["end"] == "chưa xử lý" and n != i}
         end = time.perf_counter() + GONE_S
-        while (filled := self._filled()) != left:
+        while (filled := self._filled()) != left or self.tab._layout.snapshot().held() is not None:
             if not left <= filled:
                 raise self.Refused(f"Ô {', '.join(f'#{n + 1}' for n in sorted(left - filled))} vừa trống ngoài ý muốn.")
             if time.perf_counter() > end:
-                raise self.Refused(f"Ô #{i + 1} chưa trống sau {GONE_S:g} giây.")
+                raise self.Refused(f"Ô #{i + 1} chưa trống hoặc chuột còn cầm món sau {GONE_S:g} giây.")
             self._wait(0.2)
 
     def keep(self, i: int) -> None:
@@ -334,24 +401,45 @@ class BagTrial:
         self._park()  # Bảng của món đang rê có thể vẽ đè lên Túi Đế Vương trong ảnh.
         self._wait(SETTLE_S)
         self._allow(f"chuyển ô #{i + 1} vào Đế Vương ô #{k + 1}",
-                    {layout.bag_cell(i): 1, layout.keep_cell(c.keep_layout_bag, k): 2})  # 2: thả lại khi món còn trên chuột.
+                    {layout.bag_cell(i): 1, layout.keep_cell(c.keep_layout_bag, k): 2},  # 2: thả lại khi món còn trên chuột.
+                    layout.bag_cell(i))
         self.tab._handle_good_item(i, *self.points[i], item["image"], item["ev"], [self.keep_points[k]])
         self._allow("kiểm tra", {})
         if self.guard.stopped.is_set() and not self.guard.reason:
-            raise self.Refused(f"Món đạt ở ô #{i + 1} chưa chuyển được; món có thể đang dính trên chuột, hãy tự thả lại vào túi.")
+            raise self.Refused(f"Món đạt ở ô #{i + 1} chưa chuyển được.")
         self._gone(i)
         parts = self._board(self.keep_points[k])
         if not parts or not any(bag_item_lines(text) == item["lines"] for _i, text in parts):
             raise self.Refused(f"Ô #{k + 1} của Túi Đế Vương không hiện đúng món vừa chuyển.")
-        item["end"] = f"đã chuyển vào Đế Vương ô #{k + 1}"
+        self._finish(i, f"đã chuyển vào Đế Vương ô #{k + 1}")
 
     def destroy(self, i: int) -> None:
         self._recheck(i)
-        self._allow(f"hủy ô #{i + 1}", {layout.bag_cell(i): 1, layout.DESTROY: 1, VK_RETURN: 1})
+        self._allow(f"hủy ô #{i + 1}", {layout.bag_cell(i): 1, layout.DESTROY: 1, VK_RETURN: 1}, layout.bag_cell(i))
         self.tab._perform_destroy_slot(*self.points[i])
         self._allow("kiểm tra", {})
         self._gone(i)
-        self.items[i]["end"] = "đã hủy"
+        self._finish(i, "đã hủy")
+
+    def _finish(self, i: int, end: str) -> None:
+        self.items[i]["end"] = end
+        self.report.row(step="đã xử lý", slot=i + 1, end=end)
+
+    def _name_stuck(self) -> None:
+        """Dừng giữa chừng: nói rõ món nào còn dính trên chuột để người chơi đặt lại."""
+        try:
+            held = self.tab._layout.snapshot().held()
+        except Exception as exc:
+            if self.source and self.budget.get(self.source) == 0:
+                self.stuck = f"Không đọc được chuột có còn cầm món của {self.source} hay không ({exc}). Hãy nhìn trong game."
+        else:
+            if held is not None:
+                item = next((v for i, v in self.items.items() if layout.cell_key(layout.bag_cell(i)) == held), None)
+                self.stuck = (f"ĐANG DÍNH TRÊN CHUỘT: món của {layout.held_title(held)}"
+                              + (f" ({'; '.join(item['lines'])})" if item else "")
+                              + ". Bấm trái vào đúng ô đó trong game để đặt món về chỗ cũ.")
+        if self.stuck:
+            self.report.note(self.stuck)
 
     # ---- gọi từ thu_that.run ----
 
@@ -363,11 +451,16 @@ class BagTrial:
             if real:
                 pause()
                 self.arm()
-                self.run()
+                try:
+                    self.run()
+                except Exception:
+                    self._name_stuck()
+                    raise
         return False
 
     def summary(self) -> tuple[str, str]:
         lines = [f"đã thao tác {self.clicks} lần"]
         lines += [f"ô #{i + 1}: {'; '.join(item['lines'])} → {'ĐẠT' if item['match'] else 'không đạt'}, {item['end']}"
                   for i, item in sorted(self.items.items())]
-        return "XONG" if self.done else "DỪNG GIỮA CHỪNG", ". ".join(lines) + f". Lý do dừng: {self.reason or 'không rõ'}"
+        return "XONG" if self.done else "DỪNG GIỮA CHỪNG", ". ".join(lines) + f". Lý do dừng: {self.reason or 'không rõ'}" + (
+            f" {self.stuck}" if self.stuck else "")

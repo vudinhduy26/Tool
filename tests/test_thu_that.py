@@ -183,13 +183,19 @@ class RuleTests(unittest.TestCase):
 
     def test_hidden_boxes_do_not_count(self):
         guard = trial.Guard(5, "Nhên", Mock(), title_of=lambda _h: NEN, pid_of=lambda h: h)
-        def snap(*names, layer=True):
-            return SimpleNamespace(dialogs=[{"name": n, "id": "0x1", "layer": layer} for n in names])
+        def snap(*names, layer=True, held=None):
+            return SimpleNamespace(dialogs=[{"name": n, "id": "0x1", "kind": None, "layer": layer} for n in names],
+                                   held=lambda: held)
         guard.dialogs(snap("Win_Main"))
         guard.dialogs(snap("Game_Quit", layer=False))
         guard.dialogs(snap("Game_DropItem"), expected={"Game_DropItem"})
         with self.assertRaisesRegex(trial.Refused, "Win_La"):
             guard.dialogs(snap("Win_Main", "Win_La"))
+        cell = ("Win_Inventory", "Item_00")
+        guard.dialogs(snap("Win_Main", held=cell), holding=cell)
+        for holding in (None, ("Win_Inventory", "Item_01"), ("Win_InventoryExtra1", "Item_00")):
+            with self.assertRaisesRegex(trial.Refused, "món của ô #1 Túi B"):
+                guard.dialogs(snap("Win_Main", held=cell), holding=holding)
 
 
 if __name__ == "__main__":

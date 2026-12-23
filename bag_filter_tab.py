@@ -124,8 +124,8 @@ class GameWindowError(ValueError):
     """Game mất cửa sổ, bị thu nhỏ hoặc không chụp được: phải dừng, không đoán tiếp."""
 
 
-# Game khựng (đổi cảnh, lag) thì WGC chờ frame mới thêm bấy nhiêu lần (~0.85s mỗi lần) trước khi dừng.
-WGC_STALL_RETRIES = 4
+# Game khựng (đổi cảnh, lag) thì WGC chờ frame mới thêm bấy nhiêu lần (mỗi lần 3 lượt ~0.85s trong grab) trước khi dừng.
+WGC_STALL_RETRIES = 1
 # Sau một click Sắp xếp ngầm, đọc lại lưới tối đa bấy nhiêu giây (mỗi lần cách nhau SORT_CONFIRM_POLL).
 SORT_CONFIRM_SECONDS = 2.0
 SORT_CONFIRM_POLL = 0.25
@@ -2187,7 +2187,18 @@ class BagFilterTab(ttk.Frame):
             try:
                 yield
             finally:
+                if note := self._held_note():
+                    self._log_from_thread(f"⚠ {label} {note}")
                 self._layout = self._boards = None
+
+    def _held_note(self) -> str:
+        """Món còn dính trên chuột lúc này, để người chơi đặt lại đúng chỗ. Rỗng: không cầm món, hoặc không hỏi được game."""
+        try:
+            held = self._layout.snapshot().held()
+        except Exception:
+            return ""
+        return "" if held is None else (f"Chuột trong game còn dính món của {layout.held_title(held)}. "
+                                        "Bấm trái vào đúng ô đó để đặt món về chỗ cũ.")
 
     @contextmanager
     def _board_session(self, label: str):

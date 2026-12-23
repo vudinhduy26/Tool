@@ -31,6 +31,15 @@ CASES = {
     "Đế Vương đầy": (0, [], [], "không còn ô trống"),
     "chuột trên game": (0, [], [], "Chuột thật"),
     "không chuyển món": (0, [], [], "không chuyển sang Túi Đế Vương"),
+    "chuột dính sẵn": (0, [], [], "Chuột đang dính món của ô #1 Túi B ngoài lúc"),
+    "cầm món khác": (1, [], [], "Chuột đang dính món của ô #7 Túi B, không phải ô #"),
+    "không nhấc được": (1, [], [], "chuột không cầm món nào"),
+    "không thả được": (1, [], [], "ĐANG DÍNH TRÊN CHUỘT: món của ô #"),
+    "phím dừng khi cầm": (1, [], [], "ĐANG DÍNH TRÊN CHUỘT: món của ô #"),
+    "tiếp tục": (0, ["mới 0", "mới 2", "mới 3", "mới 4"], ["mới 1"], "giữ 1, hủy 4; 2 món cũ còn nguyên"),
+    "tiếp tục hai món": (0, ["mới 3", "mới 4"], [], "giữ 0, hủy 2; 2 món cũ còn nguyên"),
+    "tiếp tục thiếu món": (0, [], [], "Không thấy: Lực Đạo + 113"),
+    "tiếp tục trùng món cũ": (0, [], [], "không phân biệt được: Lực Đạo + 111"),
 }
 
 
@@ -50,8 +59,8 @@ class BagRunTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         names = list(CASES)
-        with ThreadPoolExecutor(3) as pool:
-            parts = pool.map(play, (names[::3], names[1::3], names[2::3]))
+        with ThreadPoolExecutor(4) as pool:
+            parts = pool.map(play, [names[i::4] for i in range(4)])
         cls.runs = {case: run for part in parts for case, run in part.items()}
 
     def test_each_case_ends_as_expected(self):
@@ -62,14 +71,16 @@ class BagRunTests(unittest.TestCase):
                 self.assertEqual(run["bought"], bought)
                 self.assertEqual(run["destroyed"], destroyed)
                 self.assertEqual([v for v in run["vault"].values() if v.startswith("mới")], moved)
-                self.assertEqual(run["code"], 0 if case in ("đủ", "túi trống", "xem trước") else 1)
+                self.assertEqual(run["code"], 0 if case in ("đủ", "túi trống", "xem trước", "tiếp tục",
+                                                           "tiếp tục hai món") else 1)
 
     def test_old_items_are_never_touched(self):
         for case, run in self.runs.items():
             with self.subTest(case):
                 self.assertFalse([name for name in run["destroyed"] if not name.startswith("mới")])
                 lost = {"cũ D"} if case == "món cũ biến mất" else set()  # Game giả tự làm mất, không phải tool.
-                self.assertEqual(set(run["before"].values()) - set(run["after"].values()), lost)
+                before = {name for name in run["before"].values() if not name.startswith("mới")}  # Lượt tiếp: món đã mua.
+                self.assertEqual(before - set(run["after"].values()), lost)
                 self.assertFalse([name for name in run["vault"].values() if name.startswith("cũ ")])
 
     def test_never_more_than_one_purchase_of_five(self):
@@ -80,7 +91,8 @@ class BagRunTests(unittest.TestCase):
                 self.assertNotIn("cấm", run["sent"])  # Chuột phải, lăn chuột, WM_CHAR.
 
     def test_nothing_is_sent_when_the_preview_refuses(self):
-        for case in ("xem trước", "đồ ở trang dưới", "ít ô trống", "Đế Vương đầy", "chuột trên game", "không chuyển món"):
+        for case in ("xem trước", "đồ ở trang dưới", "ít ô trống", "Đế Vương đầy", "chuột trên game", "không chuyển món",
+                     "chuột dính sẵn", "tiếp tục thiếu món", "tiếp tục trùng món cũ"):
             with self.subTest(case):
                 self.assertEqual((self.runs[case]["sent"], self.runs[case]["enters"]), ([], 0))
 

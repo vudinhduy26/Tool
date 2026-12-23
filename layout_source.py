@@ -42,6 +42,9 @@ BUILDS = {
             "shop": [0xe86fac, ".?AVCDlgQShop@@"],
             "shop_list": [0xe86c7c, ".?AVCDlgQshopSubItem@@"],
             "hint": [0xe6a51c, ".?AVCDlgCursorHint@@"],  # Bảng thuộc tính món và bảng so sánh.
+            # Hộp 'DragDrop': hình món dính trên chuột. +0x28c là ô vừa nhấc (hàm xử lý bấm 0x9a46d0 của game so ô thả
+            # với nó: trùng thì đặt món về chỗ cũ), thả xong thì xóa về 0 và ẩn hộp (0x9a3ed0).
+            "drag": [0xe8b51c, ".?AVCDlgDragDrop@@"],
         },
     },
 }
@@ -143,6 +146,7 @@ function describe(dlg, manager) {
     // Cờ của hộp bảng thuộc tính, để bản dò đối chiếu lúc không rê, đang rê và sau khi thả.
     ...(kind === 'hint' ? {hint: [...[0x94, 0x3b6, 0x3d8, 0x3d9, 0x3da].map(o => dlg.add(o).readU8()),
                                   dlg.add(0x39c).readS32()]} : {}),
+    ...(kind === 'drag' ? {held: source(dlg)} : {}),
     id: dlg.toString(), ptr: dlg, kind, name,
     hit: dlg.add(0x10).readU8() !== 0, layer: layers !== 0, image: !dlg.add(0x1c4).readPointer().isNull(),
     owner: dlg.add(0x34).readPointer().equals(manager),
@@ -150,6 +154,14 @@ function describe(dlg, manager) {
     scale: manager.add(0x2fc).readFloat() * dlg.add(0x98).readFloat(),
     pos: ints(dlg, [0x9c, 0xa0]), size: ints(dlg, [0xa4, 0xa8]), base: ints(dlg, [0xac, 0xb0])
   };
+}
+// Ô mà món đang dính trên chuột được nhấc lên; null: game chưa ghi ô nào.
+function source(dlg) {
+  try {
+    const c = dlg.add(0x28c).readPointer();
+    return c.isNull() ? null : {dialog: text(c.add(0x10).readPointer().add(0x4c).readPointer()),
+                                control: text(c.add(0x18).readPointer())};
+  } catch (e) { return {error: e.message}; }
 }
 // Số nguyên liệu 'đang có/cần' của bảng Đúc lại Thần Khí. Game (0xa9bda0) đếm túi rồi ghi '%d/%d' vào chữ của chính
 // control hình nguyên liệu (AUIObject::SetText, +0xb8); số cần còn nằm riêng ở +0x138 nên dùng để đối chiếu.
@@ -305,6 +317,17 @@ def keep_cell(bag, index):
     return Target("keep", CELL_NAMES[index], bag)
 
 
+def cell_key(target):
+    """Ô túi theo cách Snapshot.held() gọi tên."""
+    return target.bag or LAYOUT[target.kind][0][0], target.control
+
+
+def held_title(held):
+    dialog, control = held
+    kind = "Túi B" if dialog in LAYOUT["bag"][0] else f"Túi Đế Vương {dialog}" if dialog in KEEP_BAGS else dialog
+    return f"ô #{CELL_NAMES.index(control) + 1} {kind}" if control in CELL_NAMES else f"{control or 'ô không rõ'} {kind}".strip()
+
+
 def shop_buy(slot):
     if not 1 <= slot <= 10:
         raise StopProbe("Món Shop J chưa được gán nút Mua 1..10.")
@@ -425,6 +448,17 @@ class Snapshot:
             raise StopProbe(f"{title} không đúng kích thước đã biết: gốc {d['base']}, đang hiện {d['size']}, "
                             f"tỷ lệ {d['scale']:.4f}.")
         return d
+
+    def held(self):
+        """(tên hộp, tên control) của ô mà món đang dính trên chuột được nhấc lên. None: chuột không cầm món.
+
+        Đang cầm mà không rõ ô nào thì trả ("", "").
+        """
+        drag = self.shown("drag")
+        if not drag:
+            return None
+        found = [d.get("held") or {} for d in drag]
+        return (found[0].get("dialog") or "", found[0].get("control") or "") if len(found) == 1 else ("", "")
 
     def _fills_host(self, kind, d):
         """Hộp con phải nằm khít control chứa nó trong hộp chính đang mở (Shop J, Nâng cấp trang bị).

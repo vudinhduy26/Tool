@@ -28,6 +28,7 @@ from config import AppConfig, StatRule
 from layout_fakes import Scene
 from test_bag_frida_filter import desc
 from test_owner_log_2312 import LOG, SCALE
+from tooltip_text import bag_item_lines
 
 CLIENT = (*LOG.origin, *LOG.size)
 TITLE = "LouLx Game - VN - Kiếm Ảnh Tình Xưa - 66B  [ID:1050758]"
@@ -61,6 +62,16 @@ class Game:
         self.point, self.held, self.qty, self.popup, self.box = (0, 0), None, "1", None, None
         self.bought, self.enters, self.drawn = 0, 0, (None, None)
         self.destroyed, self.records, self.sent = [], [], []
+        self.stuck = case == "chuột dính sẵn"  # Chuột cầm món ngoài lúc tool nhấc.
+        if case.startswith("tiếp tục"):
+            self.bag = {4: OLD[0], 5: OLD[2], 9: ("mới 0", item(11)), **{10 + n: (f"mới {n}", text) for n, text in enumerate(
+                [GOOD, item(13), item(14), item(15)], 1)}}
+            if case == "tiếp tục thiếu món":
+                del self.bag[12]
+            if case == "tiếp tục trùng món cũ":
+                self.bag[4] = ("cũ A", item(11))
+            if case == "tiếp tục hai món":
+                self.bag = {i: v for i, v in self.bag.items() if v[0] not in ("mới 0", "mới 1", "mới 2")}
 
     # ---- game vẽ gì ----
 
@@ -80,6 +91,14 @@ class Game:
 
     def snapshot(self):
         self.scene.panels.clear()
+        self.scene.dialogs[:] = [d for d in self.scene.dialogs if d["kind"] != "drag"]
+        if self.held is not None or self.stuck:  # Hình món đi theo chuột, nằm trên mọi hộp.
+            x, y = ((p - o) / 1.5 for p, o in zip(self.point, LOG.origin))
+            cell = 6 if self.case == "cầm món khác" else self.held or 0
+            self.scene.dialogs.insert(0, {
+                "name": "DragDrop", "id": "0x7", "kind": "drag", "layer": True, "hit": True, "image": True, "parent": None,
+                "pos": [round(x) - 16, round(y) - 16], "size": [32, 32], "controls": [],
+                "held": {"dialog": "Win_Inventory", "control": layout.CELL_NAMES[cell]}})
         if at := self.hover():
             name, text = at[4][at[1]]
             self.scene.panel(text, (406, 222, 165, 291), at[2], at[3])
@@ -149,8 +168,13 @@ class Game:
             return None
         at = self.cell()
         if at and at[0] == "bag" and self.held is None and at[1] in self.bag:
-            self.held = at[1]
+            if self.case != "không nhấc được":
+                self.held = at[1]
+            if self.case == "phím dừng khi cầm":
+                self.guard.stop("phím F12")
         elif at and at[0] == "keep" and self.held is not None and at[1] not in self.vault:
+            if self.case == "không thả được":
+                return None
             if self.case != "không chuyển được":
                 self.vault[at[1]] = self.bag.pop(self.held)
             self.held = None
@@ -182,7 +206,7 @@ class Game:
         elif vk == bag_cursorless.VK_RETURN:
             self.enters += 1
             if self.box:
-                del self.scene.dialogs[0]
+                self.scene.dialogs[:] = [d for d in self.scene.dialogs if d["name"] != self.box]
                 self.box = None
                 self.destroyed.append(self.bag.pop(self.held)[0])
                 self.held = None
@@ -295,6 +319,15 @@ def main(case, folder):
 
     before = dict(game.bag)
     args = ["--thu", "tui-b", "--pid", "777", "--nhan-vat", "66B", "--cau-hinh", str(source)]
+    if case.startswith("tiếp tục"):
+        old_run = folder / "luot_truoc"
+        old_run.mkdir()
+        rows = [{"step": "đọc", "slot": n + 1, "lines": bag_item_lines(text)}
+                for n, text in enumerate([item(11), GOOD, item(13), item(14), item(15)])]
+        if case == "tiếp tục hai món":
+            rows += [{"step": "đã xử lý", "slot": n, "end": "đã hủy"} for n in (1, 2, 3)]
+        (old_run / "mon.jsonl").write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows), encoding="utf-8")
+        args += ["--tiep-tuc", str(old_run)]
     start = time.perf_counter()
     code = thu_that.run(app_module, thu_that.parse_args(args + ([] if case == "xem trước" else ["--bam-that"])))
     out = next((folder / "logs" / "ThuThat").iterdir())

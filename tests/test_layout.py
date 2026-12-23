@@ -614,6 +614,9 @@ class AgentTests(unittest.TestCase):
         scene.add(None, "Win_Top", (5, 5), size=(20, 20), top=True)
         for i, dialog in enumerate(d for d in scene.dialogs if not d["kind"]):
             dialog["controls"] = [scene.control(dialog, i, "Btn_Khac", (1, 1, 8, 8))]
+        scene.dialogs.insert(1, {**scene.add(None, "DragDrop", (7, 7), size=(32, 32)), "kind": "drag",
+                                 "held": {"dialog": "Win_Inventory", "control": "Item_03"}, "controls": []})
+        scene.dialogs[:] = [d for d in scene.dialogs if d["name"] != "DragDrop" or d["kind"]]
         scene.panel("^00ff00Lực Đạo + 120", (30, 40, 200, 300))
         scene.panel("Đang mặc", (232, 40, 200, 280), control=None, dialog=None, compare=True)
         cls.scene = scene.data()
@@ -637,6 +640,13 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(data["dialogs"], self.scene["dialogs"])
             self.assertEqual(data["panels"], self.scene["panels"])
         layout.Snapshot(self.out["scene"]["data"], Scene().pos).frame(layout.DESTROY)
+
+    def test_item_stuck_to_the_cursor_names_the_cell_it_came_from(self):
+        held = {name: layout.Snapshot(self.out[name]["data"], Scene().pos).held() for name in ("scene", "dragEmpty", "dragBad")}
+        self.assertEqual(held, {"scene": ("Win_Inventory", "Item_03"), "dragEmpty": ("", ""), "dragBad": ("", "")})
+        self.assertEqual(held["scene"], layout.cell_key(layout.bag_cell(3)))
+        self.assertEqual(layout.held_title(held["scene"]), "ô #4 Túi B")
+        self.assertIsNone(Scene().snapshot().held())
 
     def test_bad_material_text_does_not_break_the_snapshot(self):
         dialog = next(d for d in self.out["badMaterial"]["data"]["dialogs"] if d["kind"] == "artifact")
