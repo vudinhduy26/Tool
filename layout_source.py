@@ -53,7 +53,8 @@ LAYOUT = {
         "Btn_Arrange": Spec(0x370, (234, 379, 20, 20)),
         "Btn_Destroy": Spec(None, (234, 402, 20, 20)),
     }),
-    "keep": (KEEP_BAGS, (240, 225), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
+    # XML ghi cao 225, nhưng game (0xa97812) lấy số lớn hơn giữa XML và ảnh nền của hộp: 229, khớp log 23/12 14:26.
+    "keep": (KEEP_BAGS, (240, 229), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
     "popup": (("Win_QshopCheckSingle",), (350, 200), {"Btn_Buy": Spec(0x2a4, (130, 155, 100, 30))}),
     "shop": (("Win_QShop",), (836, 576), {}),
     "shop_list": (("Win_QshopSubItem",), (500, 354), {
@@ -61,6 +62,10 @@ LAYOUT = {
 }
 TITLES = {"bag": "Túi B", "keep": "Túi Đế Vương", "popup": "hộp Mua", "shop": "Shop J", "shop_list": "danh sách món Shop J"}
 CELL_NAMES = [f"Item_{i:02d}" for i in range(BAG_ROWS * BAG_COLS)]
+# Hộp con của Shop J lấy cỡ từ control chứa nó, không lấy cỡ trong XML riêng (500x354).
+SHOP_HOST = ("Sub_Item", (333, 34, 501, 354))
+# Game bỏ phần lẻ khi nhân tỷ lệ nên số nguyên lệch dưới 1 đơn vị; 0.01 là sai số float.
+ROUNDING = 1.01
 # Bản sao ẩn của ô đang kéo, nằm trên lưới nhưng không phải vật cản.
 DRAG_COPY = "Item_X"
 
@@ -277,17 +282,29 @@ class Snapshot:
         d, (names, base, _controls) = found[0], LAYOUT[kind]
         if d["name"] not in names or not d["owner"]:
             raise StopProbe(f"{title} có tên lạ {d['name']!r}.")
-        if (d["base"] != list(base) or not 0.25 <= d["scale"] <= 4
-                or not _near(d["size"], [v * d["scale"] for v in base], 1.5)):
+        if kind == "shop_list":
+            sized = self._fills_shop(d)
+        else:
+            sized = d["base"] == list(base) and _near(d["size"], [v * d["scale"] for v in base], ROUNDING)
+        if not sized or not 0.25 <= d["scale"] <= 4:
             raise StopProbe(f"{title} không đúng kích thước đã biết: gốc {d['base']}, đang hiện {d['size']}, "
                             f"tỷ lệ {d['scale']:.4f}.")
-        if kind == "shop_list":
-            # Hộp con: phải nằm đúng chỗ Shop J đang mở dành cho nó.
-            shop = self.dialog("shop")
-            if d["parent"] != shop["id"] or not d["host"] or not _near(
-                    d["pos"], [a + b for a, b in zip(shop["pos"], d["host"])], 2):
-                raise StopProbe(f"{title} không khớp vị trí Shop J đang mở.")
         return d
+
+    def _fills_shop(self, d):
+        """Hộp con phải nằm khít control chứa nó trong Shop J đang mở.
+
+        Game làm tròn cỡ control rồi suy ngược cỡ gốc (277 / 0,78125 = 354,56 -> 355), nên cỡ gốc của hộp con đổi
+        theo tỷ lệ: so đúng phép tính đó thay vì so với XML.
+        """
+        shop, (name, base) = self.dialog("shop"), SHOP_HOST
+        hosts = [c for c in shop["controls"] if c["name"] == name and c["shown"]]
+        if (d["parent"] != shop["id"] or len(hosts) != 1 or not _near(hosts[0]["base"], base, 0.6)
+                or d["host"] != hosts[0]["rect"][:2]
+                or d["pos"] != [a + b for a, b in zip(shop["pos"], d["host"])]):
+            raise StopProbe(f"{TITLES['shop_list']} không khớp vị trí Shop J đang mở.")
+        return (d["size"] == hosts[0]["rect"][2:] and _near(d["size"], [v * d["scale"] for v in base[2:]], ROUNDING)
+                and d["base"] == [int(v / d["scale"] + 0.5) for v in d["size"]])
 
     def control(self, target):
         if target.kind == "keep" and target.bag not in KEEP_BAGS:
@@ -302,7 +319,7 @@ class Snapshot:
             raise StopProbe(f"{target} không phải control mà hộp đang dùng.")
         if not c["shown"]:
             raise StopProbe(f"{target} đang ẩn.")
-        if not _near(c["base"], spec.rect, 0.6) or not _near(c["rect"], [v * d["scale"] for v in spec.rect], 1.5):
+        if not _near(c["base"], spec.rect, 0.6) or not _near(c["rect"], [v * d["scale"] for v in spec.rect], ROUNDING):
             raise StopProbe(f"{target} không đúng bố cục đã biết: gốc {c['base']}, đang hiện {c['rect']}.")
         return d, c
 

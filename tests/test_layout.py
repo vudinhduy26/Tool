@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -12,7 +13,7 @@ import probe_layout as probe
 from bag_config import BagFilterConfig, ShopItemTarget
 from bag_filter_tab import BagFilterTab, layout_grid
 from layout_fakes import BUILD, WINDOWS, FakeLayoutGame, Scene
-from quantity_source import StopProbe
+from quantity_source import Geometry, StopProbe
 
 KEEP2 = "Win_InventoryExtra2"
 # Vị trí chủ đã lưu ở cửa sổ 1581x900, dùng để đối chiếu công thức với game thật.
@@ -62,6 +63,16 @@ class FrameTests(ReaderCase):
                              probe.saved_points(OWNER, (*scene.pos.origin, *scene.pos.size)))
         self.assertEqual([r["saved"] for r in rows if not r["ok"]], [])
         self.assertEqual(len(rows), 35 + 20 + 2 + 7)
+
+    def test_every_scale_the_game_can_use_is_accepted(self):
+        # 0,5 tới 1,41: cả tỷ lệ vừa khung lẫn tỷ lệ người chơi tự chỉnh.
+        for step in range(500, 1410, 7):
+            scale = step / 1000
+            pos = Geometry((3000, 2000), 96, 96, (0, 0), 0)
+            snap = Scene(pos, scale, popup=True).snapshot()
+            for target in probe.wanted(snap):
+                snap.frame(target)
+            layout.check_grid([snap.frame(layout.bag_cell(i)) for i in range(35)], 7, 5)
 
     def test_scale_formula(self):
         self.assertEqual(layout.expected_scale(1054, 600), (0.78125, 0.78125))
@@ -172,6 +183,83 @@ class FrameTests(ReaderCase):
             scene.bag["controls"].insert(0, scene.control(scene.bag, 90, name, (57, 93, 40, 40)))
             self.assertEqual(scene.snapshot().cover(layout.bag_cell(0)), expected)
             scene.bag["controls"].pop(0)
+
+
+class RealLogTests(unittest.TestCase):
+    """Hai bản chụp thật 23/12: phóng to (tỷ lệ 0,949) và cửa sổ thường (0,781), mở Túi B, Shop J, hai Túi Đế Vương."""
+    LOGS = {"khung_20261223_142647": (0, 35, 1920, 1094), "khung_20261223_142940": (150, 101, 1601, 900)}
+
+    def load(self, name):
+        saved = json.loads((Path(__file__).parent / "data" / f"{name}.json").read_text(encoding="utf-8"))
+        g = saved["geometry"]
+        pos = Geometry(tuple(g["size"]), g["monitor_dpi"], g["window_dpi"], tuple(g["origin"]), g["awareness"])
+        return layout.Snapshot(saved["raw"], pos)
+
+    def test_every_control_is_found_uncovered_and_matches_the_saved_points(self):
+        for name, client in self.LOGS.items():
+            with self.subTest(name):
+                snap = self.load(name)
+                targets = probe.wanted(snap)
+                self.assertEqual(len(targets), 35 + 2 + 40 + 10)
+                frames = {t: snap.frame(t) for t in targets}
+                self.assertEqual([str(t) for t in targets if snap.cover(t)], [])
+                rows = probe.compare(frames, probe.saved_points(OWNER, client))
+                self.assertEqual([r["saved"] for r in rows if not r["ok"]], [])
+                self.assertEqual({r["bag"] for r in rows if r["kind"] == "keep"}, {"Win_InventoryExtra1"})
+                text = "\n".join(probe.report(snap, frames, {}, rows, client, [(0, 0, 1920, 1200)]))
+                self.assertIn("Lưới Túi Đế Vương (Win_InventoryExtra1): mọi ô lưu nằm trong ô thật", text)
+                self.assertRegex(text, "nằm DƯỚI Túi B nên không che: .*Win_GameEventPop")
+                self.assertNotIn("✘", text)
+
+    def test_shop_list_base_follows_the_host_rounding_and_nothing_else(self):
+        for name, base in (("khung_20261223_142647", [500, 354]), ("khung_20261223_142940", [500, 355])):
+            snap = self.load(name)
+            d = snap.dialog("shop_list")
+            self.assertEqual(d["base"], base)
+            size = d["size"]
+            for change in (dict(base=[base[0], base[1] + 1]), dict(base=[base[0] - 1, base[1]]),
+                           dict(size=[size[0], size[1] + 1]), dict(size=[size[0] - 1, size[1]])):
+                with self.subTest(name=name, change=change):
+                    old = dict(d)
+                    d.update(change)
+                    with self.assertRaisesRegex(StopProbe, "kích thước đã biết"):
+                        snap.frame(layout.shop_buy(1))
+                    d.update(old)
+
+    def test_open_but_refused_is_not_reported_as_closed(self):
+        name = "khung_20261223_142940"
+        snap = self.load(name)
+        for d in snap.dialogs:
+            if d["kind"] in ("keep", "shop_list"):
+                d["base"] = [1, 1]
+        targets = probe.wanted(snap)
+        frames, problems = {}, {}
+        for t in targets:
+            try:
+                frames[t] = snap.frame(t)
+            except StopProbe as exc:
+                problems[t] = str(exc)
+        config = replace(OWNER, buy_confirm_point=(.5, .5))
+        rows = probe.compare(frames, probe.saved_points(config, self.LOGS[name]), problems)
+        text = "\n".join(probe.report(snap, frames, problems, rows, self.LOGS[name], []))
+        self.assertIn("Shop J Món #1: chưa so được, đã mở nhưng không xác minh được: danh sách món Shop J không đúng", text)
+        self.assertIn("Lưới Túi Đế Vương: chưa so được, đã mở nhưng không xác minh được: Túi Đế Vương", text)
+        self.assertIn("✘ Lưới Túi Đế Vương Win_InventoryExtra1: đã mở nhưng không xác minh được", text)
+        self.assertIn("Nút Mua (popup): chưa so được, hộp chưa mở", text)
+        self.assertNotIn("túi chưa mở", text)
+
+    def test_event_popup_is_below_the_bag_and_only_blocks_where_it_has_an_icon(self):
+        snap = self.load("khung_20261223_142647")
+        names = [d["name"] for d in snap.dialogs]
+        self.assertGreater(names.index("Win_GameEventPop"), names.index("Win_Inventory"))
+        cells = [layout.bag_cell(i) for i in range(35)]
+        # Đưa lên trên: chỗ trong suốt của hộp không nhận chuột, biểu tượng đang hiện thì có.
+        event = snap.dialogs.pop(names.index("Win_GameEventPop"))
+        snap.dialogs.insert(0, event)
+        self.assertEqual([t for t in cells if snap.cover(t)], [])
+        for icon in event["controls"]:
+            icon["shown"] = True
+        self.assertEqual([t for t in cells if snap.cover(t) == "hộp Win_GameEventPop"], cells[15:25])
 
 
 class ReaderTests(ReaderCase):

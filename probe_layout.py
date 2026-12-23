@@ -102,8 +102,9 @@ def measure(reader, wait, attempts=20):
     raise StopProbe("Các hộp trong game chưa đứng yên. Đừng kéo hộp rồi chạy lại.")
 
 
-def compare(frames, saved):
-    """So từng vị trí đã lưu với khung trong game."""
+def compare(frames, saved, problems=None):
+    """So từng vị trí đã lưu với khung trong game. Không so được thì why nói rõ hộp chưa mở hay chưa xác minh được."""
+    problems = problems or {}
     rows = []
     controls = {"Btn_Destroy": layout.DESTROY, "Btn_Arrange": layout.SORT, "popup": layout.CONFIRM}
     for label, kind, index, point in saved:
@@ -115,15 +116,32 @@ def compare(frames, saved):
             found = [layout.shop_buy(n) for n in range(1, 11)]
         else:
             found = [controls[kind]]
+        failed = [problems[t] for t in found if t in problems]
         found = [t for t in found if t in frames]
         if not found:
-            rows.append(dict(saved=label, kind=kind, point=point, target=None, delta=None, ok=None))
+            why = f"đã mở nhưng không xác minh được: {failed[0]}" if failed else "hộp chưa mở"
+            rows.append(dict(saved=label, kind=kind, point=point, target=None, bag=None, delta=None, ok=None, why=why))
             continue
         nearest = min(found, key=lambda t: sum((a - b) ** 2 for a, b in zip(frames[t].center, point)))
         delta = tuple(a - b for a, b in zip(point, frames[nearest].center))
-        rows.append(dict(saved=label, kind=kind, point=point, target=str(nearest), delta=delta,
+        rows.append(dict(saved=label, kind=kind, point=point, target=str(nearest), bag=nearest.bag, delta=delta,
                          ok=frames[nearest].contains(point)))
     return rows
+
+
+def under_bag(snap):
+    """Hộp có khung giao với lưới Túi B nhưng nằm dưới Túi B, kèm lý do không che."""
+    try:
+        bag = snap.dialog("bag")
+        left, top, width, height = layout.bounds([snap.frame(layout.bag_cell(i)) for i in range(35)])
+    except StopProbe:
+        return []
+    names = []
+    for other in snap.dialogs[snap.dialogs.index(bag) + 1:]:
+        x, y, w, h = snap.dialog_frame(other)
+        if other["layer"] and x < left + width and left < x + w and y < top + height and top < y + h:
+            names.append(other["name"])
+    return names
 
 
 def describe_window(snap, client, monitors):
@@ -154,6 +172,10 @@ def report(snap, frames, problems, rows, client, monitors):
             lines.append(f"✘ {exc}")
     for kind, bag, total, cols in (("bag", None, 35, 5), *(("keep", b, 20, 5) for b in layout.KEEP_BAGS)):
         cells = [f for t, f in frames.items() if t.kind == kind and t.bag == bag and t.control.startswith("Item_")]
+        failed = next((text for t, text in problems.items() if t.kind == kind and t.bag == bag), None)
+        if failed:
+            lines.append(f"✘ Lưới {layout.TITLES[kind]}{f' {bag}' if bag else ''}: đã mở nhưng không xác minh được.")
+            continue
         if not snap.shown(kind, bag):
             if kind == "keep":
                 lines.append(f"– Túi Đế Vương {bag}: chưa mở.")
@@ -172,19 +194,23 @@ def report(snap, frames, problems, rows, client, monitors):
     for target in frames:
         if by := snap.cover(target):
             lines.append(f"⚠ {target} đang bị {by} che; F7 sẽ không bấm khi còn che.")
+    if names := under_bag(snap):
+        lines.append(f"Hộp giao với lưới Túi B nhưng nằm DƯỚI Túi B nên không che: {', '.join(names)}.")
     lines.append("So với vị trí đang lưu (lưu trừ khung game, px):")
     for kind, title in (("bag", "Lưới Túi B"), ("keep", "Lưới Túi Đế Vương")):
         grid = [r for r in rows if r["kind"] == kind]
         if grid and all(r["ok"] is not None for r in grid):
             worst = max(grid, key=lambda r: max(map(abs, r["delta"])))
             bad = sum(not r["ok"] for r in grid)
-            lines.append(f"  {title}: " + (f"⚠ {bad} ô lưu nằm ngoài ô thật" if bad else "mọi ô lưu nằm trong ô thật")
+            where = f" ({grid[0]['bag']})" if grid[0]["bag"] else ""
+            lines.append(f"  {title}{where}: " + (f"⚠ {bad} ô lưu nằm ngoài ô thật" if bad else "mọi ô lưu nằm trong ô thật")
                          + f"; lệch nhiều nhất {worst['delta']} ở {worst['saved']}.")
         elif grid:
-            lines.append(f"  {title}: chưa so được (túi chưa mở).")
+            why = next(r["why"] for r in grid if r["ok"] is None)
+            lines.append(f"  {title}: chưa so được, {why.rstrip('.')}.")
     for r in (r for r in rows if r["kind"] not in ("bag", "keep")):
         if r["ok"] is None:
-            lines.append(f"  {r['saved']}: chưa so được (hộp chưa mở).")
+            lines.append(f"  {r['saved']}: chưa so được, {r['why'].rstrip('.')}.")
         else:
             lines.append(f"  {r['saved']}: " + ("" if r["ok"] else "⚠ KHÔNG nằm trong ")
                          + f"{r['target']}, lệch {r['delta']}.")
@@ -217,7 +243,8 @@ def draw(image, frames, rows, snap, origin):
 def capture(hwnd, client):
     try:
         with open_wgc_window(hwnd, client) as window:
-            return window.grab(client, Event()), "Chụp ảnh cửa sổ bằng WGC: được."
+            image = window.grab(client, Event())
+            return image, f"Chụp ảnh cửa sổ bằng WGC: được, {image.width}x{image.height} px."
     except Exception as exc:
         return (Image.new("RGB", client[2:], "#202020"),
                 f"⚠ Chụp ảnh cửa sổ bằng WGC KHÔNG được ({exc}). Khung được vẽ trên nền xám; chế độ ngầm sẽ không "
@@ -241,7 +268,7 @@ def run(pid, hwnd, pos, digest, config, log, picture):
                 print(json.dumps({"raw": raw}, ensure_ascii=False), file=log, flush=True)
     finally:
         session.detach()
-    rows = compare(frames, saved_points(config, client))
+    rows = compare(frames, saved_points(config, client), problems)
     draw(image, frames, rows, snap, client[:2]).save(picture)
     for target, frame in frames.items():
         print(json.dumps({"target": str(target), "frame": [round(v, 1) for v in frame], "center": frame.center,

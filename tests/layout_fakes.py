@@ -38,14 +38,18 @@ class Scene:
             self.popup = self.add("popup", "Win_QshopCheckSingle", (round(300 * s), round(200 * s)))
         self.bag = self.add("bag", "Win_Inventory", (bag_x, bag_y))
         if keep:
-            # Chỗ lưới Đế Vương chủ đã lưu: ngay bên trái Túi B, cách đáy vài đơn vị.
-            x, y = bag_x - round(238 * s), self.height - round(233 * s)
-            self.keep1 = self.add("keep", "Win_InventoryExtra1", (x, y - round(225 * s)))
-            self.keep2 = self.add("keep", "Win_InventoryExtra2", (x, y))
+            # Như log 23/12 14:26: bên trái Túi B, Extra1 sát đáy, Extra2 ngay trên.
+            x, y, h = bag_x - round(240 * s), self.height, round(229 * s)
+            self.keep2 = self.add("keep", "Win_InventoryExtra2", (x, y - 2 * h))
+            self.keep1 = self.add("keep", "Win_InventoryExtra1", (x, y - h))
         if shop:
             self.shop_list = self.add("shop_list", "Win_QshopSubItem", (round(333 * s), round(34 * s)))
             self.shop = self.add("shop", "Win_QShop", (0, 0))
-            self.shop_list.update(parent=self.shop["id"], host=[round(333 * s), round(34 * s)])
+            host = self.control(self.shop, 0, *layout.SHOP_HOST)
+            self.shop["controls"].append(host)
+            size = host["rect"][2:]
+            self.shop_list.update(parent=self.shop["id"], host=host["rect"][:2], pos=host["rect"][:2], size=size,
+                                  base=[int(v / s + 0.5) for v in size])
         self.hud = self.add(None, "Win_Hud", (0, 0), size=(self.width, self.height), image=False)
 
     def add(self, kind, name, at, size=None, image=True, top=False):

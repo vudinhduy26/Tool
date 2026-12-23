@@ -35,7 +35,7 @@ Chưa tìm được bằng Frida nên không dùng chung với chế độ này:
 | Ô Túi B, 7 hàng × 5 cột | CDlgInventory 0xe9a774 | Item_00..Item_34, con trỏ tại +0x2d0 |
 | Sắp xếp | CDlgInventory | Btn_Arrange, +0x370 |
 | Hủy | CDlgInventory | Btn_Destroy, chỉ có tên, hộp không lưu con trỏ |
-| Ô Túi Đế Vương, 4 × 5 | CDlgInventoryExtra 0xe9a9ac | Item_00..Item_19, +0x290, hộp Win_InventoryExtra1 và 2 |
+| Ô Túi Đế Vương, 4 × 5 | CDlgInventoryExtra 0xe9a9ac | Item_00..Item_19, +0x290, hộp Win_InventoryExtra1 (dưới) và 2 (trên) |
 | Mua trong hộp Mua | CDlgQshopCheckSingle 0xe8752c | Btn_Buy, +0x2a4 |
 | Mua từng món Shop J | CDlgQshopSubItem 0xe86c7c | Btn_Buy1..Btn_Buy10, chỉ có tên |
 
@@ -45,9 +45,18 @@ Tọa độ = vùng vẽ + vị trí hộp + vị trí control, nhân DPI màn h
 Tỷ lệ giao diện (0x47f3c0) = min(rộng/1024, cao/768). Trên 1 thì người chơi tự chỉnh từ 1 tới mức đó.
 Cao 600 cho 0,78125. Full 1920×1200 ở 150% cho từ 1 tới 1,04. Full 1920×1080 ở 100% cho từ 1 tới 1,41.
 
+Hộp Túi Đế Vương cao 229, không phải 225 như XML: game (0xa97812) lấy số lớn hơn giữa XML và ảnh nền.
+Danh sách món Shop J là hộp con, lấy cỡ từ control Sub_Item 501×354 của Shop J rồi suy ngược cỡ gốc, nên cỡ gốc
+đổi 354 hoặc 355 theo tỷ lệ. Bản dò so đúng phép làm tròn đó.
+
+## Đã xác minh trong game
+
+23/12 14:26 (phóng to, tỷ lệ 0,949) và 14:29 (cửa sổ thường, 0,781): đủ 35 ô Túi B, Hủy, Sắp xếp, 20 ô mỗi Túi
+Đế Vương và 10 nút Mua của Shop J, khớp mọi vị trí đã lưu. Hai bản chụp này là dữ liệu kiểm thử.
+
 ## Chưa chứng minh được, cần bản dò trong game
 
-- Giá trị lúc chạy của mọi mục trên; tooltip có nằm ngoài danh sách hộp hay không.
+- Nút Mua trong hộp Mua; tooltip có nằm ngoài danh sách hộp hay không.
 - Chụp WGC và click ngầm khi full màn hình. Game có đường đổi độ phân giải màn hình; nếu vùng vẽ khác vùng cửa sổ
   thì cả bản dò lẫn F7 đều dừng.
 - Tab đang mở của Túi B và trang đang mở của Shop J: chưa kiểm, giống cách chạy cũ.

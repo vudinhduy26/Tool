@@ -77,10 +77,13 @@ def _crop_box(geometry: WindowGeometry, size: tuple[int, int], bounds: Rect) -> 
     cx, cy, cw, ch = geometry.client
     fx, fy, fw, fh = frame
     x, y, w, h = bounds
-    if not (fx <= cx < cx + cw <= fx + fw and fy <= cy < cy + ch <= fy + fh
-            and cx <= x < x + w <= cx + cw and cy <= y < y + h <= cy + ch):
-        raise WgcCaptureError("WGC: vùng yêu cầu nằm ngoài client hoặc khung ảnh.")
-    return x - fx, y - fy, x + w - fx, y + h - fy
+    # Cửa sổ không nhận DPI: Windows làm tròn lên client vật lý (729 x 1,5 = 1093,5 -> 1094) nên khi phóng to client
+    # dài hơn khung ảnh đúng 1 px (23/12 14:26). Chỉ co mép phải, mép dưới lại 1 px đó; lệch hơn vẫn là lỗi.
+    right, bottom = min(cx + cw, fx + fw), min(cy + ch, fy + fh)
+    if not (fx <= cx < right and fy <= cy < bottom and cx + cw - right <= 1 and cy + ch - bottom <= 1
+            and cx <= x < x + w <= cx + cw and cy <= y < y + h <= cy + ch and x < right and y < bottom):
+        raise WgcCaptureError(f"WGC: vùng yêu cầu {bounds} nằm ngoài client {geometry.client} hoặc khung ảnh {frame}.")
+    return x - fx, y - fy, min(x + w, right) - fx, min(y + h, bottom) - fy
 
 
 def _usable_frame(timestamp: int, newer_than: int, now: int) -> bool:

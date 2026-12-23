@@ -56,6 +56,20 @@ class CaptureGeometryTests(unittest.TestCase):
         with self.assertRaises(WgcCaptureError):
             _crop_box(geometry, (1208, 943), (-1761, 144, 1, 1))
 
+    def test_maximized_client_rounded_up_one_pixel_is_trimmed_to_the_frame(self):
+        client, frame, window = (0, 35, 1920, 1094), (0, 0, 1920, 1128), (-12, -12, 1944, 1152)
+        geometry = WindowGeometry((1, 2), client, frame, window)
+        self.assertEqual(_crop_box(geometry, (1920, 1128), client), (0, 35, 1920, 1128))
+        self.assertEqual(_crop_box(geometry, (1920, 1128), (1604, 563, 283, 399)), (1604, 563, 1887, 962))
+        for bad in ((0, 35, 1920, 1095), (0, 34, 10, 10), (-1, 35, 10, 10), (0, 1128, 10, 1), (0, 1130, 10, 10)):
+            with self.subTest(bad), self.assertRaises(WgcCaptureError):
+                _crop_box(geometry, (1920, 1128), bad)
+        for wrong in ((0, 35, 1920, 1095), (0, 35, 1922, 1093), (0, -1, 1920, 1000), (-1, 35, 1920, 1000)):
+            with self.subTest(wrong), self.assertRaises(WgcCaptureError):
+                _crop_box(WindowGeometry((1, 2), wrong, frame, window), (1920, 1128), (100, 100, 10, 10))
+        wide = WindowGeometry((1, 2), (0, 35, 1921, 1093), frame, window)
+        self.assertEqual(_crop_box(wide, (1920, 1128), (0, 35, 1921, 1093)), (0, 35, 1920, 1128))
+
     def test_frame_must_follow_request_and_be_recent(self):
         now = 3 * MAX_FRAME_AGE_NS
         self.assertTrue(_usable_frame(now - 1, now - 2, now))
