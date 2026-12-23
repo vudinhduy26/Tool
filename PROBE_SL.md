@@ -4,7 +4,9 @@
 2. Nhấp đúp **ThuSL32.bat**. Trong 8 giây đưa chuột vào giữa ô số lượng đúng cửa sổ game,
    giữ yên không click. Đừng để console che ô. Hộp xác nhận hiện bản game, PID và đầu SHA-256.
    Với bản LouLx đã thử ngày 23/12, chọn **Yes** khi thấy **TNGH_FREE** và **c6d8bec44f69**
-   trên đúng cửa sổ (PID có thể đổi). Chọn **No** nếu không chắc.
+   trên đúng cửa sổ (PID có thể đổi). Với bố cục ảnh đã gửi, ô SL gần giữa, khoảng **47% từ trái,
+   51% từ trên**. Nếu thấy 60% từ trái, 12% từ trên thì đang trỏ gần đỉnh cửa sổ. Chọn **No**
+   nếu không chắc. Có thể di chuột bấm Yes vì điểm đã được khóa khi đếm ngược kết thúc.
 3. Giữ nguyên SL. Nếu sau khoảng 3 giây bản dò báo dừng, gửi log luôn, **không nhập lại**.
    Chỉ khi thấy **ĐÃ NHẬN Ô** mới tự click vào ô SL, xóa trống rồi nhập **10 → 100 → 1001 → 10**.
    Giữ mỗi số và mỗi lần trống khoảng 3 giây. Xóa hết trước khi nhập số tiếp theo.
@@ -32,7 +34,11 @@ SHA-256 do Python tính từ đường dẫn Frida trả về. Agent kiểm tra 
 
 Điểm con trỏ và gốc vùng game được Windows đổi riêng từ pixel màn hình sang đơn vị của
 cửa sổ game rồi trừ nhau. Ví dụ ở 144/96 DPI, (726, 460) px trong client tương ứng khoảng
-(484, 307) trong game. Nhật ký ghi physical, game, size, monitor_dpi, window_dpi.
+(484, 307) trong game. Bản dò giữ nguyên điểm màn hình (screen), gốc vùng game (origin),
+physical, game, size, monitor_dpi, window_dpi và awareness. Không đổi ngược điểm client ra
+màn hình vì thao tác này có thể làm mất 1 px ở tỷ lệ 150%. Khi kiểm tra lại cùng điểm,
+after_yes ghi changed rỗng nếu mọi trường khớp, hoặc từng cặp trước/sau khi khác.
+Bản dò dừng khi có thay đổi, kể cả khi gốc cửa sổ dịch một pixel.
 Bộ đếm tích lũy calls → editHits → pointHits → dialogHits lần lượt cho biết số lần gọi
 Render, đúng loại AUIEditBox, trùng vùng giữa ô và đúng lớp hộp thoại được phép.
 Chỉ đọc chữ sau khi nhận diện duy nhất qua hai đợt. Chỉ mời nhập khi hai đợt tiếp theo

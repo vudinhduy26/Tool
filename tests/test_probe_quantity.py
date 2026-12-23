@@ -1,5 +1,6 @@
 """Offline tests only. No actual game interaction or Frida attachment."""
 import io
+import json
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -16,14 +17,14 @@ class LauncherTests(unittest.TestCase):
         self.gui.GetCursorPos.return_value = (300, 400)
         self.gui.WindowFromPoint.return_value = 42
         self.gui.GetClassName.return_value = probe.CLASS
-        self.gui.ScreenToClient.return_value = (100, 150)
+        self.gui.ClientToScreen.return_value = (200, 250)
         self.gui.GetClientRect.return_value = (0, 0, 400, 300)
         self.gui.IsIconic.return_value = False
         self.pid = self.enterContext(patch.object(probe, "window_pid", return_value=99))
         self.enterContext(patch.object(probe.time, "sleep"))
         self.stdout = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
         self.enterContext(patch.object(probe, "enable_thread_dpi_awareness"))
-        self.pos = probe.Geometry((100, 150), (100, 150), (400, 300), 96, 96)
+        self.pos = probe.Geometry((100, 150), (100, 150), (400, 300), 96, 96, (300, 400), (200, 250), 0)
         self.dpi = self.enterContext(patch.object(probe, "measure_game_dpi"))
         self.dpi.return_value = SimpleNamespace(monitor_dpi=96, window_dpi=96, awareness=0)
         self.convert = self.enterContext(patch.object(probe, "hover_client_point", return_value=(100, 150)))
@@ -118,7 +119,6 @@ class LauncherTests(unittest.TestCase):
             api.take.assert_not_called()
 
     def test_game_units_from_150_percent_and_secondary_monitor(self):
-        self.gui.ScreenToClient.return_value = (726, 460)
         self.gui.GetClientRect.return_value = (0, 0, 1581, 900)
         self.dpi.return_value.monitor_dpi = 144
 
@@ -131,9 +131,9 @@ class LauncherTests(unittest.TestCase):
         for origin in [(123, 48), (-1500, 120)]:
             screen = origin[0]+726, origin[1]+460
             self.convert.side_effect = lambda hwnd, pt: _physical_to_logical_offset(user, hwnd, origin, pt)
+            self.gui.ClientToScreen.return_value = origin
             pos = probe.geometry(42, screen)
             self.assertEqual(pos.game, (484, 307))
-            self.gui.ClientToScreen.return_value = screen
             api = Mock()
             api.take.side_effect = KeyboardInterrupt
             with self.assertRaises(KeyboardInterrupt):
@@ -163,3 +163,69 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(probe.StopProbe, "mẫu cũ"):
             probe.collect(api, 99, 42, self.pos, io.StringIO(), self.digest)
         self.assertNotIn("ĐÃ NHẬN Ô", self.stdout.getvalue())
+
+    def test_original_point_survives_yes_and_lossy_client_roundtrip(self):
+        origin = (56, 69)
+        self.gui.GetClientRect.return_value = (0, 0, 1581, 900)
+        self.dpi.return_value.monitor_dpi = 144
+        self.gui.ClientToScreen.side_effect = lambda hwnd, pt: (
+            origin[0] + int(pt[0] / 1.5) * 1.5, origin[1] + int(pt[1] / 1.5) * 1.5)
+        self.convert.side_effect = lambda hwnd, pt: tuple(round((a-b)/1.5) for a,b in zip(pt, origin))
+        for physical, game, percent in [((736, 462), (491, 308), "47%"),
+                                        ((945, 105), (630, 70), "60%")]:
+            screen = tuple(a+b for a,b in zip(physical, origin))
+            self.gui.GetCursorPos.reset_mock()
+            self.gui.GetCursorPos.side_effect = [screen, AssertionError("cursor moved to Yes")]
+            self.user.MessageBoxW.return_value = 6
+            pid, hwnd, pos, _ = probe.choose(None)
+            self.assertIn(percent, self.user.MessageBoxW.call_args.args[1])
+            self.assertEqual((pos.physical, pos.game), (physical, game))
+            log = io.StringIO()
+            probe.verify(pid, hwnd, pos, log, after_yes=True)
+            self.assertEqual(json.loads(log.getvalue())["changed"], {})
+            self.assertEqual(self.gui.GetCursorPos.call_count, 1)
+            self.convert.assert_called_with(hwnd, screen)
+            self.assertTrue(all(c.args[1] == (0, 0) for c in self.gui.ClientToScreen.call_args_list))
+
+    def test_actual_change_after_yes_rejected_before_attach(self):
+        for field, value in [("origin", (201, 250)), ("size", (401, 300)), ("game", (101, 150)),
+                             ("awareness", 1), ("monitor_dpi", 144), ("window_dpi", 144)]:
+            log = io.StringIO()
+            with patch.object(probe, "geometry", return_value=self.pos._replace(**{field: value})):
+                with self.assertRaisesRegex(probe.StopProbe, field):
+                    probe.run(99, 42, self.pos, log, self.digest)
+            self.assertIn(field, json.loads(log.getvalue())["changed"])
+        self.gui.WindowFromPoint.return_value = 88
+        with self.assertRaisesRegex(probe.StopProbe, "bị che"):
+            probe.run(99, 42, self.pos, io.StringIO(), self.digest)
+        self.loader.assert_not_called()
+
+
+class NativeGeometryTests(unittest.TestCase):
+    def test_hidden_unaware_window_at_150_percent(self):
+        """Exercise real Windows coordinate virtualization without touching the game."""
+        import ctypes
+        import win32gui
+
+        context = ctypes.windll.user32.SetThreadDpiAwarenessContext
+        context.argtypes = (ctypes.c_void_p,)
+        context.restype = ctypes.c_void_p
+        old = context(-1)
+        if not old:
+            self.skipTest("No per-thread DPI support")
+        self.addCleanup(context, old)
+        hwnd = win32gui.CreateWindowEx(0, "Static", "", 0x80000000, 37, 46, 1054, 600, 0, 0, 0, None)
+        self.addCleanup(win32gui.DestroyWindow, hwnd)
+        probe.enable_thread_dpi_awareness()
+        dpi = probe.measure_game_dpi(hwnd)
+        if not dpi or (dpi.monitor_dpi, dpi.window_dpi) != (144, 96):
+            self.skipTest("Fixture requires a 150% monitor")
+        origin = win32gui.ClientToScreen(hwnd, (0, 0))
+        for physical, game in [((736, 462), (491, 308)), ((945, 105), (630, 70))]:
+            screen = tuple(a + b for a, b in zip(origin, physical))
+            pos = probe.geometry(hwnd, screen)
+            self.assertEqual(pos.size, (1581, 900))
+            self.assertEqual((pos.physical, pos.game), (physical, game))
+            with patch.object(probe.win32gui, "IsWindowVisible", return_value=True), \
+                    patch.object(probe.win32gui, "GetClassName", return_value=probe.CLASS):
+                probe.verify(probe.window_pid(hwnd), hwnd, pos, io.StringIO())

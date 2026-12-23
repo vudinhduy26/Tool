@@ -166,20 +166,26 @@ class Geometry(NamedTuple):
     size: tuple[int, int]
     monitor_dpi: int
     window_dpi: int
+    screen: tuple[int, int]
+    origin: tuple[int, int]
+    awareness: int
 
 
 def geometry(hwnd, point):
     dpi = measure_game_dpi(hwnd)
     if not dpi or dpi.awareness not in (0, 1, 2) or min(dpi.monitor_dpi, dpi.window_dpi) <= 0:
         raise StopProbe("Không xác định được DPI. Không nhập số.")
-    physical = win32gui.ScreenToClient(hwnd, point)
+    origin = win32gui.ClientToScreen(hwnd, (0, 0))
+    physical = (point[0] - origin[0], point[1] - origin[1])
+    size = win32gui.GetClientRect(hwnd)[2:]
+    if not all(0 <= value < limit for value, limit in zip(physical, size)):
+        raise StopProbe(f"Điểm {physical} ngoài vùng game {size}, gốc {origin}. Dừng nhập.")
     # Convert the origin and the point separately via Windows, including on secondary displays.
     game = hover_client_point(hwnd, point)
-    size = win32gui.GetClientRect(hwnd)[2:]
     ratio = 1 if dpi.awareness == 2 else dpi.window_dpi / dpi.monitor_dpi
     if any(abs(px * ratio - unit) > 1.1 for px, unit in zip(physical, game)):
-        raise StopProbe("Quy đổi tọa độ không khớp DPI. Không nhập số.")
-    return Geometry(physical, game, size, dpi.monitor_dpi, dpi.window_dpi)
+        raise StopProbe(f"Quy đổi {physical} → {game} không khớp DPI {dpi.monitor_dpi}/{dpi.window_dpi}. Dừng nhập.")
+    return Geometry(physical, game, size, dpi.monitor_dpi, dpi.window_dpi, point, origin, dpi.awareness)
 
 
 def choose(pid):
@@ -202,8 +208,11 @@ def choose(pid):
         raise StopProbe(f"PID {selected} chạy xajh.exe chưa hỗ trợ SHA-256 {digest}. Chưa gắn Frida.")
     label = BUILDS[digest]["label"]
     # MB_YESNO | MB_DEFBUTTON2 | MB_TOPMOST. No Enter required in game.
+    x, y = pos.physical
+    w, h = pos.size
     prompt = (f"{label} • xajh.exe • {digest[:12]}\nPID {selected}, HWND {hwnd}, ô {pos.physical} px → {pos.game} trong game.\n"
-              "Bạn vừa trỏ đúng GIỮA ô số lượng trên hộp Mua Túi B?\n"
+              f"Điểm đã khóa cách mép trái {x/w:.0%}, cách mép trên {y/h:.0%} vùng game.\n"
+              "Ô SL trên hộp Mua ở gần giữa, hơi lệch trái. Đúng vị trí này?\n"
               "Chọn Yes để dò 45 giây. Nếu không chắc, chọn No.\n"
               "Chỉ đổi SL khi thấy ĐÃ NHẬN Ô. Không Enter/Mua.")
     if ctypes.windll.user32.MessageBoxW(None, prompt, "Thử SL 32", 0x40104) != 6:
@@ -211,15 +220,28 @@ def choose(pid):
     return selected, hwnd, pos, digest
 
 
-def verify(pid, hwnd, pos):
+def verify(pid, hwnd, pos, log, *, after_yes=False):
     if window_pid(hwnd) != pid:
         raise StopProbe("PID cửa sổ đã đổi. Đã dừng.")
     if (win32gui.GetClassName(hwnd) != CLASS
             or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)):
         raise StopProbe("Mất cửa sổ game đã chọn.")
-    point = win32gui.ClientToScreen(hwnd, pos.physical)
-    if geometry(hwnd, point) != pos:
-        raise StopProbe("Vùng game hoặc DPI thay đổi. Dừng nhập.")
+    # At 150% ClientToScreen(hwnd, (736,462)) can lose a pixel. Never
+    # reconstruct the selected point from client coordinates or the current cursor.
+    try:
+        current = geometry(hwnd, pos.screen)
+    except StopProbe:
+        raise
+    except Exception as exc:
+        raise StopProbe("Không đo lại được tọa độ tại điểm đã khóa. Dừng nhập.") from exc
+    delta = {k: [a, b] for k, a, b in zip(pos._fields, pos, current) if a != b}
+    if after_yes or delta:
+        print(json.dumps({"check": "after_yes" if after_yes else "monitor", "changed": delta}),
+              file=log, flush=True)
+    if delta:
+        raise StopProbe("Thông số cửa sổ thay đổi (" + ", ".join(delta) + "). Dừng nhập.")
+    if after_yes and win32gui.WindowFromPoint(pos.screen) != hwnd:
+        raise StopProbe("Điểm đã khóa bị che sau xác nhận. Chưa gắn Frida.")
 
 
 def missing_reason(data):
@@ -235,7 +257,7 @@ def missing_reason(data):
 
 
 def collect(api, pid, hwnd, pos, log, digest):
-    verify(pid, hwnd, pos)
+    verify(pid, hwnd, pos, log)
     try:
         api.start(*pos.game, digest)
     except Exception as exc:
@@ -256,7 +278,7 @@ def collect(api, pid, hwnd, pos, log, digest):
             if time.monotonic() >= until:
                 break
             time.sleep(0.25)
-            verify(pid, hwnd, pos)
+            verify(pid, hwnd, pos, log)
             data = api.take()
             if data["blocked"]:
                 raise StopProbe("Nhiều ô hoặc ô thay đổi. Đã dừng.")
@@ -294,7 +316,7 @@ def collect(api, pid, hwnd, pos, log, digest):
 
 
 def run(pid, hwnd, pos, log, digest):
-    verify(pid, hwnd, pos)
+    verify(pid, hwnd, pos, log, after_yes=True)
     session = load_frida().attach(pid)
     try:
         script = session.create_script(SOURCE)
