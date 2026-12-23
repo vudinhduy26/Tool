@@ -56,6 +56,7 @@ from matcher import (
 )
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLEAR_KEYS, CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
+from quantity_source import denied_error, supported_build
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta, window_pid
 from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, destroy_marker_lines, dump_line,
                           parse_bag_tooltip, tooltip_lines)
@@ -172,6 +173,7 @@ class BagFilterTab(ttk.Frame):
     _hook: Optional[VirtualHoverHook] = None
     _text_reader: Optional[TooltipTextReader] = None
     _frida_text_active = False
+    _frida_text_problem = ""
     _frida_dumps = 0
     _cursorless: Optional[CursorlessInput] = None
     _wgc = None
@@ -2029,6 +2031,7 @@ class BagFilterTab(ttk.Frame):
     def _frida_text_session(self, label: str):
         """Gắn hook đọc chữ nếu đang bật; lỗi thì chỉ ghi log và dùng OCR. Luôn gỡ khi thoát."""
         self._frida_text_active = False
+        self._frida_text_problem = ""
         self._frida_dumps = 0
         if self.config.frida_text_mode:
             try:
@@ -2038,6 +2041,7 @@ class BagFilterTab(ttk.Frame):
                 self._text_hook().attach(self._game_geometry()[0])
                 self._frida_text_active = True
             except Exception as exc:
+                self._frida_text_problem = f"không gắn được Frida ({exc})"
                 self._log_from_thread(f"{label} Frida text: không gắn được ({exc}) → dùng OCR.")
         try:
             yield
@@ -2533,6 +2537,10 @@ class BagFilterTab(ttk.Frame):
         threading.Thread(target=run, daemon=True).start()
 
     def _perform_buy_batch(self, *, confirm: bool = True) -> None:
+        with ExitStack() as stack:  # Gỡ hook ô SL khi xong, khi lỗi và khi bị dừng.
+            self._buy_batch_steps(stack, confirm=confirm)
+
+    def _buy_batch_steps(self, stack: ExitStack, *, confirm: bool) -> None:
         """Mở món, nhập SL rồi bấm Mua. Chỉ bấm Mua khi đọc lại ô SL đúng TOÀN BỘ số; sai/không rõ thì dừng.
 
         confirm=False: chỉ nhập và đọc lại SL, KHÔNG bấm Mua (để thử an toàn, không tiêu tiền).
@@ -2546,15 +2554,22 @@ class BagFilterTab(ttk.Frame):
         qty = int(c.buy_qty_value)
         if qty < 1:
             raise ValueError(f"SL mua {qty} không hợp lệ; KHÔNG mua.")
-        reader = None
+        reader = source = None
         if c.frida_text_mode:
-            problem = self._frida_guard_problem()
+            problem = self._frida_text_problem or self._frida_guard_problem()
             reader = self._text_reader
             if problem or not reader.pid:
                 raise ValueError(f"[SL Frida] {problem or 'Thiếu PID'}. Chưa bấm Mua.")
             hwnd = self._game_geometry()[0]
             pid = reader.pid
-            field, seq = None, 0
+            try:
+                digest = supported_build(pid)
+            except Exception as exc:
+                why = "Windows chặn quyền kiểm tra tệp game" if denied_error(exc) else exc
+                raise ValueError(f"[SL Frida PID={pid}] {why}. Chưa bấm Mua. Muốn đọc SL bằng OCR thì bỏ tick "
+                                 "'Đọc tooltip bằng Frida'.") from exc
+        else:
+            self._log_from_thread("[SL] Nguồn đọc: OCR. Lý do: đã tắt 'Đọc tooltip bằng Frida'.")
 
         def guard():
             problem = self._frida_guard_problem()
@@ -2580,48 +2595,20 @@ class BagFilterTab(ttk.Frame):
                         raise ValueError(f"{problem} ({detail}). Chưa bấm Mua.")
                     self._log_from_thread(f"[Test SL] {detail}")
 
-        def trace_focus(phase):
-            if reader is None or confirm:
-                return
-            guard()
-            mode = "ngầm" if self._cursorless is not None or c.background_mode else "thật"
-            info = reader.quantity_focus(hwnd)
-            if info["pid"] != pid:
-                raise ValueError("Sai PID khi kiểm tra focus. Chưa bấm Mua.")
-            self._log_from_thread(f"[Test SL PID={pid} click {mode} {phase}] "
-                                  f"focus={info['focus']} class={info['cls']}")
-
-        def read_field(expected, phase):
-            nonlocal field, seq
-            self._qty_wait(0)
-            guard()
-            scale = self._dpi_scale()
-            _, (cx, cy, cw, ch) = self._game_geometry()
-            w, h = scale_length(120, scale), scale_length(28, scale)
-            if not (cx <= qx - w // 2 <= cx + cw - w and cy <= qy - h // 2 <= cy + ch - h):
-                raise ValueError("[SL Frida] Vùng ngoài client. Chưa bấm Mua.")
-            prefix = f"[SL Frida PID={pid} ({qx},{qy}) {phase}]"
+        def frida(action, *args, **kwargs):
+            """Chạy một bước của bộ đọc ô SL; mọi lỗi đều dừng, không chuyển sang OCR."""
             try:
-                sample = reader.quantity(hwnd, qx, qy, w, h)
-                if (sample['pid'] != pid or not sample['field'] or field and field != sample['field']
-                        or type(sample['seq']) is not int or sample['seq'] <= seq):
-                    raise ValueError("Sai PID, đổi ô hoặc mẫu cũ")
-                field, seq = sample['field'], sample['seq']
-                if field == "popup-image":
-                    self._log_from_thread(f"{prefix} focus={sample['focus']} class={sample['cls']}, "
-                                          "kiểm ảnh ô SL vì game không có Edit nhận focus.")
-                    guard()
-                    numbers = self._qty_box_numbers(qx, qy, expected=int(expected) if expected else None,
-                                                    allow_total=False, geometry_only=expected is None)
-                    if expected is not None and numbers != ([expected] if expected else []):
-                        raise ValueError(f"Ảnh ô SL đọc {numbers!r}, cần {expected!r}")
-                elif expected is not None and sample['text'] != expected:
-                    raise ValueError(f"Đọc {sample['text']!r}, cần {expected!r}")
+                return action(*args, **kwargs)
             except Exception as exc:
-                raise ValueError(f"{prefix} {exc}. Chưa bấm Mua.") from exc
+                why = str(exc).rstrip(".")
+                raise ValueError(f"[SL Frida PID={pid}] {why}. Chưa bấm Mua.") from exc
+
+        def read_field(expected, phase, **kwargs):
+            check_target()
+            got = frida(source.expect, expected, self._qty_wait, **kwargs)
             guard()
-            result = "đã xác định ô" if expected is None else f"đúng {expected!r}"
-            self._log_from_thread(f"{prefix} nguồn={field} mẫu {seq} {result}.")
+            self._log_from_thread(f"[SL Frida PID={pid}] {phase}: đọc {got.values}, mẫu {got.seq}, "
+                                  f"tiêu điểm={'có' if got.focus else 'không'}.")
 
         popup_only = os.getenv("TNGH_QTY_DIAG") == "1" and reader is not None
         if os.getenv("TNGH_POPUP_ONLY") == "1" and (not popup_only or qty != 100 or confirm):
@@ -2637,19 +2624,21 @@ class BagFilterTab(ttk.Frame):
         qx, qy = self._pt(c.buy_qty_point)
         if reader is not None:
             check_target()
-            if popup_only or (not confirm and self._cursorless is None and not c.background_mode):
-                self._qty_box_numbers(qx, qy, geometry_only=True)
-        trace_focus("trước")
-        if reader is not None:
+            source = frida(stack.enter_context, frida(reader.quantity_reader, hwnd, digest))
+            center = frida(source.locate, self._qty_wait)
+            if not source.contains((qx, qy)):
+                raise ValueError(f"[SL Frida PID={pid}] Điểm Ô Số lượng đã chọn nằm ngoài ô thật (tâm {center} px "
+                                 "trong vùng game). Hãy chọn lại 'Ô Số lượng (popup)'. Chưa bấm Mua.")
+            self._log_from_thread(f"[SL Frida PID={pid}] Nguồn đọc: CDlgQshopCheckSingle/Edt_InputNum, "
+                                  f"tâm {center} px trong vùng game.")
             check_target()
         self._do_click(qx, qy)
         time.sleep(0.15)
-        trace_focus("sau")
         # 1) Xóa sạch giá trị cũ (game điền sẵn 1), 2) đọc lại phải TRỐNG, 3) mới gõ SL, 4) đọc lại đúng toàn bộ SL.
         start = time.monotonic()
         self._qty_wait(0)
         if reader is not None:
-            read_field(None, "xác minh ô trước xóa")
+            read_field(None, "trước khi xóa")
             check_target()
             self._do_clear_number()
             self._qty_wait(0.2)
@@ -2675,9 +2664,7 @@ class BagFilterTab(ttk.Frame):
         self._qty_wait(0.15)
         typed = time.monotonic()
         if reader is not None:
-            read_field(str(qty), "1/2")
-            self._qty_wait(0.2)
-            read_field(str(qty), "2/2")
+            read_field(str(qty), "sau khi nhập")
         else:
             first = self._qty_box_numbers(qx, qy, expected=qty)
             if not first:
@@ -2688,13 +2675,15 @@ class BagFilterTab(ttk.Frame):
                               f"gõ và chờ {(typed-cleared)*1000:.0f} ms, "
                               f"kiểm số (kể cả thử lại) {(checked-typed)*1000:.0f} ms.")
         if not confirm:
-            self._log_from_thread(f"[Test nhập SL] Ô số lượng đọc lại đúng {qty}. KHÔNG bấm Mua; hãy tự đóng hộp mua "
-                                  "trong game (nút X/Hủy).")
+            origin = "Frida" if source is not None else "OCR"
+            self._log_from_thread(f"[Test nhập SL] Nguồn {origin}: ô số lượng đọc lại đúng {qty}. KHÔNG bấm Mua; "
+                                  "hãy tự đóng hộp mua trong game (nút X/Hủy).")
             return
         if c.buy_confirm_point:
             cfx, cfy = self._pt(c.buy_confirm_point)
             self._qty_wait(0)
             if reader is not None:
+                read_field(str(qty), "ngay trước khi bấm Mua", settle=0)
                 check_target()
             self._do_click(cfx, cfy)
             time.sleep(0.45)
@@ -2710,7 +2699,7 @@ class BagFilterTab(ttk.Frame):
         return numbers == [str(int(qty))], numbers
 
     def _qty_box_numbers(self, qx: int, qy: int, *, expected: int | None = None,
-                         allow_total: bool = True, geometry_only: bool = False) -> list[str]:
+                         allow_total: bool = True) -> list[str]:
         _, (cx, cy, cw, ch) = self._game_geometry()
         scale = self._dpi_scale()
         w, h = scale_length(120, scale), scale_length(28, scale)
@@ -2748,9 +2737,6 @@ class BagFilterTab(ttk.Frame):
             down = gray[18:24, right+6:right+17].max()
             if up < 120 or down < 100:
                 raise reject(f"Nút tăng/giảm: {up}/{down}.")
-            if geometry_only:
-                self._log_from_thread(f"[SL] Đã thấy viền và nút tăng giảm tại {region}.")
-                return []
             field = image.crop((left+1, 2, right, 26))
             pixels = np.asarray(field.convert("L"))
             # Chỉ nền tối có chuyển sắc mới là trống. Ảnh mất dữ liệu

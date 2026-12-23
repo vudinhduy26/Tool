@@ -14,6 +14,8 @@ import bag_cursorless as bc
 import virtual_hover as vh
 from bag_config import BagFilterConfig, compute_grid_centers
 from bag_filter_tab import NO_MOUSE_DIALOG_HINT, WGC_STALL_RETRIES, BagFilterTab, GameWindowError
+from quantity_fakes import FakeGame
+from quantity_source import BUILDS, Geometry, QuantityReader, StopProbe
 from test_virtual_hover import FakeFrida
 from wgc_capture import WgcCaptureError
 
@@ -519,87 +521,132 @@ class BuyQuantityTests(unittest.TestCase):
         with patch("bag_filter_tab.time.sleep"):
             tab._perform_buy_batch(**kwargs)
 
-    def frida_buy_tab(self, last):
-        tab, order = self.buy_tab([])
-        tab.config.frida_text_mode = True
-        tab._frida_text_active = True
+    def frida_buy_tab(self, qty=100):
+        """Tab Túi B thật + bộ đọc ô SL thật; chỉ game và Frida là giả. Phím của tool đổi chữ trong ô giả."""
+        tab, order = self.buy_tab([], qty=qty)
+        digest = next(d for d, build in BUILDS.items() if "popup" in build)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "xajh.exe").write_bytes(b"")
+        self.build = self.enterContext(patch("bag_filter_tab.supported_build", return_value=digest))
+        self.enterContext(patch("bag_filter_tab.window_pid", return_value=60480))
+        self.enterContext(patch("quantity_source.verify"))
+        self.enterContext(patch("quantity_source.geometry",
+                                return_value=Geometry((1000, 800), 96, 96, (0, 0), 0)))
+        self.enterContext(patch("quantity_source.hashlib.sha256")).return_value.hexdigest.return_value = digest
+        game = FakeGame(60480, folder / "xajh.exe", spot={"id": "A", "rect": [479, 491, 42, 18], "scale": 0.75})
+        tab.config.frida_text_mode = tab._frida_text_active = True
         tab._text_reader = Mock(pid=60480, attached=True)
-        tab._text_reader.quantity_focus.return_value = dict(pid=60480, focus="0x0", cls="?")
+        tab._text_reader.quantity_reader.side_effect = lambda hwnd, build: QuantityReader(game, 60480, hwnd, build)
+        tab._qty_box_numbers = Mock(side_effect=AssertionError("OCR không được tham gia khi dùng Frida"))
+        tab._do_clear_number.side_effect = lambda **kw: (order.append(("clear",)), setattr(game, "text", ""))
+        tab._do_type_digits.side_effect = lambda text: (order.append(("type", text)), setattr(game, "text", text))
         tab._dpi_scale = Mock(return_value=1)
-        first = dict(pid=60480, field="0x12", seq=2, text="100")
-        tab._text_reader.quantity.side_effect = [
-            dict(first, seq=1, text="1"), dict(first, seq=2, text=""), dict(first, seq=3),
-            dict(first, seq=4) | last if isinstance(last, dict) else last]
-        return tab, order
+        return tab, order, game
 
-    @patch("bag_filter_tab.window_pid", return_value=60480)
-    def test_frida_buy_without_ocr(self, pid):
-        for confirm in (True, False):
-            tab, order = self.frida_buy_tab({})
-            with patch("bag_filter_tab.time.sleep"):
-                tab._test_buy_batch(confirm)
-            self.assertEqual(tab._text_reader.quantity.call_args_list, [call(HWND, 500, 500, 120, 28)] * 4)
-            self.assertEqual(("click", (600, 600)) in order, confirm)
-            tab._grab_region.assert_not_called()
-            tab.ocr.recognize_image.assert_not_called()
+    def assert_stopped(self, tab, order, game, reason, **kwargs):
+        with self.assertRaisesRegex(ValueError, f"(?s){reason}.*[Cc]hưa bấm Mua"):
+            self.run_buy(tab, **kwargs)
+        self.assertNotIn(("click", (600, 600)), order)
+        self.assertEqual(game.live, set())
+        tab.ocr.recognize_image.assert_not_called()
 
-    @patch("bag_filter_tab.window_pid", return_value=60480)
-    def test_frida_buy_rejects_uncertain_second_read(self, pid):
-        for last in ({"text": "1100"}, {"text": "100 "}, {"text": ""}, {"pid": 123},
-                     {"field": "0x13"}, {"seq": 2}, RuntimeError("detached"), None):
-            tab, order = self.frida_buy_tab(last)
-            with self.subTest(last=last), self.assertRaisesRegex(ValueError, "Chưa bấm Mua"):
-                self.run_buy(tab)
-            self.assertNotIn(("click", (600, 600)), order)
-            tab._grab_region.assert_not_called()
+    def logs(self, tab):
+        return "\n".join(c.args[0] for c in tab._log.call_args_list)
 
-    @patch("bag_filter_tab.window_pid", return_value=60481)
-    def test_frida_buy_wrong_pid(self, pid):
-        tab, order = self.frida_buy_tab({})
-        with self.assertRaisesRegex(ValueError, "60481"):
-            self.run_buy(tab)
-        self.assertEqual(order, [])
-
-    @patch("bag_filter_tab.window_pid", return_value=60480)
     @patch("bag_filter_tab.foreground_region_problem", new=lambda *_: "")
     @patch("bag_filter_tab.win32gui.GetForegroundWindow", return_value=HWND)
     @patch("bag_filter_tab.win32gui.WindowFromPoint", return_value=HWND)
-    def test_custom_popup_reads_actual_field_in_both_modes(self, point, foreground, pid):
+    def test_frida_quantity_buys_exact_amount_in_each_mode(self, point, foreground):
         for background in (True, False):
-            for last in ("100", "10", "1100", "1001", "100|", "caret"):
-                with self.subTest(background=background, last=last):
-                    tab, order = self.frida_buy_tab({})
-                    if not background:
-                        tab._cursorless = None
-                    tab.config.background_mode = background
-                    tab._text_reader.quantity.side_effect = [
-                        dict(pid=60480, field="popup-image", seq=i, focus="0x0" if background else "0x100886",
-                             cls="?" if background else "XAJHElementClient Web Window") for i in range(1, 5)]
-                    preflight = not background and last in ("100", "caret")
-                    tab._grab_region.side_effect = ([quantity_frame()] if preflight else []) + [
-                        quantity_frame(), quantity_frame(False), quantity_frame(),
-                        caret_frame("caret") if last == "caret" else quantity_frame()]
-                    tab.ocr.recognize_image.side_effect = [(["100"], None, 0), (["100|" if last == "caret" else last], None, 0)]
-                    tab._qty_total_confirms = Mock(return_value="OK")
-                    if last in ("100", "caret"):
-                        self.run_buy(tab, confirm=False)
-                    else:
-                        with self.assertRaises(ValueError):
-                            self.run_buy(tab)
-                    self.assertEqual(tab._grab_region.call_count, 5 if preflight else 4)
-                    tab._qty_total_confirms.assert_not_called()
-                    self.assertNotIn(("click", (600, 600)), order)
+            for qty in (1, 10, 100, 999):
+                for confirm in (True, False):
+                    with self.subTest(background=background, qty=qty, confirm=confirm):
+                        tab, order, game = self.frida_buy_tab(qty)
+                        if not background:
+                            tab._cursorless = None
+                        tab.config.background_mode = background
+                        with patch("bag_filter_tab.time.sleep"):
+                            tab._test_buy_batch(confirm)
+                        expected = [("click", (300, 100)), ("click", (500, 500)), ("clear",), ("type", str(qty))]
+                        self.assertEqual(order, expected + [("click", (600, 600))] * confirm)
+                        self.assertEqual(game.live, set())
+                        text = self.logs(tab)
+                        self.assertIn("Nguồn đọc: CDlgQshopCheckSingle/Edt_InputNum", text)
+                        self.assertIn(f"sau khi nhập: đọc ['{qty}']", text)
+                        self.assertEqual("ngay trước khi bấm Mua" in text, confirm)
+                        tab.ocr.recognize_image.assert_not_called()
+                        tab._grab_region.assert_not_called()
 
-    @patch("bag_filter_tab.window_pid", return_value=60480)
-    def test_custom_popup_missing_before_clear(self, pid):
-        tab, order = self.frida_buy_tab({})
-        tab._text_reader.quantity.side_effect = [dict(pid=60480, field="popup-image", seq=1,
-                                                      focus="0x0", cls="?")]
-        tab._grab_region.side_effect = [Image.new("RGB", (120, 28))]
-        with self.assertRaises(ValueError):
-            self.run_buy(tab, confirm=False)
-        tab._do_clear_number.assert_not_called()
+    def test_trial_never_presses_buy_or_enter(self):
+        tab, order, _ = self.frida_buy_tab()
+        tab._do_press_vk = Mock()
+        self.run_buy(tab, confirm=False)
+        tab._do_press_vk.assert_not_called()
+        self.assertNotIn(("click", (600, 600)), order)
+
+    def test_frida_wrong_or_blank_after_typing_stops(self):
+        for shown in ("1100", "10", "", "1001"):
+            tab, order, game = self.frida_buy_tab()
+            tab._do_type_digits.side_effect = lambda text, shown=shown: setattr(game, "text", shown)
+            self.assert_stopped(tab, order, game, "cần '100'")
+
+    def test_frida_field_not_cleared_stops_before_typing(self):
+        tab, order, game = self.frida_buy_tab()
+        tab._do_clear_number.side_effect = None
+        self.assert_stopped(tab, order, game, "đọc \\['1'\\], cần ''")
         tab._do_type_digits.assert_not_called()
+
+    def test_value_changed_right_before_buy_stops(self):
+        tab, order, game = self.frida_buy_tab()
+        log = tab._log.side_effect
+        tab._log.side_effect = lambda text, *a: setattr(game, "text", "1001") if text.startswith("[SL] Xóa") else log
+        self.assert_stopped(tab, order, game, "đọc \\['1001'\\], cần '100'")
+
+    def test_dialog_closed_changed_or_frida_lost_after_typing_stops(self):
+        old = dict(id="A", seq=0, text="100", focus=True)
+        for change, reason in [(dict(samples=[], fresh=0), "đã đóng"), (dict(blocked="Nhiều ô hoặc ô SL thay đổi"), "Nhiều ô"),
+                               (dict(samples=[old]), "mẫu cũ"), (dict(samples=[old | dict(id="B", seq=999)]), "Đổi ô"),
+                               (dict(active=False), "Mất nguồn")]:
+            with self.subTest(reason):
+                tab, order, game = self.frida_buy_tab()
+                tab._do_type_digits.side_effect = lambda text: (setattr(game, "text", text), game.sticky.update(change))
+                self.assert_stopped(tab, order, game, reason)
+        tab, order, game = self.frida_buy_tab()
+        game.overrides = {8: RuntimeError("script is destroyed")}
+        self.assert_stopped(tab, order, game, "destroyed")
+
+    def test_no_popup_or_click_point_outside_field_stops_before_field_click(self):
+        tab, order, game = self.frida_buy_tab()
+        game.sticky = dict(spot=None, popupHits=0, spotHits=0, fresh=0)
+        self.assert_stopped(tab, order, game, "Không thấy hộp Mua")
+        self.assertEqual(order, [("click", (300, 100))])
+        tab, order, game = self.frida_buy_tab()
+        game.spot = game.spot | {"rect": [600, 491, 42, 18]}
+        self.assert_stopped(tab, order, game, "nằm ngoài ô thật")
+        self.assertEqual(order, [("click", (300, 100))])
+
+    def test_unusable_frida_stops_before_any_click_with_reason(self):
+        for prepare, reason in [
+                (lambda tab: setattr(self.build, "side_effect", StopProbe("bản game chưa đối chiếu hộp Mua")), "chưa đối chiếu"),
+                (lambda tab: setattr(self.build, "side_effect", PermissionError("secret")), "chặn quyền"),
+                (lambda tab: setattr(tab, "_frida_text_problem", "không gắn được Frida (denied)"), "không gắn được"),
+                (lambda tab: setattr(tab._text_reader, "attached", False), "mất kết nối"),
+                (lambda tab: setattr(tab._text_reader, "pid", 60481), "60481")]:
+            tab, order, game = self.frida_buy_tab()
+            prepare(tab)
+            self.assert_stopped(tab, order, game, reason)
+            self.assertEqual(order, [])
+
+    def test_frida_turned_off_keeps_ocr_and_logs_reason(self):
+        tab, order = self.buy_tab([[""], ["100"], ["100"]])
+        self.run_buy(tab)
+        self.assertEqual(order[-1], ("click", (600, 600)))
+        self.assertIn("Nguồn đọc: OCR. Lý do", self.logs(tab))
+
+    def test_stop_button_during_frida_read_unhooks(self):
+        tab, order, game = self.frida_buy_tab()
+        tab._stop_event.wait.side_effect = lambda seconds: game.takes >= 6
+        self.assert_stopped(tab, order, game, "Đã dừng")
 
     def test_custom_narrow_stroke_never_counts_as_number_or_blank(self):
         tab, _ = self.buy_tab([])
@@ -616,7 +663,7 @@ class BuyQuantityTests(unittest.TestCase):
     @patch("bag_filter_tab.win32gui.SetForegroundWindow")
     @patch("bag_filter_tab.win32gui.GetForegroundWindow")
     def test_real_qty_activation_waits_and_fails_closed(self, foreground, activate, pid):
-        tab, order = self.frida_buy_tab({})
+        tab, order, _ = self.frida_buy_tab()
         tab._cursorless = None
         tab.config.no_mouse_mode = tab.config.background_mode = False
         tab._check_game_window = Mock()
@@ -628,8 +675,7 @@ class BuyQuantityTests(unittest.TestCase):
         foreground.return_value = 12
         with self.assertRaisesRegex(ValueError, "tiền cảnh"):
             tab._prepare_qty_foreground(*args)
-        pid.return_value = 123
-        with self.assertRaisesRegex(ValueError, "Đổi game"):
+        with patch("bag_filter_tab.window_pid", return_value=123), self.assertRaisesRegex(ValueError, "Đổi game"):
             tab._prepare_qty_foreground(*args)
         self.assertEqual(activate.call_count, 2)
         self.assertEqual(order, [])
@@ -639,7 +685,7 @@ class BuyQuantityTests(unittest.TestCase):
     @patch("bag_filter_tab.win32gui.WindowFromPoint", return_value=HWND)
     @patch("bag_filter_tab.foreground_region_problem", return_value="bị che")
     def test_real_qty_obstructed_before_click(self, region, point, foreground, pid):
-        tab, order = self.frida_buy_tab({})
+        tab, order, _ = self.frida_buy_tab()
         tab._cursorless = None
         tab.config.no_mouse_mode = tab.config.background_mode = False
         tab._get_current_buy_point.return_value = None
