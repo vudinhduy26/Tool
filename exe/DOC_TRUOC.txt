@@ -18,6 +18,8 @@ TNGH-Tool ban EXE (Windows 10/11 64-bit, khong can cai Python)
    tat tool, mo bang Duc lai Than Khi co vu khi trong o, dua chuot ra ngoai game, mo PowerShell bang quyen Admin:
    .\TNGH-Thu.exe --thu vu-khi --pid <PID> --nhan-vat '<ten>' --cau-hinh '<thu muc tool chinh>'
    Lenh tren chi xem truoc, khong bam. Bam that thi them  --mon '<OPT va ky nang ma buoc xem truoc in ra>' --bam-that
+   So nguyen lieu doc tu chu trong game bang Frida, khong duoc thi OCR. Ca hai deu khong doc duoc thi khong bam; chi khi do
+   moi them  --nguyen-lieu '229173/10'  (dang co/can, chu nhin bang mat tren bang). So nay duoc in ro trong nhatky.txt.
    Dung: Ctrl+C, F12, F10, F8 hoac Esc. Cau hinh cua tool chinh chi duoc doc.
    Ket qua: logs\ThuThat\<gio chay>_vu-khi_...\ketqua.txt va anh truoc, sau moi lan bam.
    Co --bam-that thi lenh tu xem truoc, cho 5 giay roi bam trong cung mot phien Frida; khong can chay xem truoc rieng.

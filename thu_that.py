@@ -2,6 +2,8 @@
 
     TNGH-Thu.exe --thu vu-khi --pid <PID> --nhan-vat Nhên --cau-hinh <thư mục tool chính> --mon '<OPT và kỹ năng>' [--bam-that]
 
+Số nguyên liệu lấy từ chữ trong game qua Frida, không được thì OCR. Cả hai không chắc thì không bấm, trừ khi chủ ghi số đã
+nhìn bằng mắt: --nguyen-lieu 229173/10. Tham số này chỉ có ở lệnh thử này và luôn được in ra log khi được dùng.
 --mon là món chủ cho phép đúc, đúng như bước xem trước in ra; OPT trong game khác thì không bấm lần nào.
 Có --bam-that thì xem trước, chờ 5 giây rồi bấm, trong cùng một phiên Frida; xem trước không đạt điều kiện thì không bấm.
 Vũ Khí: bấm F9 của tool, chỉ nút Đúc lại của bảng Đúc lại Thần Khí, tối đa 3 lần, không mua/hủy/chuyển món nào.
@@ -64,6 +66,8 @@ def parse_args(argv):
     parser.add_argument("--nhan-vat", dest="name", required=True)
     parser.add_argument("--cau-hinh", dest="config", type=Path, required=True)
     parser.add_argument("--mon", dest="item", default="", help="món được phép đúc: 'OPT 1; OPT 2; [Phái]Kỹ năng+1'")
+    parser.add_argument("--nguyen-lieu", dest="material", default="",
+                        help="'đang có/cần' chủ nhìn thấy trên bảng, chỉ dùng khi Frida và OCR đều không đọc được")
     parser.add_argument("--bam-that", dest="real", action="store_true")
     args = parser.parse_args(argv)
     args.name = unicodedata.normalize("NFC", args.name).strip()
@@ -71,6 +75,11 @@ def parse_args(argv):
         parser.error(f"phần {args.part} chỉ được chạy trên nhân vật {CHARACTERS[args.part]}, không phải {args.name!r}")
     if args.part == "vu-khi" and args.real and not item_parts(args.item):
         parser.error("bấm thật cần --mon '...' đúng như bước xem trước in ra")
+    if args.material:
+        match = re.fullmatch(r"([0-9]{1,9})/([0-9]{1,6})", args.material.replace(" ", ""))
+        if args.part != "vu-khi" or not match or int(match[2]) <= 0:
+            parser.error("--nguyen-lieu chỉ dùng cho vu-khi, dạng <đang có>/<cần>, ví dụ 229173/10")
+        args.material = int(match[1]), int(match[2])
     if args.pid <= 0:
         parser.error("PID không hợp lệ")
     return args
@@ -156,8 +165,8 @@ class WeaponTrial:
     TOTAL_S, HARD_S = 60.0, 75.0
     ALLOW = ("weapon_background_click", "_post_left_click")
 
-    def __init__(self, app_module, app, guard: Guard, report: Report, item: str = ""):
-        self.item = item
+    def __init__(self, app_module, app, guard: Guard, report: Report, item: str = "", seen=None):
+        self.item, self.seen = item, seen or None  # seen: (đang có, cần) chủ xác nhận bằng mắt.
         self.module, self.app, self.guard, self.report = app_module, app, guard, report
         self.clicks, self.wgc, self.name = 0, None, None
         self.readings: list[dict] = []
@@ -203,22 +212,43 @@ class WeaponTrial:
         return self.wgc.grab(tuple(client), self.guard.stopped)
 
     def material(self, image, client) -> tuple[int, int] | None:
-        """(đang có, cần) của nguyên liệu trên bảng; None nếu không đọc chắc: hai cách đọc phải ra cùng một số."""
-        snap = self.layout().snapshot()
+        """(đang có, cần) của nguyên liệu: chữ trong game, rồi OCR, rồi số chủ xác nhận. None nếu không có nguồn nào."""
+        from layout_source import StopProbe, artifact_material
+        note, snap = self.report.note, self.layout().snapshot()
+        try:
+            found = artifact_material(snap)
+            note(f"Nguyên liệu đọc từ chữ trong game (Frida): {found[0]}/{found[1]}.")
+            return found
+        except StopProbe as exc:
+            note(f"Frida không đọc được số nguyên liệu: {exc} Thử OCR.")
+        found = self.material_ocr(image, client, snap)
+        if found:
+            note(f"Nguyên liệu đọc bằng OCR: {found[0]}/{found[1]}.")
+        elif self.seen:
+            have, need = self.seen
+            found = have - self.clicks * need, need
+            note(f"DÙNG SỐ NGUYÊN LIỆU CHỦ XÁC NHẬN BẰNG MẮT: --nguyen-lieu {have}/{need}, đã bấm {self.clicks} lần, "
+                 f"còn tính là {found[0]}. Frida và OCR đều không đọc được.")
+        return found
+
+    def material_ocr(self, image, client, snap) -> tuple[int, int] | None:
+        """Ít nhất hai lần đọc rõ 'số/số' và mọi lần đọc rõ đều ra cùng một số."""
         dialog = snap.dialog("artifact")
         item = next((c for c in dialog["controls"] if c["name"] == "Img_Item" and c["shown"]), None)
         if item is None:
             return None
         frame = snap.control_frame(dialog, item)
         # Số dài như 229233/10 tràn ra ngoài biểu tượng: cắt sát biểu tượng sẽ đọc thiếu chữ số.
-        x, y, pad = frame.left - client[0], frame.top - client[1], frame.width * 1.3
-        crop = image.crop((round(x - pad), round(y + frame.height * 0.25), round(x + frame.width + pad), round(y + frame.height)))
-        found = set()
-        for upscale, invert in ((2.5, True), (4, False)):
-            match = re.fullmatch(r"(\d+)/(\d+)", "".join(self.app.ocr.recognize_image(crop, upscale=upscale, invert=invert)[0])
-                                 .replace(" ", ""))
-            found.add((int(match[1]), int(match[2])) if match else None)
-        return found.pop() if len(found) == 1 else None
+        # Biểu tượng cuộn nằm sau chữ làm một cách cắt đọc hỏng (24/12: 229173/10 thành 22917.3/10), nên cắt hai kiểu.
+        x, y, w, h = frame.left - client[0], frame.top - client[1], frame.width, frame.height
+        found = []
+        for left, top, right, bottom in ((-0.85, 0.17, 2.3, 0.93), (-0.2, 0, 2.35, 0.93)):
+            crop = image.crop((round(x + left * w), round(y + top * h), round(x + right * w), round(y + bottom * h)))
+            for upscale, invert in ((2.5, True), (4, False)):
+                text = "".join(self.app.ocr.recognize_image(crop, upscale=upscale, invert=invert)[0] or [])
+                if match := re.fullmatch(r"([0-9]+)/([0-9]+)", text.replace(" ", "")):
+                    found.append((int(match[1]), int(match[2])))
+        return found[0] if len(found) >= 2 and len(set(found)) == 1 else None
 
     def _item_problem(self, reading) -> str:
         if self.item and item_parts(item_text(reading)) != item_parts(self.item):
@@ -421,7 +451,7 @@ def run(app_module, args) -> int:
     for name in ("save", "save_weapon_hover_mode", "save_weapon_capture_mode", "refresh_scan_region"):
         setattr(type(app.config), name, lambda self, *_a, **_kw: None)
     type(app.bag_tab.config).save = lambda self, *_a, **_kw: None
-    trial = (WeaponTrial(app_module, app, guard, report, args.item) if kind is WeaponTrial
+    trial = (WeaponTrial(app_module, app, guard, report, args.item, args.material) if kind is WeaponTrial
              else BagTrial(app, guard, report, refused=Refused))
     remove_keys = listen_for_stop(guard)
     start = time.perf_counter()
@@ -468,6 +498,10 @@ def run(app_module, args) -> int:
                 raise Refused(f"Không thấy cửa sổ xajh.exe có PID {args.pid}.")
             guard.check(hwnd)
             app.ocr.ensure_loaded()
+            # Nạp chương trình và OCR mất tới 26 giây (log 24/12), nên giới hạn chạy tính từ lúc nạp xong.
+            loading.cancel()
+            for timer in timers:
+                timer.start()
             go = trial.work(hwnd, args.real, pause)
             if not args.real:
                 report.result(title, "XEM XONG", "Chưa bấm gì. Thêm --bam-that để bấm thật.")
@@ -481,9 +515,10 @@ def run(app_module, args) -> int:
 
     timers = [threading.Timer(kind.TOTAL_S, guard.stop, (f"quá {kind.TOTAL_S:.0f} giây",)),
               threading.Timer(kind.HARD_S, too_long)]
-    for timer in timers:
+    loading = threading.Timer(kind.HARD_S, too_long)
+    for timer in (loading, *timers):
         timer.daemon = True
-        timer.start()
+    loading.start()
     try:
         trial.configure(copy_config(args.config, report.folder, kind.CONFIG))
         threading.Thread(target=prepare, daemon=True).start()
@@ -496,7 +531,7 @@ def run(app_module, args) -> int:
         pass
     remove_keys()
     close_hooks(note=report.note, pid=args.pid)
-    for timer in timers:
+    for timer in (loading, *timers):
         timer.cancel()
     if trial.armed:
         report.result(title, *trial.summary())

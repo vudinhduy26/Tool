@@ -1,5 +1,6 @@
 """Lệnh chạy thử thật: giới hạn bấm, đúng nhân vật, dừng an toàn. F9 thật chạy trên game giả (gia_lap_thu_that.py)."""
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -12,13 +13,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from PIL import Image
+
 import thu_that as trial
 
 HERE = Path(__file__).resolve().parent
 NEN = "LouLx Game - VN - Kiếm Ảnh Tình Xưa - Nhên"
 CASES = ("xem trước", "không đạt", "đạt sẵn", "đạt sau 2", "đổi nhân vật", "sai nhân vật", "sai PID", "hộp lạ", "hộp có sẵn",
          "hộp thường", "thiếu ngay", "hết nguyên liệu", "không đọc được nguyên liệu", "đổi món", "phím dừng", "không đổi",
-         "chưa mở bảng", "khác món", "đổi OPT trước khi bấm")
+         "chưa mở bảng", "khác món", "đổi OPT trước khi bấm", "chỉ OCR", "chủ xác nhận", "chủ xác nhận thiếu")
 
 
 def play(cases):
@@ -79,6 +82,15 @@ class WeaponRunTests(unittest.TestCase):
         self.check("thiếu ngay", 0, 1, "có 0, cần 10")
         self.check("hết nguyên liệu", 2, 1, "có 3, cần 10")
         self.check("không đọc được nguyên liệu", 0, 1, "Không đọc chắc")
+        self.assertIn("đọc từ chữ trong game (Frida): 30/10", self.runs["không đạt"]["log"])
+        self.assertIn("đọc bằng OCR: 30/10", self.check("chỉ OCR", 3, 0)["log"])
+
+    def test_count_confirmed_by_the_owner_is_logged_and_reduced_by_each_click(self):
+        run = self.check("chủ xác nhận", 3, 0)
+        for text in ("CHỦ XÁC NHẬN BẰNG MẮT: --nguyen-lieu 229173/10", "đã bấm 2 lần, còn tính là 229153"):
+            self.assertIn(text, run["log"])
+        self.check("chủ xác nhận thiếu", 1, 1, "có 5, cần 10")
+        self.assertNotIn("CHỦ XÁC NHẬN", self.runs["không đạt"]["log"])
 
     def test_other_reasons_to_stop(self):
         self.check("đổi món", 1, 1, "Kiếm khác")
@@ -91,7 +103,45 @@ class WeaponRunTests(unittest.TestCase):
         self.check("đổi OPT trước khi bấm", 0, 1, "khác món được phép đúc")
 
 
+class MaterialPictureTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("rapidocr"), "cần rapidocr")
+    def test_ocr_fallback_on_the_real_picture(self):
+        """Ảnh thật của Nhên 24/12 00:03: chữ 229173/10 đè lên biểu tượng cuộn, bản b4247b4 từ chối."""
+        from layout_source import Frame
+        from ocr_engine import VietnameseOCREngine
+        engine = VietnameseOCREngine()
+        engine.ensure_loaded()
+        image = Image.open(HERE / "data" / "nguyen_lieu_20261224.png")
+        item = {"name": "Img_Item", "shown": True}
+        # Img_Item theo log: (170, 31, 28, 28) trong hộp ở (92, 108), nhân 1,5 px; ảnh cắt từ (330, 190).
+        snap = SimpleNamespace(dialog=lambda _kind: {"controls": [item]},
+                               control_frame=lambda *_a: Frame((92 + 170) * 1.5 - 4 - 330, (108 + 31) * 1.5 - 1.5 - 190, 42, 42))
+        found = trial.WeaponTrial.material_ocr(SimpleNamespace(app=SimpleNamespace(ocr=engine)), image, (0, 0), snap)
+        self.assertEqual(found, (229173, 10))
+
+    def test_ocr_needs_two_clear_reads_that_agree(self):
+        from layout_source import Frame
+        snap = SimpleNamespace(dialog=lambda _kind: {"controls": [{"name": "Img_Item", "shown": True}]},
+                               control_frame=lambda *_a: Frame(60, 20, 42, 42))
+        for reads, wanted in (((["229173/10"], ["22917.3/10"], [], ["229173/10"]), (229173, 10)),
+                              ((["229173/10"], [], [], []), None),
+                              ((["229173/10"], ["229173/10"], ["29173/10"], []), None),
+                              (([], None, ["229173"], []), None)):
+            ocr = Mock(recognize_image=Mock(side_effect=[(r, None, 0) for r in reads]))
+            found = trial.WeaponTrial.material_ocr(SimpleNamespace(app=SimpleNamespace(ocr=ocr)),
+                                                   Image.new("RGB", (200, 90)), (0, 0), snap)
+            self.assertEqual(found, wanted, reads)
+
+
 class RuleTests(unittest.TestCase):
+    def test_confirmed_material_only_for_the_weapon_command(self):
+        weapon = ["--thu", "vu-khi", "--pid", "5", "--nhan-vat", "Nhên", "--cau-hinh", "."]
+        self.assertEqual(trial.parse_args([*weapon, "--nguyen-lieu", "229173/10"]).material, (229173, 10))
+        for bad in ([*weapon, "--nguyen-lieu", "229173"], [*weapon, "--nguyen-lieu", "5/0"],
+                    ["--thu", "tui-b", "--pid", "5", "--nhan-vat", "66B", "--cau-hinh", ".", "--nguyen-lieu", "9/1"]):
+            with self.subTest(bad), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                trial.parse_args(bad)
+
     def test_character_comes_from_the_end_of_the_title(self):
         for title, name in ((NEN, "Nhên"), ("LouLx Game - VN - Kiếm Ảnh Tình Xưa - 66B  [ID:1050758]", "66B"),
                             (NEN + "2", "Nhên2"), ("LouLx Game", ""), ("", ""), (NEN.replace("ê", "e\u0302"), "Nhên")):

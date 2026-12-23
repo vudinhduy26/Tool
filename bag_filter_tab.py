@@ -208,6 +208,14 @@ def layout_grid(tab, kind: str):
     return layout.bounds(frames), [f.center for f in frames]
 
 
+def run_mode_text(scan_only: bool, auto_buy: bool, move_mode: str) -> str:
+    """F7 sẽ làm gì với cấu hình này."""
+    if scan_only or SCAN_ONLY_FORCED:
+        return "F7 CHỈ QUÉT THỬ: không hủy, không mua, không chuyển"
+    actions = ["HỦY đồ", *(["CHUYỂN đồ"] if move_mode != "leave" else []), *(["MUA"] if auto_buy and not NO_BUY_FORCED else [])]
+    return "F7 CHẠY THẬT: sẽ " + ", ".join(actions)
+
+
 class BagFilterTab(ttk.Frame):
     """Tab Auto Mua Thương Thành & Lọc Đồ Túi B (cất đồ ngon sang Túi Đế Vương, hủy đồ rác)."""
 
@@ -580,10 +588,22 @@ class BagFilterTab(ttk.Frame):
         )
         self.btn_stop.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
+        # Chế độ F7 sẽ chạy, luôn nhìn thấy cạnh nút bắt đầu.
+        mode = ttk.Frame(ctrl)
+        mode.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        mode.columnconfigure(1, weight=1)
+        self.var_scan_only = tk.BooleanVar(value=False)
+        chk_scan = ttk.Checkbutton(mode, text="Chỉ quét thử", variable=self.var_scan_only)
+        chk_scan.grid(row=0, column=0, sticky="w")
+        if SCAN_ONLY_FORCED:
+            chk_scan.state(["disabled"])
+        self.lbl_mode = tk.Label(mode, anchor="w", font=("Segoe UI", 9, "bold"), fg="#ffffff", padx=6)
+        self.lbl_mode.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
         self.lbl_status = ui.Status(ctrl, text="Trạng thái: Sẵn sàng", font=("Segoe UI", 9, "bold"), foreground="#0f172a")
-        self.lbl_status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        self.lbl_status.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 2))
         self.lbl_stats = ttk.Label(ctrl, text="Đợt: 0 | Quét: 0 | Ngon: 0 | Hủy: 0 | Trống: 0", font=("Consolas", 9), foreground="#334155")
-        self.lbl_stats.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.lbl_stats.grid(row=3, column=0, columnspan=2, sticky="w")
 
         # === RIGHT 2: Tốc độ, chuột và cách đọc ===
         spd = ui.fold(workspace.tools, 8, "Nâng cao • Tốc độ, chuột và cách đọc")
@@ -623,11 +643,9 @@ class BagFilterTab(ttk.Frame):
         self.var_frida_text = tk.BooleanVar(value=True)
         ttk.Checkbutton(s3, text="Đọc tooltip bằng Frida (bỏ tick = OCR)", variable=self.var_frida_text,
                         command=self._apply_reader_ui).pack(side=tk.LEFT)
-        self.var_scan_only = tk.BooleanVar(value=False)
-        chk_scan = ttk.Checkbutton(s3, text="Chỉ quét thử (không hủy/mua/chuyển)", variable=self.var_scan_only)
-        chk_scan.pack(side=tk.LEFT, padx=(8, 0))
-        if SCAN_ONLY_FORCED:
-            chk_scan.state(["disabled"])
+        for var in (self.var_scan_only, self.var_auto_buy, self.var_move_mode):
+            var.trace_add("write", lambda *_: self._show_run_mode())
+        self._show_run_mode()
         self.var_frida_compare = tk.BooleanVar(value=True)
         ttk.Checkbutton(s3, text="So sánh OCR khi quét thử", variable=self.var_frida_compare).pack(side=tk.LEFT, padx=(8, 0))
 
@@ -1010,6 +1028,11 @@ class BagFilterTab(ttk.Frame):
             lbl.configure(text=f"X={reg[0]}, Y={reg[1]}, {reg[2]}×{reg[3]} px", foreground="#15803d")
         else:
             lbl.configure(text="Chưa chọn" if required else "(Chưa chọn)", foreground="#b91c1c" if required else "#475569")
+
+    def _show_run_mode(self) -> None:
+        text = run_mode_text(self.var_scan_only.get(), self.var_auto_buy.get(),
+                             MOVE_LABEL_TO_KEY.get(self.var_move_mode.get(), "drag"))
+        self.lbl_mode.configure(text=text, bg="#1d4ed8" if "QUÉT THỬ" in text else "#b91c1c")
 
     # ---------------- Pickers ----------------
 
@@ -3272,6 +3295,7 @@ class BagFilterTab(ttk.Frame):
         if c.scan_only:
             self._start_scan_only()
             return
+        self._log(f"[Chế độ] {run_mode_text(False, c.auto_buy_enabled, c.keep_move_mode)}.")
         if c.page_mode == "sort" and not c.sort_btn_point:
             messagebox.showwarning("Thiếu cấu hình", "Đang chọn 'Bấm Sắp xếp dồn đồ' nhưng chưa chọn Nút Sắp xếp.")
             return

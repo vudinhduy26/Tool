@@ -46,6 +46,11 @@ function control(c, dlg) {
   const p = Number(c.id), [x, y, w, h] = c.rect, [bx, by, bw, bh] = c.base;
   set(p, { 0x10: c.mine ? dlg : 1, 0x18: name(c.name), 0x78: +c.shown, 0x7b: +c.through, 0x84: x, 0x88: y, 0x8c: w,
     0x90: h, 0x94: bx, 0x98: by, 0x9c: bw, 0xa0: bh });
+  if (c.material) {
+    const text = alloc(64) + 32;
+    set(text, { [-8]: c.material.text.length, 0: c.material.text });
+    set(p, { 0xb8: text, 0x12c: c.material.item, 0x138: c.material.need });
+  }
   return p;
 }
 function dialog(d, manager) {
@@ -121,6 +126,8 @@ async function shot(change, ...managers) {
   const last = Number(scene.dialogs[scene.dialogs.length - 1].id);
   out.hidden = await shot(() => mem.set(last + 0x94, 0), GAME, TOP);
   out.unreadable = await shot(() => mem.delete(last + 0x9c), GAME, TOP);
+  const item = scene.dialogs.find(d => d.kind === 'artifact').controls.find(c => c.name === 'Img_Item');
+  out.badMaterial = await shot(() => mem.set(mem.get(Number(item.id) + 0xb8) - 8, 99999), GAME, TOP);
   out.badName = await shot(() => mem.delete(mem.get(last + 0x4c)), GAME, TOP);
   out.loop = await shot(() => { const n = mem.get(GAME + 0x90); mem.set(n, n); }, GAME, TOP);
   out.badPanel = await shot(() => { tamper = dlg => mem.set(dlg + 0x39c, 99); }, GAME, TOP);

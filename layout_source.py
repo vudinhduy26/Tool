@@ -1,6 +1,7 @@
 """Khung nút Mua, lưới Túi B, nút Hủy, Sắp xếp... lấy thẳng từ giao diện game qua Frida, chỉ đọc.
 
-Không click, không gõ phím, không ghi bộ nhớ game. Chữ duy nhất được đọc là bảng thuộc tính món game đang vẽ.
+Không click, không gõ phím, không ghi bộ nhớ game. Chữ được đọc: bảng thuộc tính món game đang vẽ, và số
+nguyên liệu trên bảng Đúc lại Thần Khí.
 Bản dò, Túi B, Vũ Khí và Tứ Linh dùng chung.
 Mỗi LayoutReader thuộc một PID và một cửa sổ; module không giữ trạng thái nào.
 Không xác minh được thì ném StopProbe; không bao giờ trả vị trí đoán hay vị trí đã lưu.
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -65,8 +67,9 @@ LAYOUT = {
         "Btn_Arrange": Spec(0x370, (234, 379, 20, 20)),
         "Btn_Destroy": Spec(None, (234, 402, 20, 20)),
     }),
-    # XML ghi cao 225, nhưng game (0xa97812) lấy số lớn hơn giữa XML và ảnh nền của hộp: 229, khớp log 23/12 14:26.
-    "keep": (KEEP_BAGS, (240, 229), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
+    # XML ghi cao 225, nhưng game (RVA 0xa97812) lấy số lớn hơn giữa XML và ảnh nền của hộp. Ảnh nền cao 230: số nguyên
+    # duy nhất cho ra cả 179 ở tỷ lệ 0,78125 (log chủ 23/12) lẫn 211 ở 0,918 (máy 1366x768), xem _box_size.
+    "keep": (KEEP_BAGS, (240, 230), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
     "popup": (("Win_QshopCheckSingle",), (350, 200), {"Btn_Buy": Spec(0x2a4, (130, 155, 100, 30)),
                                                           "Edt_InputNum": Spec(0x294, (95, 97, 56, 24))}),
     "shop": (("Win_QShop",), (836, 576), {}),
@@ -75,7 +78,8 @@ LAYOUT = {
     # Khớp log dò của chủ 23/12 21:59 (1600x900, tỷ lệ 0,78125).
     "forge": (("Win_EquipServ_Main",), (490, 500), {}),
     "artifact": (("Win_EquipServ_ArtifactRebuild",), (364, 352), {
-        "Btn_Confirm": Spec(None, (187, 203, 97, 32)), "Img_Equip": Spec(None, (204, 116, 64, 64))}),
+        "Btn_Confirm": Spec(None, (187, 203, 97, 32)), "Img_Equip": Spec(None, (204, 116, 64, 64)),
+        "Img_Item": Spec(None, (218, 40, 36, 36))}),
 }
 TITLES = {"bag": "Túi B", "keep": "Túi Đế Vương", "popup": "hộp Mua", "shop": "Shop J", "shop_list": "danh sách món Shop J",
           "forge": "Nâng cấp trang bị", "artifact": "bảng Đúc lại Thần Khí"}
@@ -86,6 +90,8 @@ SHOP_HOST = ("Sub_Item", (333, 34, 501, 354))
 HOSTS = {"shop_list": ("shop", *SHOP_HOST), "artifact": ("forge", "Sub_Content", (118, 139, 364, 352))}
 # Game bỏ phần lẻ khi nhân tỷ lệ nên số nguyên lệch dưới 1 đơn vị; 0.01 là sai số float.
 ROUNDING = 1.01
+# Tỷ lệ nhỏ nhất tính tới khi suy ngược cỡ gốc: 0,5 là vùng vẽ 512x384.
+MIN_SCALE = 0.5
 # Bản sao ẩn của ô đang kéo, nằm trên lưới nhưng không phải vật cản.
 DRAG_COPY = "Item_X"
 
@@ -145,9 +151,18 @@ function describe(dlg, manager) {
     pos: ints(dlg, [0x9c, 0xa0]), size: ints(dlg, [0xa4, 0xa8]), base: ints(dlg, [0xac, 0xb0])
   };
 }
+// Số nguyên liệu 'đang có/cần' của bảng Đúc lại Thần Khí. Game (0xa9bda0) đếm túi rồi ghi '%d/%d' vào chữ của chính
+// control hình nguyên liệu (AUIObject::SetText, +0xb8); số cần còn nằm riêng ở +0x138 nên dùng để đối chiếu.
+// Txt_Item2 KHÔNG phải số này: đó là Hồi Tố Lệnh của dòng 'Yêu cầu Quay lại'.
+function material(c) {
+  try { return {text: wide(c.add(0xb8).readPointer()), item: c.add(0x12c).readS32(), need: c.add(0x138).readS32()}; }
+  catch (e) { return {error: e.message}; }
+}
 // Từ trên xuống dưới, đúng thứ tự game thử chuột: đuôi danh sách control nằm trên.
 function controls(d) {
+  const counted = c => d.kind === 'artifact' && text(c.add(0x18).readPointer()) === 'Img_Item';
   const out = walk(d.ptr.add(0x24c).readPointer(), 8, 4, 2000).map(c => ({
+    ...(counted(c) ? {material: material(c)} : {}),
     id: c.toString(), name: text(c.add(0x18).readPointer()), mine: c.add(0x10).readPointer().equals(d.ptr),
     shown: c.add(0x78).readU8() !== 0, through: c.add(0x7b).readU8() !== 0,
     rect: ints(c, [0x84, 0x88, 0x8c, 0x90]), base: [0x94, 0x98, 0x9c, 0xa0].map(o => c.add(o).readFloat())
@@ -262,6 +277,9 @@ ERRORS = {
 }
 
 
+ARTIFACT_NAMES = {"Btn_Confirm": "nút Đúc lại", "Img_Equip": "ô vũ khí", "Img_Item": "ô nguyên liệu"}
+
+
 class Target(NamedTuple):
     """Một nút hoặc ô cần bấm. name rỗng: cả hộp."""
     kind: str
@@ -273,7 +291,7 @@ class Target(NamedTuple):
         if self.control.startswith("Item_"):
             return f"ô #{int(self.control[5:]) + 1} {title}"
         if self.kind == "artifact":
-            return f"{'nút Đúc lại' if self.control == 'Btn_Confirm' else 'ô vũ khí'} của {title}"
+            return f"{ARTIFACT_NAMES[self.control]} của {title}"
         return f"{'ô SL' if self.control == 'Edt_InputNum' else 'nút'} {self.control} của {title}"
 
 
@@ -299,6 +317,7 @@ CONFIRM = Target("popup", "Btn_Buy")
 QUANTITY = Target("popup", "Edt_InputNum")
 ARTIFACT_CONFIRM = Target("artifact", "Btn_Confirm")
 ARTIFACT_ITEM = Target("artifact", "Img_Equip")
+ARTIFACT_MATERIAL = Target("artifact", "Img_Item")
 
 
 class Frame(NamedTuple):
@@ -340,8 +359,34 @@ def _near(values, expected, tolerance):
     return all(abs(a - b) <= tolerance for a, b in zip(values, expected, strict=True))
 
 
+def _floors(size, value):
+    """size có phải phần nguyên của value không; 0.01 là sai số float32 của tỷ lệ."""
+    return value - 1 - 0.01 < size <= value + 0.01
+
+
+def _box_size(size, base, known, scale):
+    """Một chiều của hộp có đúng là `known` (cỡ thật trong XML hoặc ảnh nền) sau phép làm tròn của game không.
+
+    Game có đúng hai phép tính (đọc trong xajh.exe):
+      đổi tỷ lệ (0xe8f9d0): hiện = int(gốc x tỷ lệ + 0,1), gốc giữ nguyên;
+      đặt cỡ (0xe977a0):    hiện = int(cỡ thật x tỷ lệ), gốc = int(hiện / tỷ lệ + 0,5).
+    Phép sau làm gốc hụt dưới 1 / tỷ lệ đơn vị, rồi số hụt đó được giữ khi cửa sổ đổi cỡ: Túi Đế Vương cao 230 thành
+    229 ở 0,78125 và 230 ở 0,918. Hụt tính theo tỷ lệ lúc đặt, không biết được nên lấy MIN_SCALE.
+    """
+    if _floors(size, base * scale + 0.1):
+        return 0 <= known - base < 1 / MIN_SCALE + 0.5
+    return _floors(size, known * scale) and base == int(size / scale + 0.5)
+
+
 def _inside(rect, x, y):
     return rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]
+
+
+def _control_base(c, known, scale):
+    """Cỡ gốc của ô con: đúng XML, hoặc game vừa đặt cỡ rồi suy ngược bằng khung / tỷ lệ (0xebe25d, không làm tròn)."""
+    return _near(c["base"], known, 0.6) or scale > 0 and all(
+        abs(b - k) <= 0.6 or abs(b - v / scale) <= 0.01 and abs(v - k * scale) <= ROUNDING
+        for b, k, v in zip(c["base"], known, c["rect"], strict=True))
 
 
 class Snapshot:
@@ -375,7 +420,7 @@ class Snapshot:
         if kind in HOSTS:
             sized = self._fills_host(kind, d)
         else:
-            sized = d["base"] == list(base) and _near(d["size"], [v * d["scale"] for v in base], ROUNDING)
+            sized = d["scale"] > 0 and all(map(_box_size, d["size"], d["base"], base, [d["scale"]] * 2))
         if not sized or not 0.25 <= d["scale"] <= 4:
             raise StopProbe(f"{title} không đúng kích thước đã biết: gốc {d['base']}, đang hiện {d['size']}, "
                             f"tỷ lệ {d['scale']:.4f}.")
@@ -390,12 +435,18 @@ class Snapshot:
         parent, name, base = HOSTS[kind]
         shop = self.dialog(parent)
         hosts = [c for c in shop["controls"] if c["name"] == name and c["shown"]]
-        if (d["parent"] != shop["id"] or len(hosts) != 1 or not _near(hosts[0]["base"], base, 0.6)
+        if (d["parent"] != shop["id"] or len(hosts) != 1 or not _control_base(hosts[0], base, shop["scale"])
                 or d["host"] != hosts[0]["rect"][:2]
                 or d["pos"] != [a + b for a, b in zip(shop["pos"], d["host"])]):
             raise StopProbe(f"{TITLES[kind]} không khớp vị trí {TITLES[parent]} đang mở.")
-        return (d["size"] == hosts[0]["rect"][2:] and _near(d["size"], [v * d["scale"] for v in base[2:]], ROUNDING)
-                and d["base"] == [int(v / d["scale"] + 0.5) for v in d["size"]])
+        size, scale, known, host = d["size"], d["scale"], base[2:], hosts[0]["rect"][2:]
+        if scale <= 0:
+            return False
+        if size == host and d["base"] == [int(v / scale + 0.5) for v in size]:  # Vừa đặt theo control chứa nó.
+            return _near(size, [v * scale for v in known], ROUNDING)
+        # Cửa sổ đã đổi tỷ lệ sau lúc đặt: gốc giữ nguyên, cỡ tính lại từ gốc nên lệch control đúng phần gốc đã lệch.
+        return all(_floors(v, b * scale + 0.1) and abs(b - k) <= 1 / MIN_SCALE and abs(v - h) <= abs(b - k) * scale + 1
+                   for v, b, k, h in zip(size, d["base"], known, host, strict=True))
 
     def control(self, target):
         if target.kind == "keep" and target.bag not in KEEP_BAGS:
@@ -410,7 +461,7 @@ class Snapshot:
             raise StopProbe(f"{target} không phải control mà hộp đang dùng.")
         if not c["shown"]:
             raise StopProbe(f"{target} đang ẩn.")
-        if not _near(c["base"], spec.rect, 0.6) or not _near(c["rect"], [v * d["scale"] for v in spec.rect], ROUNDING):
+        if not _control_base(c, spec.rect, d["scale"]) or not _near(c["rect"], [v * d["scale"] for v in spec.rect], ROUNDING):
             raise StopProbe(f"{target} không đúng bố cục đã biết: gốc {c['base']}, đang hiện {c['rect']}.")
         return d, c
 
@@ -703,6 +754,16 @@ def reference_problem(snap, kind):
         return None
     corner = "trên trái" if kind == "shop" else "dưới phải"
     return f"{TITLES[kind]} cách góc {corner} {gaps[0]:.0f}, {gaps[1]:.0f} đơn vị giao diện, khác cách bày chuẩn"
+
+
+def artifact_material(snap):
+    """(đang có, cần) của nguyên liệu Đúc lại, đọc từ chính chuỗi game đang vẽ. Không chắc thì dừng."""
+    _d, c = snap.control(ARTIFACT_MATERIAL)
+    data = c.get("material") or {}
+    match = re.fullmatch(r"([0-9]{1,9})/([0-9]{1,6})", data.get("text") or "")
+    if not match or not (data.get("item") or 0) > 0 or int(match[2]) != data.get("need") or int(match[2]) <= 0:
+        raise StopProbe(f"Số nguyên liệu trong game không hợp lệ: {data}.")
+    return int(match[1]), int(match[2])
 
 
 def match_saved(snap, targets, point):

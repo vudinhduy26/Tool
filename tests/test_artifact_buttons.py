@@ -46,6 +46,16 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(tuple(click), ((92 + 146) * 1.5 + 159, (108 + 158) * 1.5 + 131, 75 * 1.5, 25 * 1.5))
         self.assertEqual(tuple(item), ((92 + 159) * 1.5 + 159, (108 + 90) * 1.5 + 131, 75, 75))
 
+    def test_material_count_comes_from_the_game_text(self):
+        scene = forge()
+        self.assertEqual(layout.artifact_material(scene.snapshot()), (229173, 10))  # Bảng của Nhên 24/12.
+        for change in (dict(text="22917.3/10"), dict(text="229173"), dict(text=""), dict(text="0/1", need=10), dict(item=0),
+                       dict(text="5/0", need=0), None):
+            item = scene.material(scene.artifact, 229173, 10)
+            item["material"] = {**item["material"], **change} if change else {"error": "không đọc được"}
+            with self.subTest(change), self.assertRaisesRegex(layout.StopProbe, "Số nguyên liệu"):
+                layout.artifact_material(scene.snapshot())
+
     def test_every_window_size(self):
         for name, (pos, scale) in WINDOWS.items():
             with self.subTest(name):

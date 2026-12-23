@@ -60,6 +60,22 @@ class InterfaceTests(unittest.TestCase):
             self.assertIn("Xem chi tiết", owner.lbl_status.cget("text"))
             self.assertGreater(layout.canvas.winfo_height(), 40)
 
+    def test_run_mode_is_shown_next_to_the_start_button(self):
+        bag = self.bag
+        bag.var_scan_only.set(True)
+        self.assertIn("CHỈ QUÉT THỬ", bag.lbl_mode.cget("text"))
+        scan_colour = bag.lbl_mode.cget("bg")
+        bag.var_scan_only.set(False)
+        bag.var_auto_buy.set(True)
+        self.assertIn("CHẠY THẬT", bag.lbl_mode.cget("text"))
+        self.assertIn("MUA", bag.lbl_mode.cget("text"))
+        self.assertNotEqual(bag.lbl_mode.cget("bg"), scan_colour)
+        bag.var_auto_buy.set(False)
+        self.assertNotIn("MUA", bag.lbl_mode.cget("text"))
+        self.root.geometry("560x520")
+        self.root.update()
+        self.assertTrue(bag.lbl_mode.winfo_viewable())
+
     def test_wheel_over_quantity_does_not_change_order(self):
         self.root.geometry("760x600")
         self.root.update()

@@ -33,11 +33,10 @@ class Game:
         self.title, self.weapon, self.material = "LouLx Game - VN - Kiếm Ảnh Tình Xưa - Nhên", "Xích Ma Luyện Hồn", [30, 10]
         self.extra = ["Game_InviteTeam"] if case == "hộp có sẵn" else []
         self.scene = forge()
-        self.scene.artifact["controls"].append(self.scene.control(self.scene.artifact, 9, "Img_Item", (218, 40, 36, 36)))
         if case == "thiếu ngay":
             self.material = [0, 10]
-        if case == "không đọc được nguyên liệu":
-            self.material = None
+        self.frida_text = case not in ("không đọc được nguyên liệu", "chủ xác nhận", "chủ xác nhận thiếu", "chỉ OCR")
+        self.ocr_text = case in ("chỉ OCR",)
 
     def click(self, _hwnd, x, y):
         self.clicks.append((x, y))
@@ -65,6 +64,9 @@ class Game:
         return [f"Lực Đạo + {900 if good else 100 + n}", *(f"Sinh Lực + {i}" for i in range(6))]
 
     def snapshot(self):
+        item = self.scene.material(self.scene.artifact, *self.material)
+        if not self.frida_text:
+            item["material"] = {"error": "không đọc được"}
         snap = self.scene.snapshot()
         snap.dialogs = [*({"name": name, "id": name, "kind": None, "layer": True, "hit": False, "image": False,
                            "pos": [0, 0], "size": [1, 1]} for name in self.extra), *snap.dialogs]
@@ -130,7 +132,7 @@ def main(case, folder):
 
     class Ocr:
         ensure_loaded = lambda self: None
-        recognize_image = lambda self, *_a, **_kw: (["{}/{}".format(*game.material)] if game.material else [], None, 0)
+        recognize_image = lambda self, *_a, **_kw: (["{}/{}".format(*game.material)] if game.ocr_text else [], None, 0)
 
     app_module.VietnameseOCREngine = Ocr
     thu_that.AFTER_CLICK_S, thu_that.PAUSE_S = 0.02, 0.0
@@ -139,6 +141,8 @@ def main(case, folder):
     if case != "xem trước":
         args += ["--mon", "[Võ Đang]Trùng Kiếm+1;" + ";".join(f"Sinh Lực +{i}" for i in range(6)) + (
             ";Lực Đạo + 900" if case == "đạt sẵn" else ";Lực Đạo + 99" if case == "khác món" else ";Lực Đạo+100")]
+    if case.startswith("chủ xác nhận"):
+        args += ["--nguyen-lieu", "15/10" if case.endswith("thiếu") else "229173/10"]
     if case == "sai nhân vật":
         game.title = OTHER_TITLE
     code = thu_that.run(app_module, thu_that.parse_args(args + ([] if case == "xem trước" else ["--bam-that"])))
