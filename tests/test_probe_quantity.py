@@ -1,54 +1,99 @@
 """Offline tests only. No actual game interaction or Frida attachment."""
 import io
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
-from types import SimpleNamespace
-from win_input import _physical_to_logical_offset
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import probe_quantity as probe
+
+FREE = next(d for d, profile in probe.BUILDS.items() if profile["label"] == "TNGH_FREE")
+SPOT = {"id": "A", "rect": [467, 296, 42, 18], "scale": 0.75}
+
+
+def take(**changes):
+    data = dict(calls=500, editHits=500, popupHits=10, spotHits=10, fresh=10, errors=0, blocked=None,
+                mismatch=None, spot=SPOT, armed=False, samples=[], active=True)
+    return data | changes
+
+
+class FakeApi(Mock):
+    """Agent giả: chỉ trả chữ sau khi arm đúng ô."""
+
+    def script(self, texts):
+        self.armed_id, self.seq, self.texts = None, 0, iter(texts)
+        self.arm.side_effect = lambda spot: setattr(self, "armed_id", spot) or True
+        self.take.side_effect = self.next_take
+        return self
+
+    def next_take(self):
+        step = next(self.texts)
+        if isinstance(step, dict):
+            return take(**step)
+        if self.armed_id is None:
+            return take()
+        self.seq += 1
+        return take(armed=True, samples=[dict(id="A", seq=self.seq, text=step, focus=True)])
 
 
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.gui = self.enterContext(patch.object(probe, "win32gui"))
-        self.gui.GetCursorPos.return_value = (300, 400)
-        self.gui.WindowFromPoint.return_value = 42
+        self.windows = [42]
+        self.gui.EnumWindows.side_effect = lambda callback, arg: [callback(h, arg) for h in self.windows]
         self.gui.GetClassName.return_value = probe.CLASS
-        self.gui.ClientToScreen.return_value = (200, 250)
-        self.gui.GetClientRect.return_value = (0, 0, 400, 300)
+        self.gui.GetWindowText.return_value = "secret title"
+        self.gui.ClientToScreen.return_value = (170, 131)
+        self.gui.GetClientRect.return_value = (0, 0, 1581, 900)
         self.gui.IsIconic.return_value = False
         self.pid = self.enterContext(patch.object(probe, "window_pid", return_value=99))
         self.enterContext(patch.object(probe.time, "sleep"))
         self.stdout = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
         self.enterContext(patch.object(probe, "enable_thread_dpi_awareness"))
-        self.pos = probe.Geometry((100, 150), (100, 150), (400, 300), 96, 96, (300, 400), (200, 250), 0)
+        self.pos = probe.Geometry((1581, 900), 144, 96, (170, 131), 0)
         self.dpi = self.enterContext(patch.object(probe, "measure_game_dpi"))
-        self.dpi.return_value = SimpleNamespace(monitor_dpi=96, window_dpi=96, awareness=0)
-        self.convert = self.enterContext(patch.object(probe, "hover_client_point", return_value=(100, 150)))
-        self.user = self.enterContext(patch.object(probe, "ctypes")).windll.user32
-        self.digest = next(d for d, profile in probe.BUILDS.items() if profile["label"] == "TNGH_FREE")
-        self.identify = self.enterContext(patch.object(probe, "identify", return_value=self.digest))
+        self.dpi.return_value = SimpleNamespace(monitor_dpi=144, window_dpi=96, awareness=0)
+        self.input = self.enterContext(patch("builtins.input", return_value="1"))
+        self.identify = self.enterContext(patch.object(probe, "identify", return_value=FREE))
         self.loader = self.enterContext(patch.object(probe, "load_frida"))
         self.enterContext(patch("sys.argv", ["probe_quantity.py"]))
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(probe, "LOG_DIR", self.folder))
 
-    def test_choose_or_decline(self):
-        with self.assertRaises(probe.StopProbe):
+    def collect(self, api, log=None):
+        return probe.collect(api, 99, 42, self.pos, log or io.StringIO(), FREE)
+
+    def test_choose_without_cursor_or_decline(self):
+        self.assertEqual(probe.choose(None), (99, 42, self.pos, FREE))
+        self.gui.GetCursorPos.assert_not_called()
+        self.gui.WindowFromPoint.assert_not_called()
+        with self.assertRaisesRegex(probe.StopProbe, "Không thấy cửa sổ"):
             probe.choose(77)
-        self.user.MessageBoxW.assert_not_called()
-        self.user.MessageBoxW.return_value = 2
-        self.assertEqual(probe.main(), 1)
+        for answer in ("", "0", "2", "x", EOFError):
+            self.input.side_effect = [answer]
+            self.assertEqual(probe.main(), 1)
         self.loader.assert_not_called()
         self.assertFalse(list(self.folder.iterdir()))
-        self.user.MessageBoxW.return_value = 11
-        self.assertEqual(probe.choose(None), (99, 42, self.pos, self.digest))
+
+    def test_second_window_is_selected_by_number(self):
+        self.windows = [42, 43]
+        self.pid.side_effect = lambda hwnd: {42: 99, 43: 100}[hwnd]
+        self.input.return_value = "2"
+        self.assertEqual(probe.choose(None)[:2], (100, 43))
+
+    def test_unverified_builds_stop_before_attach(self):
+        for digest in ("0" * 64, next(d for d in probe.BUILDS if d != FREE)):
+            self.identify.return_value = digest
+            with self.assertRaisesRegex(probe.StopProbe, "chưa đối chiếu"):
+                probe.choose(None)
+            self.assertIn("chưa hỗ trợ", self.stdout.getvalue())
+        self.loader.assert_not_called()
 
     def test_blocked_permission_does_not_log_exception_details(self):
-        self.user.MessageBoxW.return_value = 11
         self.loader.return_value.attach.side_effect = PermissionError("secret")
         self.assertEqual(probe.main(), 1)
         log, = self.folder.glob("*.jsonl")
@@ -56,49 +101,87 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("Windows chặn quyền", text)
         self.assertNotIn("secret", text)
 
-    def test_bounded_session(self):
-        api = Mock()
-        api.take.side_effect = [dict(samples=[[dict(text="10", seq=i, key="A")]],
-                                     blocked=False, active=True, errors=0) for i in range(1, 181)]
+    def test_two_stable_polls_before_arm_and_two_values_before_prompt(self):
+        api = FakeApi().script(["1"] * 180)
         log = io.StringIO()
-        self.assertEqual(probe.collect(api, 99, 42, self.pos, log, self.digest), 180)
-        self.assertEqual(len(log.getvalue().splitlines()), 180)
+        self.assertEqual(self.collect(api, log), 178)
+        api.start.assert_called_once_with(FREE)
+        api.arm.assert_called_once_with("A")
         api.stop.assert_called_once()
+        rows = [json.loads(line) for line in log.getvalue().splitlines()]
+        accepted = [i for i, row in enumerate(rows) if "accepted" in row]
+        self.assertEqual(accepted, [2])
+        self.assertTrue(all(not row["samples"] for row in rows[:2]))
+        # Tâm suy ra từ bố cục khớp ô trong ảnh game cũ (729, 459) trong vài pixel.
+        x, y = rows[2]["center_px"]
+        self.assertLess(abs(x - 729), 6)
+        self.assertLess(abs(y - 459), 6)
+        self.assertEqual(self.stdout.getvalue().count("ĐÃ NHẬN Ô"), 1)
 
-    def test_drop_ambiguous_and_private_data_or_changed_pid(self):
-        for reason in ("pid", "private", "blocked", "interrupt"):
-            api = Mock()
-            log = io.StringIO()
-            self.pid.side_effect = [99, 88 if reason == "pid" else 99]
-            api.take.return_value = dict(samples=[[dict(text="private", seq=1, key="A")]],
-                                         blocked=reason == "blocked", active=True)
-            if reason == "interrupt":
-                api.take.side_effect = KeyboardInterrupt
-            with self.assertRaises((probe.StopProbe, KeyboardInterrupt)):
-                probe.collect(api, 99, 42, self.pos, log, self.digest)
-            self.assertFalse(log.getvalue())
+    def test_logged_runs_never_arm_or_prompt(self):
+        """10:26 không thấy hộp; 10:33 chỉ QShop (0,0); popup sai bố cục."""
+        for changes, reason in [
+                (dict(calls=0, editHits=0, popupHits=0, spotHits=0, fresh=0, spot=None), "Render"),
+                (dict(editHits=0, popupHits=0, spotHits=0, fresh=0, spot=None), "loại AUI"),
+                (dict(editHits=8796, popupHits=0, spotHits=0, fresh=0, spot=None), "Không thấy hộp Mua"),
+                (dict(editHits=98196, popupHits=0, spotHits=0, fresh=0, spot=None), "Không thấy hộp Mua"),
+                (dict(popupHits=209, spotHits=0, fresh=0, spot=None), "bố cục")]:
+            api = FakeApi().script([changes] * 12)
+            with self.assertRaisesRegex(probe.StopProbe, reason):
+                self.collect(api)
+            api.arm.assert_not_called()
+            api.stop.assert_called_once()
+            self.assertEqual(api.take.call_count, 12)
+        self.assertNotIn("ĐÃ NHẬN Ô", self.stdout.getvalue())
+
+    def test_unstable_or_offscreen_spot_never_arms(self):
+        api = FakeApi().script([dict(spot=SPOT | {"id": str(i)}) for i in range(12)])
+        with self.assertRaisesRegex(probe.StopProbe, "chưa ổn định"):
+            self.collect(api)
+        api.arm.assert_not_called()
+        for rect in ([-5, 296, 42, 18], [467, 590, 42, 18], [1040, 296, 42, 18], [467, 296, 0, 18]):
+            api = FakeApi().script([dict(spot=SPOT | {"rect": rect})] * 12)
+            with self.assertRaisesRegex(probe.StopProbe, "ngoài vùng game"):
+                self.collect(api)
+            api.arm.assert_not_called()
+
+    def test_spot_center_at_other_dpi(self):
+        for monitor, window, awareness, size, expected in [
+                (96, 96, 0, (1054, 600), (488, 305)), (144, 96, 0, (1581, 900), (732, 458)),
+                (120, 96, 0, (1318, 750), (610, 381)), (144, 144, 2, (1054, 600), (488, 305))]:
+            pos = probe.Geometry(size, monitor, window, (-1500, 20), awareness)
+            self.assertEqual(probe.spot_center(SPOT, pos), expected)
+
+    def test_popup_closed_changed_or_other_spot_stops(self):
+        for steps, reason in [
+                (["1"] * 5 + [dict(fresh=0, armed=True)] * 3, "đã đóng"),
+                (["1"] * 5 + [dict(blocked="Nhiều ô hoặc ô SL thay đổi")], "Nhiều ô"),
+                (["1"] * 5 + [dict(samples=[dict(id="B", seq=99, text="1")])], "Đổi ô"),
+                (["1"] * 3 + [dict(samples=[dict(id="A", seq=1, text="1")])], "mẫu cũ"),
+                (["1"] * 3 + ["private"], "ngoài danh sách"),
+                (["1"] * 3 + [dict(errors=1)], "Mất nguồn"),
+                ([dict(samples=[dict(id="A", seq=1, text="1")])], "không rõ nguồn")]:
+            api, log = FakeApi().script(steps), io.StringIO()
+            with self.assertRaisesRegex(probe.StopProbe, reason):
+                self.collect(api, log)
+            self.assertNotIn("private", log.getvalue())
             api.stop.assert_called_once()
 
-    def test_covered_point_unknown_build_and_two_profiles(self):
-        self.gui.GetClassName.return_value = "ConsoleWindowClass"
-        with self.assertRaisesRegex(probe.StopProbe, "bị che"):
-            probe.choose(None)
-        self.identify.assert_not_called()
-        self.gui.GetClassName.return_value = probe.CLASS
-        self.identify.return_value = "0" * 64
-        with self.assertRaisesRegex(probe.StopProbe, "chưa hỗ trợ"):
-            probe.choose(None)
-        self.user.MessageBoxW.assert_not_called()
-        self.user.MessageBoxW.return_value = 11
-        for digest, profile in probe.BUILDS.items():
-            self.identify.return_value = digest
-            self.assertEqual(probe.choose(None)[-1], digest)
-            prompt = self.user.MessageBoxW.call_args.args[1]
-            self.assertIn(profile["label"], prompt)
-            self.assertIn(digest[:12], prompt)
-        self.loader.assert_not_called()
+    def test_changed_pid_or_interrupt_stops(self):
+        api = FakeApi().script(["1"] * 5)
+        self.pid.side_effect = [99, 88]
+        with self.assertRaisesRegex(probe.StopProbe, "PID"):
+            self.collect(api)
+        api.take.assert_not_called()
+        api.stop.assert_called_once()
+        self.pid.side_effect = None
+        api = FakeApi()
+        api.take.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.collect(api)
+        api.stop.assert_called_once()
 
-    def test_frida_pid_name_digest_and_render_rechecked(self):
+    def test_frida_pid_name_digest_and_signature_rechecked(self):
         session = self.loader.return_value.attach.return_value
         api = session.create_script.return_value.exports_sync
         log = io.StringIO()
@@ -107,145 +190,82 @@ class LauncherTests(unittest.TestCase):
         for pid, name, reason in [(88, path, "PID"), (99, "other.exe", "Tên"), (99, path, "SHA-256")]:
             api.info.return_value = {"pid": pid, "path": str(name)}
             with self.assertRaisesRegex(probe.StopProbe, reason):
-                probe.run(99, 42, self.pos, log, self.digest)
+                probe.run(99, 42, self.pos, log, FREE)
         api.start.assert_not_called()
         self.assertEqual(session.detach.call_count, 3)
         with patch.object(probe.hashlib, "sha256") as sha:
-            sha.return_value.hexdigest.return_value = self.digest
-            api.start.side_effect = RuntimeError("Sai bản Render")
-            with self.assertRaisesRegex(probe.StopProbe, "chữ ký Render"):
-                probe.run(99, 42, self.pos, log, self.digest)
-            api.start.assert_called_once_with(100, 150, self.digest, 100, 150, 1)
+            sha.return_value.hexdigest.return_value = FREE
+            for message in ("Sai bản Render", "Sai lớp popup"):
+                api.start.side_effect = RuntimeError(message)
+                with self.assertRaisesRegex(probe.StopProbe, "chữ ký"):
+                    probe.run(99, 42, self.pos, log, FREE)
             api.take.assert_not_called()
 
-    def test_game_units_from_150_percent_and_secondary_monitor(self):
-        self.gui.GetClientRect.return_value = (0, 0, 1581, 900)
-        self.dpi.return_value.monitor_dpi = 144
-
-        def scale(hwnd, ref):
-            pt = ref._obj
-            pt.x, pt.y = round(pt.x / 1.5), round(pt.y / 1.5)
-            return True
-
-        user = SimpleNamespace(PhysicalToLogicalPointForPerMonitorDPI=scale)
-        for origin in [(123, 48), (-1500, 120)]:
-            screen = origin[0]+726, origin[1]+460
-            self.convert.side_effect = lambda hwnd, pt: _physical_to_logical_offset(user, hwnd, origin, pt)
-            self.gui.ClientToScreen.return_value = origin
-            pos = probe.geometry(42, screen)
-            self.assertEqual(pos.game, (484, 307))
-            api = Mock()
-            api.take.side_effect = KeyboardInterrupt
-            with self.assertRaises(KeyboardInterrupt):
-                probe.collect(api, 99, 42, pos, io.StringIO(), self.digest)
-            api.start.assert_called_once_with(484, 307, self.digest, 726, 460, 1.5)
-        self.convert.side_effect = None
-        self.convert.return_value = (726, 460)
-        with self.assertRaisesRegex(probe.StopProbe, "DPI"):
-            probe.geometry(42, screen)
-
-    def test_no_input_prompt_without_verified_samples(self):
-        for edit, point, dialog, reason in [(0, 0, 0, "loại AUI"), (5, 0, 0, "điểm SL"),
-                                            (5, 3, 0, "hộp thoại"), (5, 3, 1, "ổn định")]:
-            api = Mock()
-            api.misses.return_value = {"sumGame": [14, 0]}
-            api.take.return_value = dict(calls=500, editHits=edit, pointHits=point, dialogHits=dialog,
-                                         samples=[], errors=0, blocked=False, active=True)
-            log = io.StringIO()
-            with self.assertRaisesRegex(probe.StopProbe, reason):
-                probe.collect(api, 99, 42, self.pos, log, self.digest)
-            self.assertEqual(api.misses.call_count, int(edit > 0 and point == 0))
-            if api.misses.called:
-                self.assertEqual(json.loads(log.getvalue().splitlines()[-1]), {"nearest": {"sumGame": [14, 0]}})
-            api.stop.assert_called_once()
-            self.assertEqual(api.take.call_count, 12)
-            self.assertNotIn("ĐÃ NHẬN Ô", self.stdout.getvalue())
-
-    def test_same_batch_or_stale_samples_never_prompt(self):
-        api = Mock()
-        api.take.return_value = dict(samples=[[dict(text="1", key="A", seq=i) for i in (1, 2)]],
-                                     blocked=False, active=True, errors=0)
-        with self.assertRaisesRegex(probe.StopProbe, "mẫu cũ"):
-            probe.collect(api, 99, 42, self.pos, io.StringIO(), self.digest)
-        self.assertNotIn("ĐÃ NHẬN Ô", self.stdout.getvalue())
-
-    def test_original_point_survives_yes_and_lossy_client_roundtrip(self):
-        origin = (56, 69)
-        self.gui.GetClientRect.return_value = (0, 0, 1581, 900)
-        self.dpi.return_value.monitor_dpi = 144
-        self.gui.ClientToScreen.side_effect = lambda hwnd, pt: (
-            origin[0] + int(int(pt[0] / 1.5) * 1.5), origin[1] + int(int(pt[1] / 1.5) * 1.5))
-        self.convert.side_effect = lambda hwnd, pt: tuple(round((a-b)/1.5) for a,b in zip(pt, origin))
-        for physical, game, percent in [((736, 462), (491, 308), "47%"),
-                                        ((945, 105), (630, 70), "60%")]:
-            screen = tuple(a+b for a,b in zip(physical, origin))
-            self.gui.GetCursorPos.reset_mock()
-            self.gui.GetCursorPos.side_effect = [screen, AssertionError("cursor moved to Yes")]
-            self.user.MessageBoxW.return_value = 11
-            pid, hwnd, pos, _ = probe.choose(None)
-            self.assertIn(percent, self.user.MessageBoxW.call_args.args[1])
-            self.assertEqual((pos.physical, pos.game), (physical, game))
-            log = io.StringIO()
-            probe.verify(pid, hwnd, pos, log, after_yes=True)
-            self.assertEqual(json.loads(log.getvalue())["changed"], {})
-            self.assertEqual(self.gui.GetCursorPos.call_count, 1)
-            self.convert.assert_called_with(hwnd, screen)
-            self.assertTrue(all(c.args[1] == (0, 0) for c in self.gui.ClientToScreen.call_args_list))
-
-    def test_102658_hint_and_explicit_reselection(self):
-        self.gui.ClientToScreen.return_value = (170, 131)
-        self.gui.GetClientRect.return_value = (0, 0, 1581, 900)
-        self.dpi.return_value.monitor_dpi = 144
-        self.gui.GetCursorPos.side_effect = [(919, 589), (899, 590)]
-        self.convert.side_effect = [(500, 306), (486, 306)]
-        self.user.MessageBoxW.side_effect = [10, 11]
-        _, _, pos, _ = probe.choose(None)
-        first, second = self.user.MessageBoxW.call_args_list
-        self.assertIn("X +20, Y -1", first.args[1])
-        self.assertIn("Gần tâm", second.args[1])
-        self.assertEqual(pos.physical, (729, 459))
-        self.assertEqual(pos.screen, (899, 590))
-        self.loader.assert_not_called()
-
-    def test_actual_change_after_yes_rejected_before_attach(self):
-        for field, value in [("origin", (201, 250)), ("size", (401, 300)), ("game", (101, 150)),
-                             ("awareness", 1), ("monitor_dpi", 144), ("window_dpi", 144)]:
+    def test_geometry_change_rejected_before_attach(self):
+        for field, value in [("origin", (171, 131)), ("size", (1582, 900)), ("awareness", 1),
+                             ("monitor_dpi", 96), ("window_dpi", 144)]:
             log = io.StringIO()
             with patch.object(probe, "geometry", return_value=self.pos._replace(**{field: value})):
                 with self.assertRaisesRegex(probe.StopProbe, field):
-                    probe.run(99, 42, self.pos, log, self.digest)
+                    probe.run(99, 42, self.pos, log, FREE)
             self.assertIn(field, json.loads(log.getvalue())["changed"])
-        self.gui.WindowFromPoint.return_value = 88
-        with self.assertRaisesRegex(probe.StopProbe, "bị che"):
-            probe.run(99, 42, self.pos, io.StringIO(), self.digest)
         self.loader.assert_not_called()
 
 
-class NativeGeometryTests(unittest.TestCase):
-    def test_hidden_unaware_window_at_150_percent(self):
-        """Exercise real Windows coordinate virtualization without touching the game."""
-        import ctypes
-        import win32gui
+@unittest.skipUnless(shutil.which("node"), "cần Node.js để chạy agent JS")
+class AgentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent, params = Path(tmp, "agent.js"), Path(tmp, "params.json")
+            agent.write_text(probe.SOURCE, encoding="utf-8")
+            params.write_text(json.dumps(dict(digest=FREE, profile=probe.BUILDS[FREE], layout=probe.LAYOUT)))
+            harness = Path(__file__).with_name("js") / "quantity_agent_harness.js"
+            done = subprocess.run(["node", str(harness), str(agent), str(params)],
+                                  capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if done.returncode:
+            raise AssertionError(done.stderr)
+        cls.out = json.loads(done.stdout)
 
-        context = ctypes.windll.user32.SetThreadDpiAwarenessContext
-        context.argtypes = (ctypes.c_void_p,)
-        context.restype = ctypes.c_void_p
-        old = context(-1)
-        if not old:
-            self.skipTest("No per-thread DPI support")
-        self.addCleanup(context, old)
-        hwnd = win32gui.CreateWindowEx(0, "Static", "", 0x80000000, 37, 46, 1054, 600, 0, 0, 0, None)
-        self.addCleanup(win32gui.DestroyWindow, hwnd)
-        probe.enable_thread_dpi_awareness()
-        dpi = probe.measure_game_dpi(hwnd)
-        if not dpi or (dpi.monitor_dpi, dpi.window_dpi) != (144, 96):
-            self.skipTest("Fixture requires a 150% monitor")
-        origin = win32gui.ClientToScreen(hwnd, (0, 0))
-        for physical, game in [((736, 462), (491, 308)), ((945, 105), (630, 70))]:
-            screen = tuple(a + b for a, b in zip(origin, physical))
-            pos = probe.geometry(hwnd, screen)
-            self.assertEqual(pos.size, (1581, 900))
-            self.assertEqual((pos.physical, pos.game), (physical, game))
-            with patch.object(probe.win32gui, "IsWindowVisible", return_value=True), \
-                    patch.object(probe.win32gui, "GetClassName", return_value=probe.CLASS):
-                probe.verify(probe.window_pid(hwnd), hwnd, pos, io.StringIO())
+    def test_wrong_or_missing_popup_blocked_before_any_content_read(self):
+        """Gồm lượt 10:33: tấm nền QShop gốc (0,0) trống, dù ở đúng điểm (28,4)."""
+        for name in ("qshopOnly", "hidden", "controlHidden", "wrongMember", "wrongLayout",
+                     "wrongDialogSize", "wrongScale"):
+            with self.subTest(name):
+                case = self.out[name]
+                self.assertIsNone(case["first"]["spot"])
+                self.assertFalse(case["armed"])
+                self.assertEqual(case["after"]["samples"], [])
+                self.assertEqual(case["contentReads"], 0)
+                self.assertEqual(case["after"]["errors"], 0)
+        self.assertEqual(self.out["qshopOnly"]["after"]["popupHits"], 0)
+        self.assertEqual(self.out["qshopOnly"]["after"]["editHits"], 3)
+
+    def test_two_candidates_block_before_read(self):
+        case = self.out["twoPopups"]
+        self.assertIn("Nhiều ô", case["first"]["blocked"])
+        self.assertFalse(case["armed"])
+        self.assertEqual(case["contentReads"], 0)
+
+    def test_real_field_found_at_each_scale(self):
+        for scale in ("0.75", "1", "1.25", "1.5"):
+            case = self.out["scale" + scale]
+            self.assertTrue(case["armed"], scale)
+            self.assertEqual([row["text"] for row in case["after"]["samples"]], ["10"])
+        # Lượt 10:40: điểm (493, 308) nằm trong ô tìm được ở tỷ lệ 0,75.
+        x, y, w, h = self.out["scale0.75"]["first"]["spot"]["rect"]
+        self.assertTrue(x <= 493 <= x + w and y <= 308 <= y + h)
+        self.assertFalse(x <= 19 <= x + w or y <= 3 <= y + h)
+
+    def test_reads_only_after_arm_and_only_quantity(self):
+        flow = self.out["armedFlow"]
+        self.assertEqual((flow["before"], flow["wrong"], flow["afterWrong"]), (0, False, 0))
+        self.assertEqual(flow["texts"], [[""], ["10"], ["100"], ["1001"], []])
+        self.assertEqual(flow["back"], 0)
+        self.assertIn("thay đổi", flow["moved"]["blocked"])
+        self.assertEqual((flow["moved"]["samples"], flow["readsAfterMove"]), ([], 0))
+
+    def test_closed_popup_and_wrong_class_name_stop(self):
+        self.assertTrue(self.out["closed"]["after"]["blocked"])
+        self.assertEqual(self.out["closed"]["contentReads"], 0)
+        self.assertEqual(self.out["rtti"], "Sai lớp popup")

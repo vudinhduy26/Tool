@@ -1,62 +1,51 @@
 # Thử SL 32 trên hộp Mua đã mở
 
-1. Đóng tool auto. Tự mở hộp Mua Túi B, để rõ ô số lượng. **Không nhấn Enter, F7 hay Mua.**
-2. Nhấp đúp **ThuSL32.bat**. Trong 8 giây đưa chuột vào giữa ô số lượng đúng cửa sổ game,
-   giữ yên không click. Đừng để console che ô. Hộp xác nhận hiện bản game, PID và đầu SHA-256.
-   Với bản LouLx đã thử, kiểm tra **TNGH_FREE** và **c6d8bec44f69**. Nếu bố cục giống ảnh cũ
-   1581×900 ở 150%, tâm khung đen khoảng **(729, 459)** trong vùng game. Điểm (749, 458)
-   của lượt 10:26 lệch phải khoảng 20 px so với tâm trong ảnh cũ. Không trỏ sát nút +/−.
-   Chọn **Try Again** để trỏ lại trong 8 giây, **Continue** nếu đúng giữa ô, **Cancel** để dừng.
-   Bản dò không tự đổi điểm theo ảnh cũ.
-3. Giữ nguyên SL. Nếu sau khoảng 3 giây bản dò báo dừng, gửi log luôn, **không nhập lại**.
-   Chỉ khi thấy **ĐÃ NHẬN Ô** mới tự click vào ô SL, xóa trống rồi nhập **10 → 100 → 1001 → 10**.
-   Giữ mỗi số và mỗi lần trống khoảng 3 giây. Xóa hết trước khi nhập số tiếp theo.
-   Không di chuyển cửa sổ, không mở ô khác. Nếu số tự đổi, ghi lại giá trị thực nhìn thấy.
-4. Đợi 45 giây hoặc nhấn **Ctrl+C trong cửa sổ dò** để dừng sớm. Sau **ĐÃ DỪNG** mới tự bấm
-   **Hủy** trong game. Gửi tệp mới nhất ở **logs\ThuSL32\SL32_*.jsonl** và thứ tự số nhìn thấy.
-   **ĐÃ GHI LOG** kèm số mẫu 0 chỉ có nghĩa đã lưu chẩn đoán, chưa đọc được SL.
+1. Đóng tool auto. Trong game tự mở hộp **Mua thương thành**. **Không nhấn Enter, F7 hay Mua.**
+2. Nhấp đúp **ThuSL32.bat**, gõ số của cửa sổ **TNGH_FREE** đang mở hộp Mua rồi Enter.
+   Không cần đưa chuột vào ô. Bỏ trống rồi Enter để dừng.
+3. Giữ nguyên SL. Nếu bản dò báo dừng, gửi log luôn, **không thử lại**.
+   Chỉ khi thấy **ĐÃ NHẬN Ô** mới tự click ô SL, xóa trống rồi nhập **10 → 100 → 1001 → 10**.
+   Giữ mỗi số và mỗi lần trống khoảng 3 giây. Không kéo hộp Mua hay di chuyển cửa sổ game.
+4. Đợi 45 giây hoặc nhấn **Ctrl+C trong cửa sổ dò**. Sau **ĐÃ DỪNG** mới tự đóng hộp Mua.
+   Gửi tệp mới nhất ở **logs\ThuSL32\SL32_*.jsonl** và thứ tự số nhìn thấy.
 
-Mở bình thường trước. Nếu Windows báo chặn và game chạy với quyền Admin, có thể cần mở
-launcher cùng mức quyền. Launcher không tự nâng quyền. Nếu vẫn bị chặn, dừng và gửi log.
-Launcher dùng môi trường Python hiện có, không cài thêm, không đăng ký F7, không gửi phím hay click.
-Không lưu ảnh, tên cửa sổ, văn bản tự do hay lỗi thô. Chỉ giữ tối đa hai mẫu mỗi đợt 250 ms,
-tối đa 180 đợt. Agent có hẹn giờ tự tháo hook sau 47 giây nếu chương trình bị ngắt.
+Nếu Windows báo chặn và game chạy với quyền Admin, có thể cần mở launcher cùng mức quyền.
+Launcher không tự nâng quyền, không cài thêm, không đăng ký F7, không gửi phím hay click.
+Agent tự tháo hook sau 47 giây nếu chương trình bị ngắt.
 
-## Nguồn và giới hạn
+## Cách nhận đúng ô
 
-Hai bản x86 có danh sách SHA-256 và RVA riêng trong probe_quantity.py. Trước khi gắn Frida,
-launcher kiểm tra tệp xajh.exe của PID dưới chuột. Sau khi gắn, kiểm tra lại PID, tên tệp và
-SHA-256 do Python tính từ đường dẫn Frida trả về. Agent kiểm tra slot 8 và chữ ký Render.
+Tra tĩnh trong đúng tệp TNGH_FREE (SHA-256 c6d8bec4…) và interfaces.pck đi kèm:
 
-| Bản | AUIEditBox vtable | Render | Vị trí ô | So sánh UTF-16 | Đọc độ dài |
-| --- | --- | --- | --- | --- | --- |
-| TNGH | 0x10856dc | 0xbab100 | 0xb84b10 | 0xb85fc0 | 0xbafcf0 |
-| TNGH_FREE | 0xedaed4 | 0xab3450 | 0xabbb30 | 0xabcf90 | 0xab80f0 |
+| Dấu hiệu | Giá trị |
+| --- | --- |
+| Lớp hộp Mua (RTTI) | vtable 0xe8752c = CDlgQshopCheckSingle |
+| Ô do chính lớp này lưu | dialog+0x294 = GetDlgItem("Edt_InputNum") |
+| Đang hiện | dialog+0x94 và ô+0x78 cùng bằng 1 |
+| Bố cục QshopCheckSingle.xml | hộp 350×200, EDIT duy nhất Edt_InputNum tại (95, 97) cỡ 56×24 |
+| Tỷ lệ giao diện | manager+0x2fc × dialog+0x98, tọa độ thật phải khớp bố cục × tỷ lệ |
 
-Điểm con trỏ và gốc vùng game được Windows đổi riêng từ pixel màn hình sang đơn vị của
-cửa sổ game rồi trừ nhau. Ví dụ ở 144/96 DPI, (726, 460) px trong client tương ứng khoảng
-(484, 307) trong game. Bản dò giữ nguyên điểm màn hình (screen), gốc vùng game (origin),
-physical, game, size, monitor_dpi, window_dpi và awareness. Không đổi ngược điểm client ra
-màn hình vì thao tác này có thể làm mất 1 px ở tỷ lệ 150%. Khi kiểm tra lại cùng điểm,
-after_yes ghi changed rỗng nếu mọi trường khớp, hoặc từng cặp trước/sau khi khác.
-Bản dò dừng khi có thay đổi, kể cả khi gốc cửa sổ dịch một pixel.
-Bộ đếm tích lũy calls → editHits → pointHits → dialogHits lần lượt cho biết số lần gọi
-Render, đúng loại AUIEditBox, trùng vùng giữa ô và đúng lớp hộp thoại được phép.
-Nếu không có điểm khớp sau 12 đợt, nearest ghi một độ lệch gần nhất cho mỗi giả thuyết
-trong giới hạn ±48 ngang, ±24 dọc. sumGame là điểm game trừ tâm ước tính theo gốc dialog
-cộng vị trí ô, localGame bỏ gốc dialog, sumPixels so sánh theo pixel client. Các cặp này
-có thể thuộc các đối tượng khác nhau và không chứng minh đã thấy ô SL. Không ghi chữ
-hay địa chỉ của các ô trượt. Chỉ sumGame được dùng để xét đúng tâm như trước.
-Chỉ đọc chữ sau khi nhận diện duy nhất qua hai đợt. Chỉ mời nhập khi hai đợt tiếp theo
-có cùng giá trị từ cùng đối tượng, số thứ tự mẫu tăng. Đây là bước dò, chưa xác nhận focus.
+Phải khớp tất cả. Python yêu cầu cùng một ô qua hai đợt liên tiếp và nằm trọn trong vùng game,
+rồi mới gọi arm để agent đọc chữ của đúng ô đó. Dừng khi có hai ứng viên, ô đổi vị trí, hộp đóng,
+đổi PID, DPI hoặc cửa sổ. Bản TNGH chưa đối chiếu nên dừng trước khi gắn Frida.
 
-Cả hai bản cộng vị trí dialog vào tọa độ ô. Hàm so sánh dùng chuỗi tại +0xb8 và
-độ dài tại con trỏ chuỗi trừ 8. Đây là ứng viên, chưa biết có cập nhật theo mỗi lần gõ.
+Chữ đọc tại ô+0xb8, độ dài tại con trỏ trừ 8. Hàm GetText của ô ghi lại chuỗi này, và hộp Mua
+gọi GetText khi tính lại tổng tiền. Chỉ xuất trống, 1, 10, 100, 1001. Không ghi tên cửa sổ hay ô khác.
 
-Chỉ đọc ứng viên ở tâm ô được chủ xác nhận, giới hạn lớp dialog số/cửa hàng bằng RVA của
-vtable theo RTTI bản game này. Lớp lạ chỉ tăng rejected và ghi dialogRva để đối chiếu,
-không đọc nội dung. Dừng nếu gặp đối tượng khác tại cùng điểm. Chỉ xuất trống, 1, 10, 100, 1001.
-calls/errors là bộ đếm tích lũy. samples rỗng nghĩa là thiếu mẫu. Chỉ text="" có độ dài 0
-và ký tự kết thúc mới là ứng viên trống. key là cặp địa chỉ dialog/ô, type là lớp dialog,
-refs là các vị trí trong dialog trỏ lại ô. Hai lần Render có thể cùng khung hình.
-Cần đối chiếu lớp popup và tín hiệu focus với game thật trước khi bật nguồn tự vẽ cho luồng mua.
+## Vì sao các lượt trước sai
+
+- 10:33, điểm (28, 4): QShop là cửa hàng chính, không phải hộp Mua. Ô khớp có gốc (0, 0), trùng
+  Control_Edt_BackMain trong QShop.xml, tấm nền chỉ đọc 836×576 luôn trống. Bộ lọc cũ cho phép lớp
+  QShop và chỉ so góc trên trái nên nhận nhầm.
+- 10:40, điểm (493, 308): đúng hộp Mua, nhưng lớp này không có trong danh sách cũ nên bị loại.
+- Điểm (28, 4) là vị trí con trỏ Windows trả về khi đếm hết 8 giây; phép đổi DPI đúng. Log không ghi
+  ai đưa con trỏ tới đó. Game có gọi SetCursorPos, nên không thể kết luận do người dùng.
+  Bản hiện tại không dùng vị trí chuột.
+
+## Đọc log
+
+calls → editHits → popupHits → spotHits: số lần Render, đúng loại ô, thuộc hộp Mua, đúng ô SL.
+mismatch chỉ chứa số đo của hộp Mua khi sai bố cục. accepted và center_px là ô được duyệt và tâm
+theo pixel vùng game. focus cho biết hộp đang trỏ tiêu điểm vào ô.
+
+**Giới hạn:** chưa có mẫu số lượng thật nào được xác minh với cách mới. Nguồn này chưa bật cho F7.
