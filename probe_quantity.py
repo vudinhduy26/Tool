@@ -1,7 +1,9 @@
-﻿"""Dò AUIEditBox riêng, không nhập phím, không click, không đăng ký F7."""
+"""Dò AUIEditBox riêng, không nhập phím, không click, không đăng ký F7."""
 import argparse
+import ctypes
 import hashlib
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -14,7 +16,16 @@ SOURCE = r"""
 'use strict';
 const main = Process.enumerateModules()[0];
 let listener = null, timer = null, seq = 0, calls = 0, errors = 0;
-let samples = new Map();
+let samples = new Map(), target = null, blocked = false, rejected = 0;
+// RTTI of numeric/shop dialogs in the pinned build. Never dereference arbitrary class names.
+const dialogs = new Map([
+  [0xfe97bc,'InputNO1'], [0x1020fa4,'InputNO'], [0xfe988c,'InputNO3'],
+  [0xfe995c,'InputGNO'], [0xfe9bcc,'InputNO4'], [0xfe9c9c,'Shop'],
+  [0xfeb45c,'InputNO2'], [0xfff32c,'QDiscountShop'], [0x101a2ec,'MiniShop'],
+  [0x101a874,'QShop'], [0x101b5f4,'SpecialShop']
+]);
+let dialogRva = null;
+const allowed = new Set(['', '1', '10', '100', '1001']);
 function stop() {
   if (listener) listener.detach();
   listener = null;
@@ -26,24 +37,37 @@ function observe(box, x, y) {
   const dlg = box.add(0x10).readPointer();
   const left = dlg.add(0x9c).readS32() + box.add(0x84).readS32();
   const top = dlg.add(0xa0).readS32() + box.add(0x88).readS32();
-  if (x < left || x >= left+90 || y < top || y >= top+42) return;
-  const vt = dlg.readPointer();
-  const type = vt.sub(4).readPointer().add(12).readPointer().add(8).readCString();
-  if (!/^\.\?AV[A-Za-z0-9_]{1,80}@@$/.test(type)) throw Error('RTTI');
+  // Only a pointer near the middle of the calibrated ~60 x 24 input.
+  if (x-left < 12 || x-left > 48 || y-top < 3 || y-top > 24) return;
+  const key = dlg.toString() + '/' + box.toString();
+  const vt = dlg.readPointer().sub(main.base).toUInt32();
+  if (vt >= main.size) throw Error('dialog');
+  const identity = [key, left, top, vt].join('/');
+  if (target === null) target = identity;
+  if (target !== identity) {
+    blocked = true;
+    samples.clear();
+    return;
+  }
+  dialogRva = vt;
+  const type = dialogs.get(vt);
+  if (!type) {
+    rejected++;
+    return;
+  }
   const buf = box.add(0xb8).readPointer();
   const n = buf.sub(8).readS32();
-  if (n < 0 || n > 9 || buf.add(n*2).readU16() !== 0) throw Error('length');
+  if (n < 0 || n > 4 || buf.add(n*2).readU16() !== 0) throw Error('length');
   const text = n ? buf.readUtf16String(n) : '';
   if (!/^[0-9]*$/.test(text) || text.length !== n ||
       !box.add(0xb8).readPointer().equals(buf) || buf.sub(8).readS32() !== n)
     throw Error('text');
+  if (!allowed.has(text)) return;
   // Các tham chiếu trong dialog cần đối chiếu khi chuyển focus.
   const refs = [];
   for (let off=4; off<0x260; off+=4)
     if (dlg.add(off).readPointer().equals(box)) refs.push(off);
-  const key = dlg.toString() + '/' + box.toString();
   const record = {seq:++seq, ms:Date.now(), key, type, left, top, refs, text};
-  if (samples.size >= 8 && !samples.has(key)) throw Error('overflow');
   samples.set(key, [...(samples.get(key) || []).slice(-1), record]);
 }
 rpc.exports = {
@@ -54,13 +78,14 @@ rpc.exports = {
         || render.readU32() !== 0xa164 || render.add(0x15).readU32() !== 0x5624ec83)
       throw Error('Sai bản Render');
     listener = Interceptor.attach(render, { onEnter() {
+      if (blocked) return;
       calls++;
       try { observe(this.context.ecx,x,y); } catch (_) { errors++; }
     }});
     timer = setTimeout(stop, 47000);
   },
   take() {
-    const result = {calls, errors, samples:Array.from(samples.values()), active:!!listener};
+    const result = {calls, errors, dialogRva, rejected, blocked, samples:Array.from(samples.values()), active:!!listener};
     samples.clear();
     return result;
   },
@@ -69,44 +94,142 @@ rpc.exports = {
 """
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pid", type=int)
-    args = parser.parse_args()
-    print("Trong 6 giây, đưa chuột vào giữa ô SL trên popup đã mở và giữ yên.", flush=True)
-    time.sleep(6)
+CLASS = "XAJHElementClient Web Window"
+LOG_DIR = Path(__file__).resolve().parent / "logs" / "ThuSL32"
+
+
+class StopProbe(Exception):
+    pass
+
+
+def choose(pid):
+    print("Chỉ dò hộp Mua đã mở. Không nhấn Enter, Mua hoặc F7.")
+    print("Đưa chuột vào GIỮA ô số lượng đúng cửa sổ và giữ yên.", flush=True)
+    for second in range(8, 0, -1):
+        print(second, end=" ", flush=True)
+        time.sleep(1)
+    print()
     point = win32gui.GetCursorPos()
     hwnd = win32gui.WindowFromPoint(point)
-    if window_pid(hwnd) != args.pid or win32gui.GetClassName(hwnd) != "XAJHElementClient Web Window":
-        raise RuntimeError("Sai PID hoặc cửa sổ tại con trỏ")
+    if not hwnd or win32gui.GetClassName(hwnd) != CLASS:
+        raise StopProbe("Con trỏ không nằm trên game. Mở lại khi thấy rõ ô SL.")
+    selected = window_pid(hwnd)
+    if pid is not None and selected != pid:
+        raise StopProbe("PID không khớp. Chưa gắn Frida.")
     xy = win32gui.ScreenToClient(hwnd, point)
-    session = load_frida().attach(args.pid)
+    # MB_YESNO | MB_DEFBUTTON2 | MB_TOPMOST. No Enter required in game.
+    prompt = (f"PID {selected}, HWND {hwnd}, vị trí ô {xy}.\n"
+              "Bạn vừa trỏ đúng GIỮA ô số lượng trên hộp Mua Túi B?\n"
+              "Chọn Yes để dò 45 giây. Nếu không chắc, chọn No.\n"
+              "Chỉ tự đổi SL khi đã thấy ĐANG DÒ. Không Enter/Mua.")
+    if ctypes.windll.user32.MessageBoxW(None, prompt, "Thử SL 32", 0x40104) != 6:
+        raise StopProbe("Đã dừng trước khi gắn Frida.")
+    return selected, hwnd, xy
+
+
+def verify(pid, hwnd, xy):
+    if (window_pid(hwnd) != pid or win32gui.GetClassName(hwnd) != CLASS
+            or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)):
+        raise StopProbe("Mất cửa sổ game đã chọn.")
+    _, _, width, height = win32gui.GetClientRect(hwnd)
+    if not (0 <= xy[0] < width and 0 <= xy[1] < height):
+        raise StopProbe("Điểm đã chọn nằm ngoài cửa sổ.")
+
+
+def collect(api, pid, hwnd, xy, log):
+    verify(pid, hwnd, xy)
+    api.start(*xy)
+    try:
+        print("ĐANG DÒ 45 giây. Tự đổi SL: trống, 10, 100, 1001, 10. Không Enter/Mua.")
+        print("Dừng sớm bằng Ctrl+C tại cửa sổ này.", flush=True)
+        count = 0
+        until = time.monotonic() + 45
+        for _ in range(180):
+            if time.monotonic() >= until:
+                break
+            time.sleep(0.25)
+            verify(pid, hwnd, xy)
+            data = api.take()
+            if data["blocked"]:
+                raise StopProbe("Nhiều ô hoặc ô thay đổi. Đã dừng.")
+            groups = data["samples"]
+            if len(groups) > 1 or any(len(group) > 2 for group in groups):
+                raise StopProbe("Mẫu không rõ nguồn.")
+            for group in groups:
+                for row in group:
+                    if row["text"] not in ("", "1", "10", "100", "1001"):
+                        raise StopProbe("Giá trị ngoài danh sách thử.")
+                count += len(group)
+            print(json.dumps(data), file=log, flush=True)
+            if not data["active"]:
+                break
+        return count
+    finally:
+        api.stop()
+
+
+def run(pid, hwnd, xy, log):
+    verify(pid, hwnd, xy)
+    session = load_frida().attach(pid)
     try:
         script = session.create_script(SOURCE)
         script.load()
         api = script.exports_sync
         info = api.info()
         path = Path(info["path"])
-        if (info["pid"] != args.pid or path.name.lower() != "xajh.exe"
+        if (info["pid"] != pid or path.name.lower() != "xajh.exe"
                 or hashlib.sha256(path.read_bytes()).hexdigest() != SHA256):
-            raise RuntimeError("Sai tiến trình hoặc bản game")
-        api.start(*xy)
-        try:
-            print(json.dumps(dict(pid=args.pid, hwnd=hwnd, xy=xy, build=SHA256)), flush=True)
-            until = time.monotonic() + 45
-            while time.monotonic() < until:
-                time.sleep(0.25)
-                if window_pid(hwnd) != args.pid:
-                    raise RuntimeError("Mất cửa sổ")
-                data = api.take()
-                print(json.dumps(data), flush=True)
-                if not data["active"]:
-                    break
-        finally:
-            api.stop()
+            raise StopProbe("Sai tiến trình hoặc bản game. Không dò.")
+        return collect(api, pid, hwnd, xy, log)
     finally:
         session.detach()
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pid", type=int, nargs="?")
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
+    ctypes.windll.user32.SetProcessDPIAware()
+    if args.offline:
+        print("OFFLINE OK", sys.executable, load_frida().__version__)
+        return 0
+    try:
+        pid, hwnd, xy = choose(args.pid)
+    except (StopProbe, KeyboardInterrupt) as exc:
+        print(str(exc) or "Đã dừng.")
+        return 1
+    except Exception:
+        print("Không xác định được cửa sổ. Đã dừng.")
+        return 1
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    out = LOG_DIR / time.strftime("SL32_%Y%m%d_%H%M%S")
+    out = out.with_name(f"{out.name}_{time.time_ns()}.jsonl")
+    with out.open("x", encoding="utf8") as log:
+        print("Log:", out, flush=True)
+        print(json.dumps(dict(pid=pid, hwnd=hwnd, xy=xy, build=SHA256)), file=log, flush=True)
+        try:
+            count = run(pid, hwnd, xy, log)
+            status = f"ĐÃ GHI LOG. Số mẫu ứng viên: {count}."
+            if not count:
+                status += " Chưa đọc được ô SL."
+            code = 0
+        except KeyboardInterrupt:
+            status, code = "Đã dừng bằng Ctrl+C.", 1
+        except StopProbe as exc:
+            status, code = str(exc), 1
+        except Exception as exc:
+            # Do not persist raw exceptions, which can contain paths or process details.
+            denied = isinstance(exc, PermissionError) or type(exc).__name__ == 'PermissionDeniedError' or any(
+                hint in str(exc).lower() for hint in ("denied", "permission", "winerror 5", "privilege"))
+            status = ("Windows chặn quyền. Nếu game chạy Admin, có thể cần mở cùng mức quyền. "
+                      "Không tự nâng quyền. Nếu vẫn bị chặn, dừng tại đây." if denied else
+                      "Không thể gắn hoặc đọc Frida. Kiểm tra quyền Windows và bản game.")
+            code = 1
+        print(json.dumps({"status": status}, ensure_ascii=False), file=log, flush=True)
+    print(status, "\nĐÃ DỪNG. Bây giờ có thể tự bấm Hủy trong game.")
+    return code
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
