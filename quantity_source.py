@@ -362,6 +362,10 @@ class QuantityReader:
             wait(self.INTERVAL_S)
         raise StopProbe(missing_reason(self.data))
 
+    @property
+    def screen_center(self):
+        return self.center[0] + self._pos.origin[0], self.center[1] + self._pos.origin[1]
+
     def contains(self, screen_point):
         left, top, right, bottom = spot_corners(self.data["spot"], self._pos)
         x, y = (a - b for a, b in zip(screen_point, self._pos.origin))

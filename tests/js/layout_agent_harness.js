@@ -1,0 +1,120 @@
+// Chạy layout_source.SOURCE trên bộ nhớ giả dựng từ một cảnh; agent phải trả lại đúng cảnh đó.
+'use strict';
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const { digest, profile, members, scene } = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const BASE = 0x400000, GAME = 0x4000000, TOP = 0x4100000;
+let mem, hook, timers, detached, next;
+class P {
+  constructor(a) { this.a = Number(a); }
+  toString() { return '0x' + this.a.toString(16); }
+  equals(o) { return o.a === this.a; }
+  isNull() { return this.a === 0; }
+  add(n) { return new P(this.a + Number(n)); }
+  sub(n) { return new P(this.a - (n instanceof P ? n.a : Number(n))); }
+  get() {
+    if (!mem.has(this.a)) throw new Error('unmapped ' + this);
+    return mem.get(this.a);
+  }
+  readPointer() { return new P(this.get()); }
+  readFloat() { return Math.fround(this.get()); }
+}
+for (const name of ['readS32', 'readU32', 'readU8', 'readUtf8String'])
+  P.prototype[name] = function () { return this.get(); };
+global.Process = { id: 1, arch: 'ia32', enumerateModules: () => [{ base: new P(BASE), path: 'xajh.exe' }] };
+global.Interceptor = { attach: (_, cb) => { hook = cb; return { detach() { hook = null; detached++; } }; } };
+global.setTimeout = (fn, ms) => { const t = { fn, ms, on: true }; timers.push(t); return t; };
+global.clearTimeout = t => { t.on = false; };
+const fire = ms => timers.filter(t => t.on && t.ms === ms).forEach(t => { t.on = false; t.fn(); });
+const alloc = n => (next += n) - n;
+function set(base, values) { for (const [off, v] of Object.entries(values)) mem.set(base + Number(off), v); }
+function name(value) { const p = alloc(256); mem.set(p, value); return p; }
+// Danh sách nối theo đúng thứ tự `values`; trả về nút đầu.
+function chain(values, nextOff, valueOff) {
+  let head = 0;
+  for (const v of [...values].reverse()) { const n = alloc(16); set(n, { [nextOff]: head, [valueOff]: v }); head = n; }
+  return head;
+}
+function control(c, dlg) {
+  const p = Number(c.id), [x, y, w, h] = c.rect, [bx, by, bw, bh] = c.base;
+  set(p, { 0x10: c.mine ? dlg : 1, 0x18: name(c.name), 0x78: +c.shown, 0x7b: +c.through, 0x84: x, 0x88: y, 0x8c: w,
+    0x90: h, 0x94: bx, 0x98: by, 0x9c: bw, 0xa0: bh });
+  return p;
+}
+function dialog(d, manager) {
+  const p = Number(d.id);
+  let host = 0;
+  if (d.parent) { host = alloc(0x200); set(host, { 0x10: Number(d.parent), 0x84: d.host[0], 0x88: d.host[1] }); }
+  set(p, { 0: BASE + (d.kind ? profile.classes[d.kind][0] : 0x999000), 0x10: +d.hit, 0x34: d.owner ? manager : 1,
+    0x38: host, 0x4c: name(d.name), 0x80: d.layer ? 1 : 0, 0x94: 1, 0x98: d.scale, 0x9c: d.pos[0], 0xa0: d.pos[1],
+    0xa4: d.size[0], 0xa8: d.size[1], 0xac: d.base[0], 0xb0: d.base[1], 0x1c4: d.image ? 1 : 0,
+    0x24c: chain(d.controls.map(c => control(c, p)).reverse(), 8, 4) });
+  for (const [n, off] of Object.entries(members[d.kind] || {})) mem.set(p + off, Number(d.members[n]));
+  return p;
+}
+function manager(p, kind, dialogs) {
+  const half = Math.ceil(dialogs.length / 2), made = dialogs.map(d => dialog(d, p)), [l, t, r, b] = scene.viewport;
+  set(p, { 0: BASE + profile.classes[kind][0], 0x1c: 1, 0x2fc: 1, 0x304: l, 0x308: t, 0x30c: r, 0x310: b,
+    0x90: chain(made.slice(0, half), 0, 8), 0xb0: chain(made.slice(half), 0, 8) });
+}
+function setup() {
+  mem = new Map(); hook = null; timers = []; detached = 0; next = 0x8000000;
+  const render = BASE + profile.render;
+  profile.bytes.match(/../g).forEach((h, i) => mem.set(render + i, parseInt(h, 16)));
+  mem.set(BASE + profile.classes.base[0] + 0x24, render);
+  for (const [rva, rtti] of Object.values(profile.classes)) {
+    const col = alloc(32), type = alloc(128);
+    mem.set(BASE + rva - 4, col); mem.set(col + 12, type); mem.set(type + 8, rtti);
+  }
+  manager(TOP, 'top', scene.dialogs.slice(0, 1));
+  manager(GAME, 'game', scene.dialogs.slice(1));
+}
+const draw = (...managers) => managers.forEach(m => hook && hook.onEnter.call({ context: { ecx: new P(m) } }));
+function boot() { setup(); global.rpc = { exports: null }; eval(src); return rpc.exports; }
+function refused(change) {
+  const api = boot();
+  change();
+  try { api.start(digest); return 'started'; } catch (e) { return e.message; }
+}
+async function shot(change, ...managers) {
+  const api = boot();
+  api.start(digest);
+  change(api);
+  const wait = api.snapshot(1000);
+  draw(...managers);
+  fire(1000);
+  const data = await wait;
+  return { data, hooked: api.hooked() };
+}
+(async () => {
+  const out = {};
+  out.scene = await shot(() => {}, GAME, TOP);
+  // Khung hình bắt đầu giữa chừng: chờ đủ một lượt game rồi top.
+  out.midframe = await shot(() => {}, TOP, GAME, TOP);
+  const last = Number(scene.dialogs[scene.dialogs.length - 1].id);
+  out.hidden = await shot(() => mem.set(last + 0x94, 0), GAME, TOP);
+  out.unreadable = await shot(() => mem.delete(last + 0x9c), GAME, TOP);
+  out.badName = await shot(() => mem.delete(mem.get(last + 0x4c)), GAME, TOP);
+  out.loop = await shot(() => { const n = mem.get(GAME + 0x90); mem.set(n, n); }, GAME, TOP);
+  out.idle = await shot(() => {});
+  out.noGame = await shot(() => {}, TOP, TOP);
+  out.wrongBytes = refused(() => mem.set(BASE + profile.render + 5, 0x90));
+  out.wrongSlot = refused(() => mem.set(BASE + profile.classes.base[0] + 0x24, 1));
+  out.wrongClass = refused(() => mem.set(mem.get(mem.get(BASE + profile.classes.bag[0] - 4) + 12) + 8, '.?AVKhac@@'));
+  out.lazy = (() => { const api = boot(); api.start(digest); return api.hooked(); })();
+  {
+    const api = boot();
+    api.start(digest);
+    let wait = api.snapshot(1000); draw(GAME, TOP); await wait;
+    const during = api.hooked();
+    fire(5000);
+    const idle = api.hooked();
+    wait = api.snapshot(1000); draw(GAME, TOP);
+    const again = !(await wait).error;
+    wait = api.snapshot(1000);
+    api.stop();
+    out.lifecycle = { during, idle, again, stopped: (await wait).error, hooked: api.hooked(), detached };
+  }
+  try { const api = boot(); api.start('khác'); out.unknown = 'started'; } catch (e) { out.unknown = e.message; }
+  console.log(JSON.stringify(out));
+})();

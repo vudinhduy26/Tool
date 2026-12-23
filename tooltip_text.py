@@ -18,6 +18,7 @@ import threading
 import unicodedata
 from typing import Callable, Iterable, Optional
 
+from layout_source import LayoutReader
 from quantity_source import QuantityReader
 from virtual_hover import VirtualHoverError, load_frida, process_description, window_pid
 
@@ -416,6 +417,13 @@ class TooltipTextReader:
             if self._session is None:
                 raise VirtualHoverError("Frida chưa gắn vào game hoặc đã bị gỡ.")
             return QuantityReader(self._session, self._pid, hwnd, digest)
+
+    def layout_reader(self, hwnd: int) -> LayoutReader:
+        """Bộ tìm khung nút và ô dùng chung phiên Frida của PID này. Dùng với `with`."""
+        with self._lock:
+            if self._session is None:
+                raise VirtualHoverError("Frida chưa gắn vào game hoặc đã bị gỡ.")
+            return LayoutReader(self._session, self._pid, hwnd)
 
     def counter_call(self, name: str, *args):
         """Gọi hàm bộ đếm trong agent (counter_discover/watch/read/stop/problem). Lỗi → {'error': ...}, không ném."""

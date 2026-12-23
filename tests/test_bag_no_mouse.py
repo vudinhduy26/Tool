@@ -12,7 +12,7 @@ from PIL import Image
 
 import bag_cursorless as bc
 import virtual_hover as vh
-from bag_config import BagFilterConfig, compute_grid_centers
+from bag_config import BagFilterConfig, ShopItemTarget, compute_grid_centers
 from bag_filter_tab import NO_MOUSE_DIALOG_HINT, WGC_STALL_RETRIES, BagFilterTab, GameWindowError
 from quantity_fakes import FakeGame
 from quantity_source import BUILDS, Geometry, QuantityReader, StopProbe
@@ -576,6 +576,38 @@ class BuyQuantityTests(unittest.TestCase):
                         self.assertEqual("ngay trước khi bấm Mua" in text, confirm)
                         tab.ocr.recognize_image.assert_not_called()
                         tab._grab_region.assert_not_called()
+
+    def test_layout_mode_buys_only_through_verified_buttons(self):
+        for fail in (None, "Btn_Buy2", "Btn_Buy"):
+            for confirm in (True, False):
+                with self.subTest(fail=fail, confirm=confirm):
+                    tab, order, game = self.frida_buy_tab()
+                    tab.config.frida_layout_mode = True
+                    tab.config.shop_items = [ShopItemTarget("A", (0.1, 0.1), 2)]
+                    tab.config.buy_confirm_point = None
+                    checked = []
+
+                    def point(target, _wait):
+                        checked.append(target.control)
+                        if target.control == fail:
+                            raise StopProbe("đang bị che")
+                        return {"Btn_Buy2": (310, 110), "Btn_Buy": (610, 610)}[target.control]
+
+                    tab._layout = Mock(point=point)
+                    if fail and (confirm or fail == "Btn_Buy2"):
+                        self.assert_stopped(tab, order, game, "đang bị che", confirm=confirm)
+                        self.assertEqual(len(order), 0 if fail == "Btn_Buy2" else 4)
+                        continue
+                    self.run_buy(tab, confirm=confirm)
+                    expected = [("click", (310, 110)), ("click", (500, 500)), ("clear",), ("type", "100")]
+                    self.assertEqual(order, expected + [("click", (610, 610))] * confirm)
+                    self.assertEqual(checked, ["Btn_Buy2"] + ["Btn_Buy"] * confirm)
+
+    def test_layout_mode_without_assigned_shop_button_never_clicks(self):
+        tab, order, game = self.frida_buy_tab()
+        tab.config.frida_layout_mode, tab._layout = True, Mock()
+        self.assert_stopped(tab, order, game, "chưa được gán")
+        self.assertEqual(order, [])
 
     def test_trial_never_presses_buy_or_enter(self):
         tab, order, _ = self.frida_buy_tab()
