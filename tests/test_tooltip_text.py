@@ -69,10 +69,12 @@ class ParseBagTooltipTests(unittest.TestCase):
     def test_real_game_description(self):
         self.assertEqual(tt.parse_bag_tooltip([rec(GAME_DESC, fn="luaS_newlstr")]), GAME_LINES)
 
-    def test_latest_full_description_wins(self):
-        older = "^1EFF00" + "\r".join(OPTS) + "\r^BBBBBB[Hoa Sơn] Hữu Phong +3"
-        records = [rec(older), rec("Lực Đạo + 204"), rec("Hoa Sơn"), rec(GAME_DESC), rec("[Hoa Sơn]")]
-        self.assertEqual(tt.parse_bag_tooltip(records), GAME_LINES)
+    def test_two_full_descriptions_are_not_guessed(self):
+        # Trước đây chuỗi mới nhất thắng, mà chuỗi mới nhất là của món đang mặc khi có bảng so sánh.
+        other = "^1EFF00" + "\r".join(OPTS) + "\r^BBBBBB[Hoa Sơn] Hữu Phong +3"
+        records = [rec(other), rec("Lực Đạo + 204"), rec("Hoa Sơn"), rec(GAME_DESC), rec("[Hoa Sơn]")]
+        self.assertIsNone(tt.parse_bag_tooltip(records))
+        self.assertEqual(tt.parse_bag_tooltip(records[1:]), GAME_LINES)
 
     def test_repeated_opt_inside_one_description_is_kept(self):
         desc = "\r".join(["Lực Đạo + 204", "Lực Đạo + 204", "Nội Lực + 15", "Sinh Lực + 88", "[Hoa Sơn]Tiêu Sử+2"])

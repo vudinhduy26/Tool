@@ -180,7 +180,7 @@ class ReaderPanelTests(unittest.TestCase):
         guard.disturbed.return_value, guard.describe.return_value, guard.calm_since.return_value = False, "", True
         return reader.read(1, game.hover, wait=game.wait, parse=parse, shows_tooltip=game.by_image, neutral=game.neutral,
                            guard=guard, previous_key=previous, clock=lambda: game.t,
-                           panel_image=lambda p: (drawn, f"khung {p.frame.left}"), one_item=True)
+                           panel_image=lambda p: (drawn, f"khung {p.frame.left}"))
 
     def test_frame_comes_from_the_game_and_the_image_search_is_not_used_again(self):
         game = Hover()
@@ -229,7 +229,7 @@ class ReaderPanelTests(unittest.TestCase):
         game.worn = OTHER
         read = self.read(self.reader(game), game)
         self.assertFalse(read.ok)
-        self.assertIn("đồ đang mặc", read.problem)
+        self.assertIn("món đang mặc", read.problem)
 
     def test_short_hint_is_never_an_item_table(self):
         """Log 23/12 21:59: gợi ý 8 ký tự của ô khóa Img_Equip15, không có dòng OPT."""

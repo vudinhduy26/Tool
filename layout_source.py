@@ -453,6 +453,20 @@ class Snapshot:
             raise StopProbe(f"{c['name']} nằm ngoài vùng game đang hiện.")
         return frame
 
+    def board_at(self, point):
+        """Bảng chính game đang vẽ cho đúng ô túi chứa `point` (px màn hình), kèm có bảng so sánh không.
+
+        None: chưa vẽ bảng nào, hoặc bảng là của control khác.
+        """
+        panels = self.panels()
+        main = next((p for p in panels if not p.compare), None)
+        for d in self.dialogs if main is not None else ():
+            if d["kind"] in ("bag", "keep") and d["layer"] and d["name"] == main.dialog:
+                for c in d["controls"]:
+                    if c["name"] == main.control and c["shown"] and self.control_frame(d, c).contains(point):
+                        return main, len(panels) > 1
+        return None
+
     def dialog_frame(self, d):
         return self._screen(*d["pos"], *d["size"])
 

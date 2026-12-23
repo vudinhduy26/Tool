@@ -60,8 +60,8 @@ from quantity_source import denied_error, supported_build
 import layout_source as layout
 from frida_session import SHARED
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta, window_pid
-from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, describe_comparison, destroy_marker_lines, dump_line,
-                          parse_bag_tooltip, records_for_log, tooltip_lines)
+from tooltip_text import (HOOK_SOURCE_LABEL, TooltipTextReader, bag_conflict, bag_item_lines, describe_comparison,
+                          destroy_marker_lines, dump_line, parse_bag_tooltip, records_for_log, tooltip_lines)
 from frida_tooltip import describe_missing
 import scan_only as so
 from bag_counter import BagCounter
@@ -219,6 +219,8 @@ class BagFilterTab(ttk.Frame):
     _cursorless: Optional[CursorlessInput] = None
     _wgc = None
     _layout: Optional[layout.LayoutReader] = None
+    _boards: Optional[layout.LayoutReader] = None  # Đọc bảng của món đang rê; None = bản game chưa được hỗ trợ.
+    _board_proven = False  # Trong phiên này bảng đã khớp chuỗi Lua ít nhất một lần.
     _located: Tuple = ()  # ((điểm, tên), ...) vừa kiểm bằng Frida, dùng cho đúng một lần bấm kế tiếp.
     _dpi_note = None
     _tooltip_note = None
@@ -2150,17 +2152,65 @@ class BagFilterTab(ttk.Frame):
         """Mở bộ tìm khung trên phiên Frida đang gắn. Bật mà không mở được thì dừng, không dùng vị trí đã lưu."""
         if not (force or layout_on(self.config)):
             self._log_from_thread(f"[Vị trí] {label} Mọi click dùng vị trí đã lưu.")
-            yield
+            with self._board_session(label):
+                yield
             return
         if not self._frida_text_active:
             raise ValueError(f"{label} Tự tìm nút bằng Frida cần 'Đọc tooltip bằng Frida' gắn được vào game"
                              f" ({self._frida_text_problem or 'đang tắt'}). Đã dừng, không dùng vị trí đã lưu.")
         with self._text_hook().layout_reader(self._game_geometry()[0]) as reader:
-            self._layout = reader
+            self._layout = self._boards = reader
+            self._board_proven = False
             try:
                 yield
             finally:
-                self._layout = None
+                self._layout = self._boards = None
+
+    @contextmanager
+    def _board_session(self, label: str):
+        """Mở bộ đọc bảng của món đang rê. Không mở được thì chỉ dùng chuỗi Lua: gặp hai món khác nhau là dừng."""
+        reader = None
+        if self._frida_text_active:
+            try:
+                reader = self._text_hook().layout_reader(self._game_geometry()[0])
+                reader.__enter__()
+            except Exception as exc:  # Bản game lạ: câu lỗi có SHA-256.
+                reader = None
+                self._log_from_thread(f"{label} Không đọc được bảng món từ game ({exc}). Có bảng so sánh với món "
+                                      "đang mặc thì sẽ dừng, không đoán.")
+        self._boards, self._board_proven = reader, False
+        try:
+            yield
+        finally:
+            self._boards = None
+            if reader is not None:
+                reader.close()
+
+    def _read_board(self, point) -> Optional[tuple[Optional[list[str]], bool]]:
+        """(4 OPT + kỹ năng hoặc None nếu món thiếu, có bảng so sánh không) theo bảng game đang vẽ cho đúng ô này.
+
+        Chỉ nhận khi chữ trên bảng có trong chuỗi Lua của chính lần rê này. None = game chưa cho câu trả lời chắc chắn.
+        """
+        if self._boards is None:
+            return None
+        start = time.perf_counter()
+        while True:
+            try:
+                found = self._boards.snapshot().board_at(point)
+            except Exception as exc:
+                self._log_from_thread(f"[Túi B] Chưa đọc được bảng món từ game: {exc}")
+                return None
+            if found is not None:
+                panel, comparing = found
+                lines = next((read for _i, text in panel.parts if (read := bag_item_lines(text))), None)
+                self._last_frida_records = self._text_hook().take().get("records") or self._last_frida_records
+                if lines is None:
+                    return None, comparing
+                if any(bag_item_lines(record.get("out") or "") == lines for record in self._last_frida_records):
+                    self._board_proven = True
+                    return lines, comparing
+            if time.perf_counter() - start >= so.BOARD_WAIT_S or self._stop_event.wait(so.FRIDA_POLL_S):
+                return None
 
     def _with_layout(self, label: str, body: Callable[[], None]) -> Callable[[], None]:
         """Nút thử không tự gắn Frida đọc chữ: mở phiên để tìm khung khi chế độ đang bật."""
@@ -3517,6 +3567,7 @@ class BagFilterTab(ttk.Frame):
     def _wait_frida_tooltip(self, timeout: float) -> Optional[tuple[Optional[list[str]], int, float]]:
         """Chờ tới khi chuỗi Lua cho một tooltip đủ 4 OPT + kỹ năng VÀ giữ nguyên qua FRIDA_STABLE_S.
 
+        Thấy mô tả của hai món khác nhau thì trả ngay không có dòng nào (chờ thêm cũng không phân biệt được).
         Trả (dòng hoặc None nếu hết giờ, số chuỗi đã ghi, ms đã chờ); None nếu bị dừng.
         """
         start = time.perf_counter()
@@ -3527,6 +3578,8 @@ class BagFilterTab(ttk.Frame):
             self._last_frida_records = records
             lines = parse_bag_tooltip(records)
             now = time.perf_counter()
+            if lines is None and bag_conflict(records):
+                return None, len(records), round((now - start) * 1000)
             if lines is not None and lines == seen:
                 if now - since >= so.FRIDA_STABLE_S:
                     return lines, len(records), round((now - start) * 1000)
@@ -3581,6 +3634,7 @@ class BagFilterTab(ttk.Frame):
             self._log_from_thread(f"{slot} ({row['position']}): trống thật (rê thử {read['wait_ms']} ms không có tooltip).")
             return row
         row = frida_only_decision(read["lines"], confirmed=read["confirmed"], attempts=len(read["attempts"]),
+                                  conflict=read.get("conflict", ""),
                                   evaluate=lambda found: self._evaluate_tooltip_lines(found))
         row.update({"slot": idx + 1, "position": slot_position(idx + 1, c.bag_cols),
                     "time": datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3], "point": [sx, sy],
@@ -3601,7 +3655,7 @@ class BagFilterTab(ttk.Frame):
         neutral = (bag_reg[0] + self._px(40), bag_reg[1] - self._px(17))
         slot_start = time.perf_counter()
         attempts: list[dict] = []
-        lines, confirmed, wait_ms, confirm_ms, image = None, False, 0, 0, None
+        lines, confirmed, wait_ms, confirm_ms, image, conflict, on_board = None, False, 0, 0, None, "", False
         for attempt in range(1, so.MAX_ATTEMPTS + 1):
             closed = None
             if attempt > 1:
@@ -3628,16 +3682,32 @@ class BagFilterTab(ttk.Frame):
             if screen is None:
                 return None
             confirmed, confirm_ms, image = screen
+            # Xem lại chuỗi sau khi tooltip đã hiện: bảng so sánh với món đang mặc có thể dựng xong sau lần chờ trên.
+            self._last_frida_records = self._text_hook().take().get("records") or self._last_frida_records
+            conflict = bag_conflict(self._last_frida_records)
+            # Bảng game đang vẽ cho đúng ô này quyết định; chuỗi Lua chỉ dùng một mình khi không hỏi được game.
+            board = self._read_board((sx, sy)) if lines is not None or conflict else None
+            on_board = board is not None and board[0] is not None
+            if on_board:
+                if board[1] and conflict:
+                    self._log_from_thread(f"Ô #{idx + 1}: có bảng so sánh với món đang mặc, đọc theo bảng của món đang rê.")
+                lines, conflict = board[0], ""
+            elif board is not None or conflict or self._board_proven:
+                lines = None
+                if board is not None:
+                    conflict = ("bảng của món đang rê không có đủ 4 OPT + kỹ năng, chuỗi đủ dòng là của món khác "
+                                "(thường là món đang mặc)")
             same_as_previous = lines is not None and lines == previous
             attempts.append({"attempt": attempt, "wait_ms": wait_ms, "confirm_ms": confirm_ms, "records": n_records,
                              "complete": lines is not None, "screen_changed": confirmed,
-                             "same_as_previous": same_as_previous, "closed_before": closed})
-            if probe and lines is None and not confirmed:
+                             "same_as_previous": same_as_previous, "closed_before": closed,
+                             "two_items": bool(conflict), "game_board": on_board})
+            if probe and lines is None and not confirmed and not conflict:
                 return {"lines": None, "confirmed": False, "image": image, "attempts": attempts, "empty": True,
                         "wait_ms": wait_ms, "confirm_ms": confirm_ms, "retries": 0,
                         "slot_ms": round((time.perf_counter() - slot_start) * 1000)}
             fresh = closed is True  # Đã rê ra dòng 'Dùng' (tooltip cũ tắt) trước lần rê này.
-            if lines is not None and ((confirmed and (fresh or not same_as_previous))
+            if lines is not None and (((confirmed or on_board) and (fresh or not same_as_previous))
                                       or (fresh and not same_as_previous)):
                 # Đủ và chắc: màn hình đổi và chuỗi khác ô trước; hoặc đã thử lại từ trạng thái trống (rê ra dòng
                 # 'Dùng'). Chuỗi giống ô trước ở lần rê đầu có thể là chuỗi trễ của ô trước dù màn hình đã đổi.
@@ -3648,6 +3718,7 @@ class BagFilterTab(ttk.Frame):
                 "attempts": attempts, "empty": False,
                 "missing": (None if lines is not None else
                             describe_missing(self._last_frida_records, opt_count=RANDOM_OPT_COUNT, need_skill=True)),
+                "conflict": conflict, "game_board": on_board,
                 "wait_ms": sum(a["wait_ms"] for a in attempts), "confirm_ms": sum(a["confirm_ms"] for a in attempts),
                 "retries": len(attempts) - 1, "slot_ms": round((time.perf_counter() - slot_start) * 1000)}
 
@@ -4220,7 +4291,8 @@ class BagFilterTab(ttk.Frame):
                         guard_problem = self._frida_guard_problem()
                         problem = frida_read_problem(read) or guard_problem
                         if problem:
-                            if read.get("lines") is None and not guard_problem and not suspect:
+                            if (read.get("lines") is None and not read.get("conflict") and not guard_problem
+                                    and not suspect):
                                 # Ô có đồ lúc chụp mà không có tooltip: món có thể vừa biến mất (Hủy trễ). Chỉ coi là
                                 # trống khi ảnh lưới chụp lại xác nhận; còn đồ thì rê lại một lượt, vẫn hụt thì DỪNG.
                                 gone = slot_vanished(idx)
@@ -4252,7 +4324,8 @@ class BagFilterTab(ttk.Frame):
                             log(f"[Chẩn đoán] [{page_label}] Ô #{idx + 1}: chuỗi tooltip có chữ tiêu hủy/hồi phục: "
                                 + " | ".join(marked))
                         lines, raw_img = read["lines"], read["image"]
-                        mode = f"Frida, chờ {read['wait_ms']} ms, thử lại {read['retries']}"
+                        mode = (f"Frida{' + bảng game' if read.get('game_board') else ''}, chờ {read['wait_ms']} ms, "
+                                f"thử lại {read['retries']}")
                         previous_lines = lines
                     else:
                         # Kiểm tra nhanh trong 2ms: nếu ô trống thì bỏ qua ngay, không mất thời gian rê chuột + OCR

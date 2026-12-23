@@ -17,8 +17,8 @@ from typing import Callable, Optional
 from frida_session import SHARED
 from layout_source import ARTIFACT_CONFIRM, ARTIFACT_ITEM
 from quantity_source import StopProbe
-from tooltip_text import (SKILL_LINE_RE, STAT_LINE_RE, TooltipTextReader, clean_text, records_for_log,
-                          tooltip_log_lines)
+from tooltip_text import (SKILL_LINE_RE, STAT_LINE_RE, TooltipTextReader, clean_text, conflict_text, distinct_items,
+                          records_for_log, tooltip_log_lines)
 from virtual_hover import window_pid
 
 _CODE_RE = re.compile(r"\^#?([0-9A-Fa-f]{6})")
@@ -118,7 +118,8 @@ def describe_missing(records: list[dict], *, opt_count: Optional[int] = None, ne
 def parse_item(text: str, *, opt_count: Optional[int] = None, need_skill: bool = False) -> Optional[TooltipItem]:
     """OPT xanh (bỏ dòng thuộc tính bộ) và dòng kỹ năng '[Phái]Tên+N' của MỘT chuỗi mô tả; None nếu chưa đủ.
 
-    opt_count: số OPT bắt buộc (lấy từng ấy dòng xanh ngay trên dòng kỹ năng); None = mọi dòng xanh (>= 1).
+    opt_count: số OPT tối thiểu; None = 1. Luôn trả MỌI dòng xanh: vũ khí thật có khi 7 OPT, bỏ bớt là có thể
+    đúc lại mất món đạt.
     """
     lines = colored_lines(text)
     if any(_SET_SECTION_RE.match(line) for _color, line in lines):
@@ -128,11 +129,7 @@ def parse_item(text: str, *, opt_count: Optional[int] = None, need_skill: bool =
         return None
     end = skill_idx if skill_idx is not None else len(lines)
     opts = _green_opts(lines[:end])
-    if opt_count is not None:
-        if len(opts) < opt_count:
-            return None
-        opts = opts[-opt_count:]
-    elif not opts:
+    if len(opts) < (opt_count or 1):
         return None
     return TooltipItem(tuple(opts), lines[skill_idx][1] if skill_idx is not None else None)
 
@@ -158,6 +155,20 @@ def board_items(panel, parse) -> dict:
     if whole is not None:
         found[-1] = whole
     return found
+
+
+def item_conflict(records: list[dict], *, min_opts: int = 2, ignore: Optional[str] = None) -> str:
+    """Khác rỗng khi các chuỗi có mô tả của HAI món khác nhau (thường là bảng so sánh với món đang mặc, dựng SAU món
+    đang rê): không biết chắc chuỗi nào của món cần đọc. Món thiếu dòng/không có kỹ năng vẫn tính.
+
+    min_opts: số OPT xanh tối thiểu để coi một chuỗi là mô tả món. ignore: khóa món đã đọc trước lần bấm.
+    """
+    def key(raw: str) -> Optional[tuple]:
+        item = parse_item(raw)
+        return tuple(item.lines) if item is not None and len(item.opts) >= min_opts else None
+
+    items = [lines for lines in distinct_items(records, key) if "\n".join(lines) != ignore]
+    return conflict_text(items) if len(items) > 1 else ""
 
 
 def wait_for_item(take: Callable[[], dict], parse: Callable[[list], Optional[TooltipItem]], *, timeout: float,
@@ -218,7 +229,6 @@ class FridaTabReader:
         self._panel_proven = False
         self._owners = {}           # Điểm rê -> (control, hộp, phần chữ) khi bảng khớp đúng món ở điểm đó.
         self._worn = set()          # Khóa món trên bảng so sánh (đồ đang mặc): không bao giờ là món đang rê.
-        self._ambiguous = False     # Lần rê vừa rồi game dựng hai món đủ dòng khác nhau.
         self._always_shown = False  # Vùng quét luôn có chữ xanh: thôi chờ 'tắt' trước lần rê đầu.
 
     def mark(self, cursor: tuple) -> None:
@@ -341,7 +351,7 @@ class FridaTabReader:
         self._worn -= {found.key for found in items.values()}
         return main, items, any(panel.compare for panel in panels)
 
-    def _own(self, hwnd, parse, records, item, *, one_item=False, previous_key=None):
+    def _own(self, hwnd, parse, records, item):
         """Món của bảng chính trong các chuỗi Lua. Khi có bảng so sánh, chuỗi dựng SAU CÙNG là của đồ đang mặc."""
         if item is None:
             return None
@@ -349,11 +359,7 @@ class FridaTabReader:
         if item in items.values():
             return item
         built = [found for record in reversed(records) if (found := parse([record])) is not None]
-        own = next((found for found in built if found in items.values()), None)
-        if own is None and one_item and len({found.key for found in built} - {previous_key}) > 1:
-            self._ambiguous = True  # Không có bảng của game để phân xử thì không đoán.
-            return None
-        return own or item
+        return next((found for found in built if found in items.values()), item)
 
     def detach(self, reason: str = "") -> None:
         with self._lock:
@@ -379,14 +385,14 @@ class FridaTabReader:
              attempts: int = ATTEMPTS, deadline_s: float = 0.0, timeout: float | None = None,
              first_timeout: float | None = None, guard=None, missing: Callable[[list], str] = describe_missing,
              not_closed: Callable[[], None] | None = None,
-             panel_image: Callable[[object], tuple[bool, object]] | None = None, one_item: bool = False,
+             panel_image: Callable[[object], tuple[bool, object]] | None = None, min_opts: int = 2,
              clock: Callable[[], float] = time.perf_counter) -> Optional[FridaItemRead]:
         """Rê và đọc một mô tả mới của đúng món. None nếu bị dừng.
 
         shows_tooltip(): (tooltip có hiện trong vùng của tab không, ảnh) sau khi Frida đọc xong.
         previous_key: khóa kết quả trước lần bấm; đọc lại y hệt = kết quả cũ, thử lại tới `deadline_s` rồi báo lỗi.
         panel_image(panel): (thấy chữ xanh trong khung bảng không, ảnh khung đó); None = tab không dùng khung bảng.
-        one_item: parse chỉ nhận mô tả đủ dòng, nên hai món khác nhau trong một lần rê nghĩa là có bảng so sánh.
+        min_opts: xem item_conflict(). Hai món khác nhau trong một lần rê mà bảng của game không phân xử được thì không nhận.
         guard: RealCursorGuard; chuột thật chen vào lúc đọc thì KHÔNG nhận kết quả của lần rê đó.
         """
         mark, self._mark = self._mark, None
@@ -416,7 +422,7 @@ class FridaTabReader:
         last_item, image, records, panel = None, None, [], None
         total_wait = 0
         attempt = 0
-        problem = ""
+        problem = conflict = ""
         while True:
             attempt += 1
             problem = self.problem(hwnd)
@@ -451,10 +457,9 @@ class FridaTabReader:
             item, records, ms = waited
             total_wait += ms
             on_panel = False
-            self._ambiguous = False
             if panel_image is not None:
-                item = self._own(hwnd, parse, records, item, one_item=one_item, previous_key=previous_key)
-            if item is None and closed is not False and not self._ambiguous:
+                item = self._own(hwnd, parse, records, item)
+            if item is None and closed is not False:
                 item = self._item_on_panel(hwnd, parse, target, wait)
                 on_panel = item is not None
             visible, image, panel = self._look(hwnd, parse, item, shows_tooltip, panel_image, target)
@@ -463,12 +468,20 @@ class FridaTabReader:
                 if wait(0.05):
                     return None
                 visible, image, panel = self._look(hwnd, parse, item, shows_tooltip, panel_image, target)
+            # Bảng đang hiện đã xác nhận đúng món thì có thêm bảng so sánh cũng không sao. Không có bảng của game thì xem
+            # lại chuỗi sau khi tooltip hiện: hai món khác nhau là không chắc. Món đã đọc trước lần bấm có thể còn trong
+            # bộ đệm khi không xóa được chuỗi, không tính là món thứ hai.
+            records = self._reader.take().get("records") or records
+            conflict = "" if panel is not None or on_panel else item_conflict(
+                records, min_opts=min_opts, ignore=None if clear else previous_key)
+            if conflict:
+                item = None
             disturbed = guard is not None and guard.disturbed()
             same = item is not None and previous_key is not None and item.key == previous_key
             log.append({"attempt": attempt, "wait_ms": ms, "records": len(records), "complete": item is not None,
                         "tooltip_visible": visible, "same_as_previous": same,
                         "closed_before": closed, "cleared": clear, "disturbed": disturbed, "worn": len(self._worn),
-                        "frame": "game" if panel is not None else "ảnh", "from_panel": on_panel})
+                        "frame": "game" if panel is not None else "ảnh", "from_panel": on_panel, "two_items": bool(conflict)})
             last_item = item
             if item is not None and visible and not same and not disturbed:
                 problem = self.problem(hwnd)
@@ -479,9 +492,8 @@ class FridaTabReader:
                 if disturbed:
                     problem = (f"chuột thật di chuyển trong cửa sổ game lúc đang đọc nên không chắc tooltip là của món "
                                f"cần đọc (sau {attempt} lần rê). Hãy để yên chuột hoặc đưa chuột ra ngoài cửa sổ game")
-                elif item is None and self._ambiguous:
-                    problem = ("game dựng hai món khác nhau trong một lần rê (bảng so sánh với đồ đang mặc) nên không "
-                               "chắc dòng nào là của món cần đọc. Hãy mặc chính món này rồi thử lại")
+                elif conflict:
+                    problem = f"{conflict} (sau {attempt} lần rê). Hãy cởi món đang mặc cùng loại rồi thử lại"
                 elif item is None:
                     problem = (f"Frida không bắt được tooltip đủ dòng sau {attempt} lần rê "
                                f"({missing(records)})")

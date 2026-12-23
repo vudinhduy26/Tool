@@ -417,7 +417,7 @@ class AutoTayLuyenApp:
 
         row_b = ttk.Frame(cfg_frame)
         row_b.pack(fill=tk.X, pady=4)
-        ttk.Label(row_b, text="Đọc 5 OPT và kỹ năng bằng Frida (chuỗi của game), không dùng OCR.",
+        ttk.Label(row_b, text="Đọc OPT và kỹ năng bằng Frida (chuỗi của game), không dùng OCR.",
                   foreground="#475569").pack(side=tk.LEFT)
 
         row_modes = ttk.Frame(cfg_frame)
@@ -1289,7 +1289,7 @@ class AutoTayLuyenApp:
     def _read_weapon_frida(self, cfg: AppConfig, hwnd: int, region, hover_weapon, capture, stop: threading.Event,
                            previous, scale: float, *, neutral=None, guard=None,
                            client=None, whole_client=lambda: False) -> Optional[WeaponReading]:
-        """Đọc 5 OPT + kỹ năng của vũ khí bằng Frida. Không OCR. Lỗi/không chắc → reading.issue để luồng gọi DỪNG."""
+        """Đọc mọi OPT + kỹ năng của vũ khí bằng Frida. Không OCR. Lỗi/không chắc → reading.issue để luồng gọi DỪNG."""
         blank = Image.new("RGB", (max(1, region[2]), max(1, region[3])), (15, 23, 42))
         reader = self._weapon_frida_reader()
         try:
@@ -1356,7 +1356,7 @@ class AutoTayLuyenApp:
             neutral=neutral, guard=guard, not_closed=not_closed if search is not None else None,
             missing=lambda records: describe_missing(records, opt_count=OPT_COUNT, need_skill=True),
             deadline_s=cfg.weapon_change_timeout if previous is not None else 0.0,
-            panel_image=panel_image if search is not None else None, one_item=True)
+            panel_image=panel_image if search is not None else None)
         if read is None:
             return None
         self.root.after(0, self._log, describe_read("Vũ Khí", read))
@@ -1648,7 +1648,7 @@ class AutoTayLuyenApp:
             return
         required_count = sum(r.required for r in active_rules)
         if required_count > OPT_COUNT or min(cfg.min_matched_rules, len(active_rules)) > OPT_COUNT:
-            reason = (f"Có {required_count} OPT bắt buộc, ngưỡng {cfg.min_matched_rules}, nhưng Vũ Khí chỉ có "
+            reason = (f"Có {required_count} OPT bắt buộc, ngưỡng {cfg.min_matched_rules}, nhưng Vũ Khí chỉ chắc có "
                       f"{OPT_COUNT} OPT. Hãy chỉnh điều kiện trước khi chạy F9; vẫn có thể dùng Test đọc.")
             self._log(f"Không chạy Vũ Khí: {reason}")
             messagebox.showwarning("Điều kiện vượt số OPT", reason)
@@ -1751,7 +1751,8 @@ class AutoTayLuyenApp:
         ink, bands, clipped = filter_green_text(raw)
         accepted_ink, accepted_bands, _ = filter_green_text(reading.raw)
         # Khối tự tìm chỉ gồm các dòng OPT liền nhau: phải còn y nguyên như lúc đọc.
-        complete = bands == accepted_bands if reading.search else bands == OPT_COUNT + 1 and not clipped
+        complete = bands == accepted_bands if reading.search else (
+            bands == max(OPT_COUNT, len(reading.lines)) + 1 and not clipped)
         if not complete or not same_green_ink(accepted_ink, ink, tolerance=0.01):
             raise ValueError("WGC: tooltip đã mất hoặc thay đổi trước khi bấm tẩy. Hãy chạy lại Test đọc.")
         wgc.verify()

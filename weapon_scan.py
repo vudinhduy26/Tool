@@ -15,7 +15,7 @@ from weapon_skill_catalog import weapon_skill_catalog
 
 
 Rect = tuple[int, int, int, int]
-OPT_COUNT = 5
+OPT_COUNT = 5  # Tối thiểu; Xích Ma Luyện Hồn của chủ (log 23/12 22:36) có 7 OPT xanh.
 UNCLEAR_OPT = "Không đọc rõ tên hoặc giá trị của một dòng OPT. Mở ảnh gốc để kiểm tra."
 OPT_LINE = re.compile(r"([^\[\]]+?)([+\-])\s*(\d+(?:\s+\d+)*(?:[.,]\d+)?)\s*(%?)")
 
@@ -206,7 +206,7 @@ def weapon_skill_rule_warning(cfg: AppConfig) -> str:
     )]
     if not overlap:
         return ""
-    return f"{', '.join(dict.fromkeys(overlap))} cũng là OPT bắt buộc. Kỹ năng cuối không tính vào 5 OPT; kiểm tra bảng OPT."
+    return f"{', '.join(dict.fromkeys(overlap))} cũng là OPT bắt buộc. Kỹ năng cuối không tính vào số OPT; kiểm tra bảng OPT."
 
 
 def recognize_weapon_sect(text: str) -> str | None:
@@ -226,7 +226,7 @@ def normalize_opt(line: str) -> str:
 
 
 def could_match_opts(cfg: AppConfig, lines: list[str]) -> bool:
-    # Each mask records occupied rows. Try all assignments (at most 32 masks)
+    # Each mask records occupied rows. Try all assignments (few rows, few masks)
     # so overlapping aliases cannot make a greedy match discard a possible hit.
     rules = [r for r in cfg.rules if r.enabled and r.name.strip()]
     if not rules:
@@ -245,8 +245,8 @@ def could_match_opts(cfg: AppConfig, lines: list[str]) -> bool:
 
 
 def evaluate_weapon_reading(cfg: AppConfig, reading: WeaponReading) -> WeaponEvaluation:
-    lines = [normalize_opt(line) for line in reading.lines[:OPT_COUNT]]
-    unclear = reading.issue == UNCLEAR_OPT and len(lines) == OPT_COUNT and reading.skill is not None
+    lines = [normalize_opt(line) for line in reading.lines]
+    unclear = reading.issue == UNCLEAR_OPT and len(lines) >= OPT_COUNT and reading.skill is not None
     opts = evaluate_ocr_lines(lines, cfg.rules if cfg.weapon_use_opts and not reading.issue else [],
                               cfg.min_matched_rules, ignore_diacritics=cfg.ignore_diacritics)
     rule = cfg.weapon_skill_filter
