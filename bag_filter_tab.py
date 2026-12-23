@@ -46,8 +46,8 @@ PENDING_FORGET_S = 60.0
 
 from bag_config import (
     NO_BUY_FORCED, SCAN_ONLY_FORCED, ALL_12_SECTS, POINT_LABELS, REGION_LABELS, BagFilterConfig, ShopItemTarget, TEMPLATES_DIR,
-    compute_grid_centers, contains_region, default_hoa_son_bag_rules, pixel_region,
-    to_client_coordinates, to_screen_pixels, visible_on_monitors,
+    LOCATED_FIELDS, compute_grid_centers, contains_region, default_hoa_son_bag_rules, pixel_region,
+    placed, to_client_coordinates, to_screen_pixels, visible_on_monitors,
 )
 from config import MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import (
@@ -69,7 +69,7 @@ from scan_only import (ScanOnlyBlocked, format_frida_row, format_scan_row, frida
                        scan_only_decision, slot_position)
 from region_picker import RegionPicker, to_client
 from weapon_scan import find_tooltips, size_changed
-from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_length, tooltip_scale
+from dpi_scale import describe_game_dpi, describe_tooltip_image, interface_scale, logical_size, scale_image, scale_length, tooltip_scale
 from wgc_capture import WgcCaptureError, open_wgc_window
 from weapon_skill_catalog import weapon_skill_catalog
 from ocr_engine import VietnameseOCREngine
@@ -170,6 +170,8 @@ MOVE_MODES = [
 ]
 MOVE_LABEL_TO_KEY = {lbl: k for k, lbl in MOVE_MODES}
 MOVE_KEY_TO_LABEL = {k: lbl for k, lbl in MOVE_MODES}
+KEEP_BAG_LABELS = {"": "Chưa chọn", "Win_InventoryExtra1": "Túi Đế Vương 1 (game mở sẵn ở dưới)",
+                   "Win_InventoryExtra2": "Túi Đế Vương 2 (game mở sẵn ở trên)"}
 
 
 def layout_on(config) -> bool:
@@ -229,6 +231,7 @@ class BagFilterTab(ttk.Frame):
     _layout: Optional[layout.LayoutReader] = None
     _boards: Optional[layout.LayoutReader] = None  # Đọc bảng của món đang rê; None = bản game chưa được hỗ trợ.
     _board_proven = False  # Trong phiên này bảng đã khớp chuỗi Lua ít nhất một lần.
+    _unit = None  # ((bộ đọc, khung client), px cho một đơn vị giao diện)
     _located: Tuple = ()  # ((điểm, tên), ...) vừa kiểm bằng Frida, dùng cho đúng một lần bấm kế tiếp.
     _dpi_note = None
     _tooltip_note = None
@@ -401,6 +404,11 @@ class BagFilterTab(ttk.Frame):
             state="readonly",
             width=21,
         ).grid(row=2, column=3, padx=2)
+
+        ttk.Label(f2, text="Cất vào").grid(row=4, column=0, sticky="w", pady=2)
+        self.var_keep_bag = tk.StringVar(value=KEEP_BAG_LABELS[""])
+        ttk.Combobox(f2, textvariable=self.var_keep_bag, values=list(KEEP_BAG_LABELS.values()), state="readonly",
+                     width=33).grid(row=4, column=1, columnspan=3, sticky="w", padx=4)
 
         k_row = ttk.Frame(f2)
         k_row.grid(row=3, column=0, columnspan=4, sticky="ew", pady=2)
@@ -747,6 +755,7 @@ class BagFilterTab(ttk.Frame):
         self.var_fast_skill.set(c.fast_skill_first)
         self.var_frida_text.set(c.frida_text_mode)
         self.var_frida_layout.set(c.frida_layout_mode)
+        self.var_keep_bag.set(KEEP_BAG_LABELS.get(c.keep_layout_bag, KEEP_BAG_LABELS[""]))
         self._apply_reader_ui()
         self.var_frida_compare.set(c.frida_text_compare)
         self.var_scan_only.set(c.scan_only)
@@ -797,6 +806,7 @@ class BagFilterTab(ttk.Frame):
         c.fast_skill_first = bool(self.var_fast_skill.get())
         c.frida_text_mode = bool(self.var_frida_text.get())
         c.frida_layout_mode = bool(self.var_frida_layout.get())
+        c.keep_layout_bag = next((k for k, label in KEEP_BAG_LABELS.items() if label == self.var_keep_bag.get()), "")
         c.frida_text_compare = bool(self.var_frida_compare.get())
         c.scan_only = bool(self.var_scan_only.get()) or SCAN_ONLY_FORCED
         c.only_green_opts = bool(self.var_only_green.get())
@@ -957,6 +967,10 @@ class BagFilterTab(ttk.Frame):
         self._set_reg_lbl(self.lbl_keep_grid, display(c.keep_grid_region), required=False)
         if c.keep_grid_region is not None and client is None:
             self.lbl_keep_grid.configure(text="(Đã lưu)", foreground="#475569")
+        if layout_on(c):
+            for label in (self.lbl_bag_grid, self.lbl_sort_btn, self.lbl_destroy_btn, self.lbl_keep_grid,
+                          self.lbl_buy_qty_pt, self.lbl_buy_cf_pt):
+                label.configure(text="Tự lấy từ game", foreground="#15803d")
         self._refresh_shop_items_list()
 
     def _refresh_shop_items_list(self) -> None:
@@ -1058,6 +1072,10 @@ class BagFilterTab(ttk.Frame):
 
     def _check_coordinates(self, client, fields, *, shop_items=False) -> None:
         monitors = get_monitor_rects()
+        located = layout_on(self.config)
+        fields = [f for f in fields if not (located and f in LOCATED_FIELDS)]
+        shop_items = shop_items and not located  # Nút Mua theo số nút trong Shop J.
+        self._check_picked(client, fields, self.config.shop_items if shop_items else ())
         drawn = self.config.tooltip_fixed_client
         if "tooltip_fixed_region" in fields and drawn is not None and tuple(drawn) != tuple(client[2:]):
             raise ValueError(size_changed("Vùng Tooltip cố định", drawn, client[2:]))
@@ -1069,6 +1087,28 @@ class BagFilterTab(ttk.Frame):
         if shop_items:
             for item in self.config.shop_items:
                 self._validate_coordinate(f"Món '{item.name}'", to_screen_pixels(item.point, client), client, monitors)
+
+    def _check_picked(self, client, fields, items=()) -> None:
+        """Chỗ chọn tay ở cỡ khung game khác thì phải chọn lại. Dời cửa sổ hoặc đổi DPI màn hình thì vẫn dùng được."""
+        saved = [(POINT_LABELS.get(f) or REGION_LABELS[f], size) for f in fields
+                 if getattr(self.config, f) is not None and (size := self.config.picked_sizes.get(f))]
+        saved += [(f"Món '{item.name}'", item.picked) for item in items if item.picked]
+        if saved:
+            now = logical_size(self._resolve_game_hwnd(), client[2:])
+            for label, size in saved:
+                if max(abs(a - b) for a, b in zip(size, now)) > 1:
+                    raise ValueError(size_changed(label, size, now))
+
+    def _remember_size(self, before, client) -> None:
+        """Ghi cỡ khung game cho những chỗ vừa chọn (khác với `before`)."""
+        c = self.config
+        size = logical_size(self._resolve_game_hwnd(), client[2:])
+        for name in (*POINT_LABELS, *REGION_LABELS):
+            if getattr(c, name) is not None and getattr(c, name) != before[name]:
+                c.picked_sizes[name] = size
+        for item in c.shop_items:
+            if item.point not in before["items"]:
+                item.picked = size
 
     def _coordinate_warning(self, message: str) -> None:
         self._log(f"⚠ {message}")
@@ -1105,7 +1145,8 @@ class BagFilterTab(ttk.Frame):
         monitors = " ".join(f"{w}x{h}@({x},{y})" for x, y, w, h in get_monitor_rects())
         scale = get_monitor_scale(hwnd)
         dpi = f"{round(96 * scale / 100)} ({scale}%)" if scale else "?"
-        grid = to_screen_pixels(self.config.bag_grid_region, client)
+        grid = ("lấy từ game" if layout_on(self.config) or self.config.bag_grid_region is None
+                else to_screen_pixels(self.config.bag_grid_region, client))
         self._log(f"[Tọa độ px] Màn hình={monitors} | DPI màn hình game={dpi} | "
                   f"HWND={hwnd} cửa sổ={get_window_rect(hwnd)} client={client} | lưới Túi B={grid}")
         self._dpi_note = (hwnd, tooltip_scale(hwnd), client)
@@ -1138,10 +1179,14 @@ class BagFilterTab(ttk.Frame):
                 raise ValueError("Vùng client game đã đổi lúc chọn. Hãy mở lại vùng chọn khi game đã ổn định.")
             _, client = after
             self._validate_coordinate("Vùng chọn", res, client, get_monitor_rects())
+            c = self.config
+            saved = {name: getattr(c, name) for name in (*POINT_LABELS, *REGION_LABELS)}
+            saved["items"] = [item.point for item in c.shop_items]
             if raw_pixels:
                 callback(res, client)
             else:
                 callback(to_client_coordinates(res, client))
+            self._remember_size(saved, client)
             self._refresh_labels()
             self.sync_ui_to_config()
         except ValueError as exc:
@@ -1352,18 +1397,24 @@ class BagFilterTab(ttk.Frame):
 
     def _test_scroll(self) -> None:
         self.sync_ui_to_config()
-        if not self.config.bag_grid_region:
+        if not placed(self.config, "bag_grid_region"):
             messagebox.showwarning("Chưa chọn lưới", "Hãy chọn Lưới Túi B trước.")
             return
         n = self.config.scroll_notches
-        if self.config.no_mouse_mode:
+        if self.config.no_mouse_mode or layout_on(self.config):
+            label = f"[Test lăn {n} nấc]"
+
             def wheel() -> None:
                 _, client = self._game_geometry()
                 self._check_coordinates(client, ["bag_grid_region"])
-                rx, ry, rw, rh = to_screen_pixels(self.config.bag_grid_region, client)
+                rx, ry, rw, rh = layout_grid(self, "bag")[0]
                 self._do_scroll(rx + rw // 2, ry + rh // 2, -n)
 
-            self._start_no_mouse_test(f"[Test lăn {n} nấc]", wheel)
+            body = self._with_layout(label, wheel)
+            if self.config.no_mouse_mode:
+                self._start_no_mouse_test(label, body)
+            else:
+                self._start_test_worker(body, restore_window=False)
             return
 
         def scroll() -> None:
@@ -1501,14 +1552,34 @@ class BagFilterTab(ttk.Frame):
     # ---------------- Tooltip Region & Actions ----------------
 
     def _dpi_scale(self) -> float:
-        """Hệ số đưa ảnh về cỡ như khi game ở màn chính; ghi log DPI khi game sang màn khác."""
+        """Hệ số đưa ảnh về cỡ đã đo ngưỡng: theo cỡ giao diện hỏi từ game, chưa hỏi được thì theo DPI.
+
+        Ghi log khi hệ số đổi hoặc game sang màn khác.
+        """
         hwnd, client = self._game_geometry()
-        scale = tooltip_scale(hwnd)
+        unit = self._ui_unit(client)
+        scale = interface_scale(unit) if unit else tooltip_scale(hwnd)
         note = (hwnd, scale, client)
         if note != self._dpi_note:
             self._dpi_note = note
-            self._log_from_thread(f"[Túi B] {describe_game_dpi(hwnd, client)}")
+            self._log_from_thread(f"[Túi B] {describe_game_dpi(hwnd, client)}"
+                                  + (f" | giao diện game {unit:.3f} px/đơn vị, dùng ×{scale:.2f}" if unit else ""))
         return scale
+
+    def _ui_unit(self, client) -> Optional[float]:
+        """Số px cho một đơn vị giao diện game, hỏi một lần cho mỗi phiên và cỡ cửa sổ."""
+        reader = self._boards
+        if reader is None:
+            return None
+        if self._unit is None or self._unit[0] != (reader, client):
+            try:
+                unit = reader.snapshot().unit()
+            except Exception:
+                return None
+            if not isinstance(unit, float):
+                return None
+            self._unit = (reader, client), unit
+        return self._unit[1]
 
     def _px(self, length: float) -> int:
         """Khoảng cách đo trên màn chính (Rộng/Cao tooltip, lề) đổi sang pixel thật của màn đang chứa game."""
@@ -1837,7 +1908,7 @@ class BagFilterTab(ttk.Frame):
         if self._cursorless is not None:
             # Như chuột thật: bấm phải tại chỗ con trỏ (giả) đang đứng sau thao tác gần nhất.
             point = self._cursorless.last_point or self._last_hover_pt
-            if point == (0, 0) and self.config.bag_grid_region:
+            if point == (0, 0) and placed(self.config, "bag_grid_region"):
                 rx, ry, rw, rh = layout_grid(self, "bag")[0]
                 point = (rx + rw // 2, ry + rh // 2)
             self._input_window(point)
@@ -1846,7 +1917,7 @@ class BagFilterTab(ttk.Frame):
         hwnd = self._input_window()
         if hwnd:
             lx, ly = self._last_hover_pt
-            if lx == 0 and ly == 0 and self.config.bag_grid_region:
+            if lx == 0 and ly == 0 and placed(self.config, "bag_grid_region"):
                 rx, ry, rw, rh = layout_grid(self, "bag")[0]
                 lx, ly = rx + rw // 2, ry + rh // 2
             background_right_click_screen_point(hwnd, lx, ly)
@@ -2284,7 +2355,7 @@ class BagFilterTab(ttk.Frame):
             if (c.keep_rows, c.keep_cols) != (layout.KEEP_ROWS, layout.KEEP_COLS):
                 return f"Túi Đế Vương trong game có {layout.KEEP_ROWS} hàng x {layout.KEEP_COLS} cột."
             if c.keep_layout_bag not in layout.KEEP_BAGS:
-                return "Chưa biết cất đồ vào Túi Đế Vương nào. Bấm 'Nhận món Shop J + Đế Vương'."
+                return "Chưa biết cất đồ vào Túi Đế Vương nào. Hãy chọn ở mục 'Cất vào'."
         if c.auto_buy_enabled and (not c.shop_items or any(item.slot is None for item in c.shop_items)):
             return "Có món Shop J chưa gán nút Mua. Bấm 'Nhận món Shop J + Đế Vương'."
         return None
@@ -2302,6 +2373,7 @@ class BagFilterTab(ttk.Frame):
         ):
             self.var_frida_layout.set(False)
         self.sync_ui_to_config()
+        self._refresh_labels()
 
     def _assign_layout(self) -> None:
         """Đối chiếu một lần món Shop J và Túi Đế Vương đã lưu với khung trong game, hỏi chủ rồi mới lưu. Không click."""
@@ -2310,6 +2382,11 @@ class BagFilterTab(ttk.Frame):
             return
         self.sync_ui_to_config()
         c = self.config
+        try:
+            self._check_picked(self._game_geometry()[1], ["keep_grid_region"], c.shop_items)
+        except ValueError as exc:
+            self._coordinate_warning(str(exc))
+            return
         if not c.frida_text_mode or not (c.shop_items or c.keep_grid_region):
             messagebox.showwarning("Nhận món", "Cần bật 'Đọc tooltip bằng Frida' và đã lưu món Shop J hoặc lưới Đế Vương.",
                                    parent=self.root)
@@ -2343,7 +2420,9 @@ class BagFilterTab(ttk.Frame):
         if messagebox.askyesno("Nhận món", f"{text}\n\nĐúng thì bấm Yes để lưu.", default=messagebox.NO, parent=self.root):
             for item, slot in zip(c.shop_items, slots):
                 item.slot = slot
-            c.keep_layout_bag = bag or ""
+            if c.keep_grid_region and bag:  # Không khớp thì giữ túi đã chọn ở mục 'Cất vào'.
+                c.keep_layout_bag = bag
+                self.var_keep_bag.set(KEEP_BAG_LABELS[c.keep_layout_bag])
             self._refresh_shop_items_list()
             self.sync_ui_to_config()
 
@@ -2412,7 +2491,7 @@ class BagFilterTab(ttk.Frame):
 
     def _test_first_slot(self, no_mouse: bool = False, *, pick_region: bool = False) -> None:
         self.sync_ui_to_config()
-        if not self.config.bag_grid_region:
+        if not placed(self.config, "bag_grid_region"):
             messagebox.showwarning("Chưa chọn lưới", "Hãy bấm 'Chọn lưới Túi B' trước.")
             return
         no_mouse = no_mouse or self.config.no_mouse_mode
@@ -2553,7 +2632,7 @@ class BagFilterTab(ttk.Frame):
         if not self._get_current_buy_point():
             messagebox.showwarning("Chưa có món để mua", "Hãy bấm '+ Thêm món (túi xanh)' để chọn ít nhất 1 món trên Thương Thành.")
             return
-        if not self.config.buy_qty_point:
+        if not placed(self.config, "buy_qty_point"):
             messagebox.showwarning("Chưa chọn Ô Số lượng", "Hãy chọn 'Ô Số lượng (popup)': tool chỉ mua khi đọc lại đúng "
                                                            "số lượng.")
             return
@@ -2650,7 +2729,7 @@ class BagFilterTab(ttk.Frame):
     def _test_no_mouse_sort(self) -> None:
         self.sync_ui_to_config()
         c = self.config
-        if not c.bag_grid_region or not c.sort_btn_point:
+        if not (placed(c, "bag_grid_region") and placed(c, "sort_btn_point")):
             messagebox.showwarning("Thiếu cấu hình", "Hãy chọn Lưới Túi B và Nút Sắp xếp trước.")
             return
         if not self._confirm_no_mouse():
@@ -2784,7 +2863,7 @@ class BagFilterTab(ttk.Frame):
     def _test_no_mouse_move(self) -> None:
         self.sync_ui_to_config()
         c = self.config
-        if not c.bag_grid_region or not c.keep_grid_region or c.keep_move_mode == "leave":
+        if not (placed(c, "bag_grid_region") and placed(c, "keep_grid_region")) or c.keep_move_mode == "leave":
             messagebox.showwarning("Thiếu cấu hình", "Hãy chọn Lưới Túi B, Lưới Túi Đế Vương và kiểu cất 'Kéo' hoặc 'Click'.")
             return
         if not self._confirm_no_mouse():
@@ -2856,7 +2935,7 @@ class BagFilterTab(ttk.Frame):
         if os.getenv("TNGH_QTY_DIAG") == "1" and confirm:
             raise ValueError("Chế độ chẩn đoán chỉ cho Thử nhập SL • Không mua.")
         c = self.config
-        if not c.buy_qty_point:
+        if not placed(c, "buy_qty_point"):
             raise ValueError("Chưa chọn 'Ô Số lượng (popup)': tool không kiểm được số lượng nên KHÔNG mua. "
                              "Hãy chọn Ô Số lượng rồi chạy lại.")
         qty = int(c.buy_qty_value)
@@ -3256,9 +3335,9 @@ class BagFilterTab(ttk.Frame):
         """
         if not (self._destroy_mode_active or force):
             return
-        if force and self.config.bag_grid_region:
+        if force and placed(self.config, "bag_grid_region"):
             rx, ry, _rw, _rh = layout_grid(self, "bag")[0]
-            safe_x, safe_y = rx + 40, ry - 17
+            safe_x, safe_y = rx + self._px(40), ry - self._px(17)
             self._do_move(safe_x, safe_y)
             time.sleep(0.08)
         self._do_right_click()
@@ -3267,7 +3346,7 @@ class BagFilterTab(ttk.Frame):
 
     def _perform_destroy_slot(self, sx: int, sy: int) -> None:
         c = self.config
-        assert c.destroy_btn_point is not None
+        assert placed(c, "destroy_btn_point")
         if c.destroy_order == "item_then_btn":
             self._do_click(*layout_cell(self, "bag", sx, sy))
             time.sleep(c.action_delay)
@@ -3300,20 +3379,20 @@ class BagFilterTab(ttk.Frame):
         self.sync_ui_to_config()
         c = self.config
 
-        if not c.bag_grid_region:
+        if not placed(c, "bag_grid_region"):
             messagebox.showwarning("Thiếu cấu hình", "Vui lòng chọn Lưới Túi B trước.")
             return
         if c.scan_only:
             self._start_scan_only()
             return
         self._log(f"[Chế độ] {run_mode_text(False, c.auto_buy_enabled, c.keep_move_mode)}.")
-        if c.page_mode == "sort" and not c.sort_btn_point:
+        if c.page_mode == "sort" and not placed(c, "sort_btn_point"):
             messagebox.showwarning("Thiếu cấu hình", "Đang chọn 'Bấm Sắp xếp dồn đồ' nhưng chưa chọn Nút Sắp xếp.")
             return
-        if not c.destroy_btn_point:
+        if not placed(c, "destroy_btn_point"):
             messagebox.showwarning("Thiếu cấu hình", "Vui lòng chọn Nút Hủy bỏ trong Túi B trước.")
             return
-        if c.keep_move_mode != "leave" and not c.keep_grid_region:
+        if c.keep_move_mode != "leave" and not placed(c, "keep_grid_region"):
             messagebox.showwarning("Thiếu cấu hình", "Vui lòng chọn Lưới Túi Đế Vương (hoặc đổi sang 'Giữ nguyên trong Túi B').")
             return
         if c.auto_buy_enabled and not self._get_current_buy_point():
@@ -3852,7 +3931,7 @@ class BagFilterTab(ttk.Frame):
             enable_thread_dpi_awareness()
             self.ocr.ensure_loaded()
             c = self.config
-            assert c.bag_grid_region is not None
+            assert placed(c, "bag_grid_region")
             no_mouse = c.no_mouse_mode
 
             # Bước đầu tiên: đưa game lên trên cùng và kiểm tra Túi B & Shop J
@@ -3880,7 +3959,7 @@ class BagFilterTab(ttk.Frame):
 
             # Quy đổi lưới & nút theo khung game thực tế (chạy chuẩn trên MỌI màn hình / vị trí)
             bag_reg, bag_slots = layout_grid(self, "bag")
-            keep_slots = layout_grid(self, "keep")[1] if c.keep_grid_region and c.keep_move_mode != "leave" else []
+            keep_slots = layout_grid(self, "keep")[1] if placed(c, "keep_grid_region") and c.keep_move_mode != "leave" else []
 
             rx, ry, rw, rh = bag_reg
             bag_mid_x, bag_mid_y = rx + rw // 2, ry + rh // 2
@@ -4208,7 +4287,7 @@ class BagFilterTab(ttk.Frame):
                         stop_destroy_unconfirmed(f"Hủy nhanh {clear_round}", pending)
                         return
                     clear_pending_destroys()
-                    if c.page_mode == "sort" and c.sort_btn_point:
+                    if c.page_mode == "sort" and placed(c, "sort_btn_point"):
                         self._do_click(*layout_point(self, layout.SORT, c.sort_btn_point))
                         if self._stop_event.wait(0.65):
                             return
@@ -4219,7 +4298,7 @@ class BagFilterTab(ttk.Frame):
                 rê; ô có đồ luôn được đọc từng ô. Không giả định gì về chỗ của món đang chờ xóa (tool chỉ Sắp xếp sau
                 khi chúng đã biến mất)."""
                 grid = self._scan_only_empty_map(bag_reg, bag_slots)
-                if grid is None or c.page_mode != "sort" or not c.sort_btn_point:
+                if grid is None or c.page_mode != "sort" or not placed(c, "sort_btn_point"):
                     return grid, set()
 
                 def odd(cells):
@@ -4529,7 +4608,7 @@ class BagFilterTab(ttk.Frame):
                         )
                     # Nếu túi còn đồ (used > 0) nhưng 35 ô đầu chưa đầy và KHÔNG đủ chỗ trống mua 100 cái -> sắp xếp dồn lên để lọc tiếp
                     if used_cnt > 0 and not can_buy_now:
-                        if filled_now == 0 and c.page_mode == "sort" and c.sort_btn_point:
+                        if filled_now == 0 and c.page_mode == "sort" and placed(c, "sort_btn_point"):
                             self.root.after(
                                 0,
                                 lambda u=used_cnt, tc=total_cap: self._log(
@@ -4572,7 +4651,7 @@ class BagFilterTab(ttk.Frame):
                                     return
                         if usage2 is None or usage2[0] != 0:
                             u_txt = f"{usage2[0]}/{usage2[1]}" if usage2 is not None else "không đọc được"
-                            if usage2 is not None and c.page_mode == "sort" and c.sort_btn_point and not buy_guard_sorted:
+                            if usage2 is not None and c.page_mode == "sort" and placed(c, "sort_btn_point") and not buy_guard_sorted:
                                 buy_guard_sorted = True
                                 log(f"Dùng {u_txt} nhưng lưới không thấy món nào → bấm Sắp xếp một lần rồi kiểm tra lại "
                                     "(chưa mua).")
@@ -4661,7 +4740,7 @@ class BagFilterTab(ttk.Frame):
                 self._batch_count += 1
                 self.root.after(0, lambda b=self._batch_count, f=filled_now: self._log(f"--- Bắt đầu đợt #{b} (đã đủ {f}/{total_visible} ô) ---"))
 
-                if c.page_mode == "sort" and c.sort_btn_point:
+                if c.page_mode == "sort" and placed(c, "sort_btn_point"):
                     def usage_text(value):
                         return f"{value[0]}/{value[1]}" if value is not None else "không đọc được"
 
@@ -4926,7 +5005,7 @@ class BagFilterTab(ttk.Frame):
 
         # Tìm ô TRỐNG thực sự trong Túi Đế Vương; nếu đầy 20 ô đang hiện -> tự động lăn chuột xuống trang tiếp theo (tối đa 5 lần lăn = 100 ô)
         chosen_keep_idx: Optional[int] = None
-        if c.keep_grid_region and keep_slots:
+        if placed(c, "keep_grid_region") and keep_slots:
             krx, kry, krw, krh = layout_grid(self, "keep")[0]
             kmid_x, kmid_y = krx + krw // 2, kry + krh // 2
 

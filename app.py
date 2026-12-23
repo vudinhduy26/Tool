@@ -50,7 +50,7 @@ from weapon_scan import (
 )
 from weapon_skill_catalog import weapon_skill_catalog
 from game_target import GameTarget, list_game_processes, window_pid
-from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, scale_rect, tooltip_scale
+from dpi_scale import describe_game_dpi, describe_tooltip_image, interface_scale, scale_image, scale_rect, tooltip_scale
 from wgc_capture import WindowGeometryChanged, open_wgc_window
 from win_input import (
     ForegroundHoverWatch,
@@ -1061,6 +1061,12 @@ class AutoTayLuyenApp:
                                  "Hãy đóng bảng đó, hoặc chọn lại nút")
         return click.center, item.center
 
+    def _weapon_scale(self, hwnd: int) -> float:
+        """Hệ số đưa ảnh bảng OPT về cỡ đã đo ngưỡng: theo cỡ giao diện hỏi từ game, không hỏi được thì theo DPI."""
+        reader = getattr(self, "_frida_weapon", None)
+        unit = reader.ui_unit(hwnd) if reader is not None else None
+        return interface_scale(unit) if isinstance(unit, float) else tooltip_scale(hwnd)
+
     @staticmethod
     def _weapon_region_problem(cfg: AppConfig, client) -> str:
         """Vì sao không dùng được vùng OPT vẽ tay; rỗng = dùng được. Vùng này chỉ là dự phòng."""
@@ -1113,7 +1119,7 @@ class AutoTayLuyenApp:
                     source = "WGC" if wgc else "màn hình"
                     self.root.after(0, self._log, f"Đã xác minh game HWND={hwnd}, quét {source} vùng {region}, điểm rê {hover}.")
                     self.root.after(0, self._log, f"{describe_game_dpi(hwnd, _client)} | "
-                                    f"{describe_tooltip_image(region[2:], tooltip_scale(hwnd))}.")
+                                    f"{describe_tooltip_image(region[2:], self._weapon_scale(hwnd))}.")
                     return target
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1176,7 +1182,7 @@ class AutoTayLuyenApp:
                      keep_scene=False):
         hwnd, client, region, hover = target
         # Ảnh chụp được đưa về cỡ như khi game ở màn chính; mọi ngưỡng pixel phía sau giữ nguyên.
-        scale = tooltip_scale(hwnd)
+        scale = self._weapon_scale(hwnd)
         mode = cfg.effective_weapon_hover_mode
         background_hover = mode == "background"
         virtual_hover = mode == "virtual"
@@ -1419,9 +1425,7 @@ class AutoTayLuyenApp:
         x, y = self.config.click_point
         try:
             hwnd, client = self._weapon_client(self.config.target_window_title)
-            reference = self.config.click_reference_client or self.config.scan_reference_client
-            if not contains_region(client, (x, y, 1, 1)) or (reference is not None and client != reference):
-                raise ValueError("Hãy chọn lại điểm bấm Tẩy Luyện cho khung game hiện tại.")
+            x, y = self._weapon_click_point(self.config, client, None)
         except ValueError as exc:
             messagebox.showwarning("Điểm bấm không hợp lệ", str(exc))
             return

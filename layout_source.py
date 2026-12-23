@@ -449,6 +449,12 @@ class Snapshot:
                             f"tỷ lệ {d['scale']:.4f}.")
         return d
 
+    def unit(self):
+        """Số px màn hình cho một đơn vị giao diện game; None khi không có hộp nào đã biết đang mở."""
+        found = [d["scale"] for d in self.dialogs if d["kind"] in LAYOUT and d["layer"]]
+        found = found or [d["scale"] for d in self.dialogs if d["layer"] and str(d["name"]).startswith("Win_EquipServ")]
+        return found[0] * self.factor if found and 0.25 <= found[0] <= 4 else None
+
     def held(self):
         """(tên hộp, tên control) của ô mà món đang dính trên chuột được nhấc lên. None: chuột không cầm món.
 
@@ -683,6 +689,10 @@ class LayoutReader:
         """Bảng thuộc tính đang hiện lúc này. Đo lại cửa sổ mỗi lần: đổi cỡ hay dời cửa sổ thì khung mới vẫn đúng."""
         self._pos = geometry(self.hwnd)
         return self.snapshot().panels()
+
+    def unit(self):
+        self._pos = geometry(self.hwnd)
+        return self.snapshot().unit()
 
     def artifact_open(self):
         """Bảng Đúc lại Thần Khí có đang mở không. Đo lại cửa sổ mỗi lần hỏi."""

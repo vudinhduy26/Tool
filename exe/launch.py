@@ -9,7 +9,12 @@ from pathlib import Path
 
 SELF_TEST = "--self-test" in sys.argv[1:]
 CHECK_READ = "--kiem-tra-doc" in sys.argv[1:]  # Chỉ đọc, cho một PID; xem kiem_tra_doc.py.
-TRIAL = "--thu" in sys.argv[1:] or Path(sys.executable).stem == "TNGH-Thu"  # Chạy thử có giới hạn; xem thu_that.py.
+# Chạy thử có giới hạn, bấm thật trên nhân vật của chủ (thu_that.py). Chỉ TNGH-Thu.exe làm được, và tệp đó không có trong
+# gói gửi máy khác.
+FROZEN = getattr(sys, "frozen", False)
+TRIAL = Path(sys.executable).stem == "TNGH-Thu" if FROZEN else "--thu" in sys.argv[1:]
+if FROZEN and not TRIAL and "--thu" in sys.argv[1:]:
+    sys.exit("Bản này không có lệnh chạy thử thật.")
 BUNDLE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
 if sys.stdout is None:

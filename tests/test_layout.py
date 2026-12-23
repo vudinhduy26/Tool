@@ -547,7 +547,7 @@ class F7Tests(ReaderCase):
     def test_mapping_is_saved_only_after_the_owner_agrees(self):
         for answer in (False, True):
             tab, _, _ = self.tab(keep_layout_bag="", shop_items=[ShopItemTarget("A", (.1, .1))])
-            tab._running, tab.root = False, None
+            tab._running, tab.root, tab.var_keep_bag = False, None, Mock()
             tab._log = tab._refresh_shop_items_list = tab.sync_ui_to_config = Mock()
             with patch("bag_filter_tab.messagebox.askyesno", return_value=answer):
                 tab._confirm_layout([(.1, .1)], [4], KEEP2)

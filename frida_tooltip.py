@@ -253,6 +253,10 @@ class FridaTabReader:
         """Bảng thuộc tính game đang vẽ: danh sách Panel (rỗng = không có bảng), None = không hỏi được game."""
         return self._ask(hwnd, lambda layout: layout.panels())
 
+    def ui_unit(self, hwnd: int):
+        """Số px cho một đơn vị giao diện; None: chưa hỏi được game."""
+        return self._ask(hwnd, lambda layout: layout.unit()) if self._layout is not None else None
+
     def artifact_points(self, hwnd: int, wait):
         """Khung nút Đúc lại và ô vũ khí theo game; None nếu bảng Thần Khí không mở hoặc không hỏi được game.
 
