@@ -48,15 +48,15 @@ def pid_argument(argv) -> int | None:
     return int(rest[0])
 
 
-def block_input(modules, cursorless, hook) -> None:
-    """Chặn ở tầng thấp nhất, kể cả khi mã đọc sau này lỡ gọi một hàm bấm."""
+def block_input(modules, cursorless, hook, *, allow=()) -> None:
+    """Chặn ở tầng thấp nhất, kể cả khi mã đọc sau này lỡ gọi một hàm bấm. allow: hàm lệnh bấm thật cần."""
     def blocked(name):
         def refuse(*_args, **_kwargs):
             raise InputBlocked(f"Lệnh kiểm tra chỉ đọc đã chặn {name}.")
         return refuse
     for module in modules:
         for name in INPUT_NAMES:
-            if hasattr(module, name):
+            if hasattr(module, name) and name not in allow:
                 setattr(module, name, blocked(name))
     for name in CURSORLESS_NAMES:
         setattr(cursorless, name, blocked(name))
@@ -80,7 +80,7 @@ class Report:
 
     def image(self, name: str, image) -> None:
         if image is not None:
-            image.save(self.folder / f"{name}.png")
+            image.save(self.folder / f"{name}.png", compress_level=1)  # Nhanh: đang giữa lượt chạy.
 
     def result(self, tab: str, verdict: str, text: str) -> None:
         self.results[tab] = (verdict, text)
@@ -226,8 +226,8 @@ def check_bag(tab, report: Report, stop: threading.Event, deadline: float) -> No
         report.result(name, FAIL, f"{type(exc).__name__}: {exc}")
 
 
-def run(app_module, pid: int) -> int:
-    """Chạy trên luồng chính (Tk). Trả mã thoát: 0 cả hai tab đạt, 1 còn lại."""
+def open_app(app_module, pid: int, report: Report, *, allow=()):
+    """Mở đúng app của tool nhưng ẩn cửa sổ, khóa một PID, chặn mọi hàm bấm ngoài `allow`, không hỏi, không phím tắt."""
     import tkinter.messagebox as boxes
 
     import bag_cursorless
@@ -235,15 +235,11 @@ def run(app_module, pid: int) -> int:
     import tu_linh_tab
     import virtual_hover
     import win_input
-    from app_logger import LOGS_DIR
-    from frida_session import SHARED
     from game_target import GameTarget
 
-    report = Report(LOGS_DIR / "KiemTraDoc" / f"{datetime.datetime.now():%Y%m%d_%H%M%S}")
-    report.save()
     report.note(f"PID {pid}, quyền Admin: {'có' if win_input.is_admin() else 'KHÔNG'}, tool: {sys.executable}")
     block_input((win_input, app_module, bag_filter_tab, tu_linh_tab), bag_cursorless.CursorlessInput,
-                virtual_hover.VirtualHoverHook)
+                virtual_hover.VirtualHoverHook, allow=allow)
     for name in ("showinfo", "showwarning", "showerror"):  # Không ai bấm OK: hộp thoại sẽ làm treo lệnh.
         setattr(boxes, name, lambda title="", message="", **_kw: report.note(f"[{title}] {message}"))
     for name in ("askyesno", "askokcancel", "askretrycancel", "askquestion"):
@@ -258,14 +254,31 @@ def run(app_module, pid: int) -> int:
     app = ui(root)
     for owner in (app, app.bag_tab):
         owner._log = lambda message, *_rest: report.note(str(message))
+    return root, app
+
+
+def close_hooks(seconds: float = 5.0) -> None:
+    """Đóng phiên Frida thì mọi hook trong game mất theo. Không chờ quá `seconds`."""
+    from frida_session import SHARED
+    closer = threading.Thread(target=SHARED.close, daemon=True)
+    closer.start()
+    closer.join(seconds)
+
+
+def run(app_module, pid: int) -> int:
+    """Chạy trên luồng chính (Tk). Trả mã thoát: 0 cả hai tab đạt, 1 còn lại."""
+    import win_input
+    from app_logger import LOGS_DIR
+
+    report = Report(LOGS_DIR / "KiemTraDoc" / f"{datetime.datetime.now():%Y%m%d_%H%M%S}")
+    report.save()
+    root, app = open_app(app_module, pid, report)
     weapon_stop, bag_stop = threading.Event(), threading.Event()
     start = time.perf_counter()
 
     def too_long() -> None:
         report.save(f"QUÁ {HARD_S:.0f} GIÂY: đã buộc dừng.")
-        closer = threading.Thread(target=SHARED.close, daemon=True)  # Đóng phiên thì mọi hook trong game mất theo.
-        closer.start()
-        closer.join(5)
+        close_hooks()
         os._exit(3)
 
     def worker() -> None:
@@ -290,7 +303,7 @@ def run(app_module, pid: int) -> int:
     threading.Thread(target=worker, daemon=True).start()
     root.mainloop()
     root.update()
-    SHARED.close()
+    close_hooks()
     timers[-1].cancel()
     report.save(f"Xong sau {time.perf_counter() - start:.0f} giây, đã gỡ hook. Chưa kiểm tab Tứ Linh.")
     return 0 if report.ok else 1

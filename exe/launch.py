@@ -9,6 +9,7 @@ from pathlib import Path
 
 SELF_TEST = "--self-test" in sys.argv[1:]
 CHECK_READ = "--kiem-tra-doc" in sys.argv[1:]  # Chỉ đọc, cho một PID; xem kiem_tra_doc.py.
+TRIAL = "--thu" in sys.argv[1:] or Path(sys.executable).stem == "TNGH-Thu"  # Chạy thử có giới hạn; xem thu_that.py.
 BUNDLE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
 if sys.stdout is None:
@@ -17,7 +18,7 @@ if sys.stdout is None:
 
 def _elevate() -> None:
     """Chạy lại bằng quyền Admin như ChayTool.bat để Frida gắn được vào game chạy quyền Admin."""
-    if SELF_TEST or CHECK_READ or "--no-admin" in sys.argv[1:] or ctypes.windll.shell32.IsUserAnAdmin():
+    if SELF_TEST or CHECK_READ or TRIAL or "--no-admin" in sys.argv[1:] or ctypes.windll.shell32.IsUserAnAdmin():
         return
     args = subprocess.list2cmdline(sys.argv[1:])
     if ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, args, str(Path(sys.executable).parent), 1) > 32:
@@ -112,9 +113,17 @@ def _self_test(app, root, ui, report) -> None:
 
 def main() -> None:
     _elevate()
+    if (CHECK_READ or TRIAL) and not getattr(sys, "frozen", False):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    if TRIAL and not SELF_TEST:
+        for stream in (sys.stdout, sys.stderr):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        import thu_that
+        trial = thu_that.parse_args(sys.argv[1:])
+        for name in ("TNGH_SCAN_ONLY", "TNGH_NO_BUY"):  # Xem trước thì khóa cả hai ngay từ lúc nạp app.
+            os.environ[name] = "0" if trial.real else "1"
+        os.environ["TNGH_NO_BUY"] = "1" if trial.part == "vu-khi" else os.environ["TNGH_NO_BUY"]
     if CHECK_READ:
-        if not getattr(sys, "frozen", False):
-            sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         os.environ["TNGH_SCAN_ONLY"] = os.environ["TNGH_NO_BUY"] = "1"  # Trước khi nạp app.
         import kiem_tra_doc
         try:
@@ -128,8 +137,8 @@ def main() -> None:
     _block_model_download()
     app._setup_crash_logging()
     app.enable_dpi_awareness()
-    if CHECK_READ:
-        code = kiem_tra_doc.run(app, pid)
+    if CHECK_READ or TRIAL and not SELF_TEST:
+        code = thu_that.run(app, trial) if TRIAL else kiem_tra_doc.run(app, pid)
         sys.stdout.flush()
         os._exit(code)  # Luồng nền còn lại không được giữ tiến trình.
     if SELF_TEST:
