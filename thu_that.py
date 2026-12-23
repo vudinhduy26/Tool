@@ -3,7 +3,9 @@
     TNGH-Thu.exe --thu vu-khi --pid <PID> --nhan-vat Nhên --cau-hinh <thư mục tool chính> --mon '<OPT và kỹ năng>' [--bam-that]
 
 --mon là món chủ cho phép đúc, đúng như bước xem trước in ra; OPT trong game khác thì không bấm lần nào.
+Có --bam-that thì xem trước, chờ 5 giây rồi bấm, trong cùng một phiên Frida; xem trước không đạt điều kiện thì không bấm.
 Vũ Khí: bấm F9 của tool, chỉ nút Đúc lại của bảng Đúc lại Thần Khí, tối đa 3 lần, không mua/hủy/chuyển món nào.
+Túi B: xem thu_tui_b.py. Mua một lượt 5 món, chỉ hủy hoặc chuyển đúng 5 món đó.
 Cấu hình được chép từ thư mục tool chính sang thư mục kết quả rồi đọc bản chép; bản gốc không bao giờ bị ghi.
 Dừng: Ctrl+C, F12, F8, F10 hoặc Esc. Lệnh không tự nâng quyền.
 Kết quả: logs/ThuThat/<giờ chạy>_<phần>/ketqua.txt, nhatky.txt, mon.jsonl và ảnh cửa sổ game trước, sau mỗi lần bấm.
@@ -12,10 +14,8 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import json
 import re
 import shutil
-import sys
 import threading
 import time
 import unicodedata
@@ -23,12 +23,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from kiem_tra_doc import Report, close_hooks, open_app
+from thu_tui_b import BagTrial
 
 FLAG = "--thu"
 # Chủ chốt 23/12/2026: mỗi phần chỉ được chạy trên đúng nhân vật này.
 CHARACTERS = {"vu-khi": "Nhên", "tui-b": "66B"}
 WEAPON_CLICKS = 3
-TOTAL_S, HARD_S = 60.0, 75.0
+PAUSE_S = 5.0  # Giữa xem trước và bấm thật, để kịp đọc và bấm F12.
 AFTER_CLICK_S = 0.35
 # Hộp tự hiện mà không hỏi gì (log dò 23/12 22:36): bảng món, tin nhắn, thông báo nổi.
 QUIET_DIALOGS = {"Win_HintBoard", "Win_HintCompare", "Win_ChatFetion", "Win_Popmsg"}
@@ -150,6 +151,11 @@ def plain(text: str) -> str:
 class WeaponTrial:
     """Gắn giới hạn vào vòng F9 thật: app.start_auto() và app._auto_loop chạy nguyên, chỉ các bước quanh cú bấm bị bọc."""
 
+    CONFIG = "config.json"
+    TITLE = "Vũ Khí"
+    TOTAL_S, HARD_S = 60.0, 75.0
+    ALLOW = ("weapon_background_click", "_post_left_click")
+
     def __init__(self, app_module, app, guard: Guard, report: Report, item: str = ""):
         self.item = item
         self.module, self.app, self.guard, self.report = app_module, app, guard, report
@@ -166,6 +172,14 @@ class WeaponTrial:
         self.app.config = cfg
         self.app._load_config_to_ui()
         return cfg
+
+    def work(self, hwnd: int, real: bool, pause) -> bool:
+        """Trả True: xem trước đạt mọi điều kiện, luồng chính bấm F9."""
+        self.preview(self.app.config, hwnd)
+        if real:
+            pause()
+            self.arm()
+        return real
 
     # ---- đọc game ----
 
@@ -399,18 +413,16 @@ def run(app_module, args) -> int:
     report = Printed(LOGS_DIR / "ThuThat" / f"{datetime.datetime.now():%Y%m%d_%H%M%S}_{args.part}_{mode}")
     report.save()
     print(f"Kết quả: {report.folder}", flush=True)
-    title = f"{'BẤM THẬT' if args.real else 'XEM TRƯỚC (không bấm)'} {'Vũ Khí' if args.part == 'vu-khi' else 'Túi B'}"
-    if args.part != "vu-khi":
-        report.result(title, "TỪ CHỐI", "Phần Túi B chưa có trong bản thử này.")
-        return 1
+    kind = WeaponTrial if args.part == "vu-khi" else BagTrial
+    title = f"{'BẤM THẬT' if args.real else 'XEM TRƯỚC (không bấm)'} {kind.TITLE}"
     guard = Guard(args.pid, args.name, report)
-    allow = ("weapon_background_click", "_post_left_click") if args.real else ()
-    root, app = open_app(app_module, args.pid, report, allow=allow)
+    root, app = open_app(app_module, args.pid, report, allow=kind.ALLOW if args.real else ())
     # Cấu hình chỉ nằm trong bộ nhớ: không ghi đè file nào, không đọc lại config.json cạnh exe.
     for name in ("save", "save_weapon_hover_mode", "save_weapon_capture_mode", "refresh_scan_region"):
         setattr(type(app.config), name, lambda self, *_a, **_kw: None)
     type(app.bag_tab.config).save = lambda self, *_a, **_kw: None
-    trial = WeaponTrial(app_module, app, guard, report, args.item)
+    trial = (WeaponTrial(app_module, app, guard, report, args.item) if kind is WeaponTrial
+             else BagTrial(app, guard, report, refused=Refused))
     remove_keys = listen_for_stop(guard)
     start = time.perf_counter()
 
@@ -421,7 +433,7 @@ def run(app_module, args) -> int:
     guard.on_stop = halt
 
     def too_long() -> None:
-        report.save(f"QUÁ {HARD_S:.0f} GIÂY: đã buộc dừng sau {trial.clicks} lần bấm.")
+        report.save(f"QUÁ {kind.HARD_S:.0f} GIÂY: đã buộc dừng sau {trial.clicks} lần bấm.")
         close_hooks()
         os._exit(3)
 
@@ -442,6 +454,11 @@ def run(app_module, args) -> int:
             trial.reason = trial.reason or "F9 không chạy (xem nhatky.txt)"
         watch()
 
+    def pause() -> None:
+        report.note(f"Xem trước đạt mọi điều kiện. Bắt đầu bấm sau {PAUSE_S:g} giây, F12 để dừng.")
+        guard.stopped.wait(PAUSE_S)
+        guard.check(app.game_target.resolve_hwnd())
+
     def prepare() -> None:
         go = False
         try:
@@ -451,22 +468,24 @@ def run(app_module, args) -> int:
                 raise Refused(f"Không thấy cửa sổ xajh.exe có PID {args.pid}.")
             guard.check(hwnd)
             app.ocr.ensure_loaded()
-            trial.preview(configured, hwnd)
-            if args.real:
-                trial.arm()
-                go = True
-            else:
+            go = trial.work(hwnd, args.real, pause)
+            if not args.real:
                 report.result(title, "XEM XONG", "Chưa bấm gì. Thêm --bam-that để bấm thật.")
         except Exception as exc:
-            report.result(title, "TỪ CHỐI", f"{exc} Chưa bấm gì.")
+            if trial.armed:
+                trial.reason = str(exc)
+                report.note(f"DỪNG: {exc}")
+            else:
+                report.result(title, "TỪ CHỐI", f"{exc} Chưa bấm gì.")
         root.after(0, begin if go else root.quit)
 
-    timers = [threading.Timer(TOTAL_S, guard.stop, (f"quá {TOTAL_S:.0f} giây",)), threading.Timer(HARD_S, too_long)]
+    timers = [threading.Timer(kind.TOTAL_S, guard.stop, (f"quá {kind.TOTAL_S:.0f} giây",)),
+              threading.Timer(kind.HARD_S, too_long)]
     for timer in timers:
         timer.daemon = True
         timer.start()
     try:
-        configured = trial.configure(copy_config(args.config, report.folder, "config.json"))
+        trial.configure(copy_config(args.config, report.folder, kind.CONFIG))
         threading.Thread(target=prepare, daemon=True).start()
         root.mainloop()
     except Exception as exc:
@@ -476,7 +495,7 @@ def run(app_module, args) -> int:
     except Exception:
         pass
     remove_keys()
-    close_hooks()
+    close_hooks(note=report.note, pid=args.pid)
     for timer in timers:
         timer.cancel()
     if trial.armed:

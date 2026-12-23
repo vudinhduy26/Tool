@@ -58,9 +58,10 @@ def block_input(modules, cursorless, hook, *, allow=()) -> None:
         for name in INPUT_NAMES:
             if hasattr(module, name) and name not in allow:
                 setattr(module, name, blocked(name))
-    for name in CURSORLESS_NAMES:
-        setattr(cursorless, name, blocked(name))
-    hook.set_key = blocked("set_key")
+    for owner, names in ((cursorless, CURSORLESS_NAMES), (hook, ("set_key",))):
+        for name in names:
+            if name not in allow:
+                setattr(owner, name, blocked(name))
 
 
 class Report:
@@ -257,12 +258,14 @@ def open_app(app_module, pid: int, report: Report, *, allow=()):
     return root, app
 
 
-def close_hooks(seconds: float = 5.0) -> None:
+def close_hooks(seconds: float = 5.0, *, note=None, pid: int = 0) -> None:
     """Đóng phiên Frida thì mọi hook trong game mất theo. Không chờ quá `seconds`."""
-    from frida_session import SHARED
+    from frida_session import SHARED, low_space_note
     closer = threading.Thread(target=SHARED.close, daemon=True)
     closer.start()
     closer.join(seconds)
+    if note and (space := low_space_note(pid)):
+        note(f"Frida: sau khi đóng phiên, {space}.")
 
 
 def run(app_module, pid: int) -> int:
@@ -303,7 +306,7 @@ def run(app_module, pid: int) -> int:
     threading.Thread(target=worker, daemon=True).start()
     root.mainloop()
     root.update()
-    close_hooks()
+    close_hooks(note=report.note, pid=pid)
     timers[-1].cancel()
     report.save(f"Xong sau {time.perf_counter() - start:.0f} giây, đã gỡ hook. Chưa kiểm tab Tứ Linh.")
     return 0 if report.ok else 1

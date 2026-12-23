@@ -20,3 +20,9 @@ TNGH-Tool ban EXE (Windows 10/11 64-bit, khong can cai Python)
    Lenh tren chi xem truoc, khong bam. Bam that thi them  --mon '<OPT va ky nang ma buoc xem truoc in ra>' --bam-that
    Dung: Ctrl+C, F12, F10, F8 hoac Esc. Cau hinh cua tool chinh chi duoc doc.
    Ket qua: logs\ThuThat\<gio chay>_vu-khi_...\ketqua.txt va anh truoc, sau moi lan bam.
+   Co --bam-that thi lenh tu xem truoc, cho 5 giay roi bam trong cung mot phien Frida; khong can chay xem truoc rieng.
+9. Chay thu THAT co gioi han tab Tui B (chi nhan vat 66B, mua mot luot 5 mon, chi huy hoac chuyen dung 5 mon vua mua):
+   tat tool, bam Sap xep Tui B, mo Tui B, Tui De Vuong va Shop J dung trang co mon can mua, dua chuot ra ngoai game:
+   .\TNGH-Thu.exe --thu tui-b --pid <PID> --nhan-vat '66B' --cau-hinh '<thu muc tool chinh>'
+   Lenh tren chi xem truoc. Mua, huy, chuyen that thi them  --bam-that
+   Ket qua: logs\ThuThat\<gio chay>_tui-b_...\ketqua.txt.

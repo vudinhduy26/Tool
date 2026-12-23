@@ -133,7 +133,7 @@ def main(case, folder):
         recognize_image = lambda self, *_a, **_kw: (["{}/{}".format(*game.material)] if game.material else [], None, 0)
 
     app_module.VietnameseOCREngine = Ocr
-    thu_that.AFTER_CLICK_S = 0.02
+    thu_that.AFTER_CLICK_S, thu_that.PAUSE_S = 0.02, 0.0
     thu_that.listen_for_stop = lambda guard: setattr(game, "guard", guard) or (lambda: None)
     args = ["--thu", "vu-khi", "--pid", "778" if case == "sai PID" else "777", "--nhan-vat", "Nhên", "--cau-hinh", str(source)]
     if case != "xem trước":
