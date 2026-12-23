@@ -26,7 +26,7 @@ from PIL import Image, ImageTk
 from bag_config import BAG_CONFIG_PATH, CLIENT_COORDINATES, TEMPLATES_DIR, to_screen_pixels
 from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, cursorless_session, wgc_problem
 from app_logger import LOGS_DIR, write_log
-from cursor_guard import OWNED, STILL, RealCursorGuard
+from cursor_guard import OWNED, STILL, RealCursorGuard, cursor_state
 from frida_tooltip import FridaTabReader, describe_read, parse_latest
 from config import APP_DIR, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import EvaluationResult, evaluate_ocr_lines, normalize_text
@@ -1723,7 +1723,7 @@ class TuLinhTab(ttk.Frame):
                     # 1. Bấm nút Rèn lại
                     if no_mouse and self._wait_real_cursor_off_game():
                         return
-                    self._frida_reader().mark()  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
+                    self._frida_reader().mark(cursor_state(self._find_game_hwnd()))  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
                     self._click(*self._pt(c.click_point))
 
                     if c.confirm_point:

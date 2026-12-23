@@ -36,6 +36,7 @@ def parse(records):
     return ft.parse_latest(records, opt_count=5, need_skill=True)
 
 
+AWAY = ((5, 5), False)  # Chuột thật ở ngoài cửa sổ game.
 KEY = parse([{"out": OLD}]).key
 
 
@@ -106,6 +107,7 @@ class ReadCase(unittest.TestCase):
         return reader
 
     def read(self, game, reader=None, **kw):
+        kw.setdefault("guard", cg.RealCursorGuard(1, cg.OFF_GAME, cursor=lambda: (5, 5), window_at=lambda _p: 2))
         kw.setdefault("missing", lambda records: ft.describe_missing(records, opt_count=5, need_skill=True))
         return (reader or self.reader(game)).read(1, game.hover, wait=game.wait, clock=game.clock, parse=parse,
                                                   shows_tooltip=game.shows_tooltip, neutral=game.neutral, **kw)
@@ -142,7 +144,7 @@ class AfterClickTests(ReadCase):
                 game.records = [{"out": OLD}]
                 reader = self.reader(game)
                 if marked:
-                    reader.mark()
+                    reader.mark(AWAY)
                 game.build(NEW)
                 read = self.read(game, reader, previous_key=KEY)
                 self.assertEqual(read.ok, marked)
@@ -151,7 +153,7 @@ class AfterClickTests(ReadCase):
         # Chuỗi có sau lần bấm nhưng máy chủ chưa trả kết quả mới: vẫn là dữ liệu cũ.
         game = Game(desc=OLD, open_now=True)
         reader = self.reader(game)
-        reader.mark()
+        reader.mark(AWAY)
         game.build(OLD)
         read = self.read(game, reader, previous_key=KEY, deadline_s=1.0)
         self.assertFalse(read.ok)
@@ -160,7 +162,7 @@ class AfterClickTests(ReadCase):
     def test_late_server_reply_is_read_on_a_later_hover(self):
         game = Game(desc=OLD, open_now=True)
         reader = self.reader(game)
-        reader.mark()
+        reader.mark(AWAY)
         game.on_time.append((3.0, lambda: setattr(game, "desc", NEW)))
         read = self.read(game, reader, previous_key=KEY, deadline_s=8.0)
         self.assertTrue(read.ok, read.problem)
@@ -169,9 +171,9 @@ class AfterClickTests(ReadCase):
     def test_mark_is_used_once(self):
         game = Game()
         reader = self.reader(game)
-        reader.mark()
+        reader.mark(AWAY)
         self.assertTrue(self.read(game, reader, previous_key=KEY).ok)
-        self.assertFalse(reader._marked)
+        self.assertIsNone(reader._mark)
 
     def test_region_with_permanent_green_text_is_learned(self):
         game = Game(closes=lambda n: True)
@@ -240,6 +242,38 @@ class CursorTests(ReadCase):
         self.assertIn("CHUỘT THẬT CHEN VÀO", ft.describe_read("Vũ Khí", read))
         self.assertTrue(read.ok, read.problem)
         self.assertIn("Sinh Lực + 6001", read.item.opts)
+
+    def test_disturbed_strings_never_survive_into_the_next_hover(self):
+        # Tooltip không tắt được nên trước đây chuỗi được giữ: chuỗi của món khác sẽ bị nhận ở lần rê sau.
+        for marked in (True, False):
+            with self.subTest(marked=marked):
+                game = Game(open_now=True, closes=lambda n: False)
+                game.on_time.append((3.0, lambda g=game: g.build(OTHER)))
+                reader = self.reader(game)
+                if marked:
+                    reader.mark(AWAY)
+                read = self.read(game, reader, previous_key=KEY,
+                                 guard=self.guard(game, cg.OFF_GAME, lambda t: ((5, 5), 2.9 < t < 3.2)))
+                self.assertTrue(read.attempts[0]["disturbed"])
+                self.assertFalse(read.ok)
+
+    def test_strings_built_while_waiting_for_the_cursor_are_dropped(self):
+        # Chuột thật vào game giữa hai lần rê: chuỗi của món khác dựng lúc tool đang chờ không được giữ.
+        game = Game(desc=OLD, closes=lambda n: False)
+        inside = lambda t: 1.6 < t < 6  # noqa: E731
+        game.on_time.append((5.0, lambda: game.build(OTHER)))
+        read = self.read(game, previous_key=KEY, guard=self.guard(game, cg.OFF_GAME, lambda t: ((5, 5), inside(t))))
+        self.assertGreater(game.t, 5)
+        self.assertFalse(read.ok)
+
+    def test_mark_is_dropped_if_the_real_cursor_touched_the_game(self):
+        for before, now in ((((9, 9), True), (5, 5)), (((5, 5), False), (9, 9))):
+            game = Game(open_now=True, closes=lambda n: False)
+            reader = self.reader(game)
+            reader.mark(before)
+            game.build(OTHER)
+            guard = cg.RealCursorGuard(1, cg.STILL, cursor=lambda p=now: p, window_at=lambda p: 1 if p == (9, 9) else 2)
+            self.assertFalse(self.read(game, reader, previous_key=KEY, guard=guard).ok)
 
     def test_virtual_hover_allows_a_resting_cursor_but_not_a_moving_one(self):
         game = Game()
@@ -349,7 +383,7 @@ class WeaponWiringTests(unittest.TestCase):
                         weapon_skill_filter=WeaponSkillFilter(True, "Hoa Sơn", "Hữu Phong", 3))
         app = self.app(cfg)
         order = []
-        app._frida_weapon = Mock(mark=lambda: order.append("mark"))
+        app._frida_weapon = Mock(mark=lambda _cursor: order.append("mark"))
         app._scan_weapon = Mock(return_value=SimpleNamespace(issue=""))
         app._check_weapon_view = app._post_weapon_run = Mock()
         app._evaluate_weapon = Mock(return_value=SimpleNamespace(issue="", is_match=False))

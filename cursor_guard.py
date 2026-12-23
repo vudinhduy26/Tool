@@ -21,6 +21,11 @@ STILL_S = 0.3
 TOLERANCE = 6
 
 
+def cursor_state(hwnd: int) -> tuple[Optional[tuple[int, int]], bool]:
+    """(vị trí chuột thật, có nằm trong cửa sổ game không)."""
+    return RealCursorGuard(hwnd, STILL)._where()
+
+
 class RealCursorGuard:
     def __init__(self, hwnd: int, rule: str, *, target: Optional[tuple[int, int]] = None,
                  log: Callable[[str], None] = lambda _msg: None, cursor=None, window_at=None):
@@ -32,6 +37,7 @@ class RealCursorGuard:
         self._window_at = window_at or (lambda point: get_window_at_point(*point)[0])
         self._start: Optional[tuple[int, int]] = None
         self._hit = False
+        self.interrupted = False  # Lần wait_clear() vừa rồi có thấy chuột thật động vào game không.
 
     def _where(self) -> tuple[Optional[tuple[int, int]], bool]:
         try:
@@ -49,6 +55,7 @@ class RealCursorGuard:
         self._hit = False
         start = clock()
         point, inside = self._where()
+        self.interrupted = inside and self.rule == OFF_GAME
         since, told = start, False
         while self.rule != OWNED and inside:
             now = clock()
@@ -65,7 +72,7 @@ class RealCursorGuard:
                 return None
             moved, inside = self._where()
             if moved != point:
-                point, since = moved, clock()
+                point, since, self.interrupted = moved, clock(), True
         self._start = point
         return ""
 
@@ -74,6 +81,14 @@ class RealCursorGuard:
             return
         point, inside = self._where()
         self._hit = inside and (self.rule == OFF_GAME or self._far(point, self._start))
+
+    def calm_since(self, state) -> bool:
+        """Từ `state` (cursor_state lúc sắp bấm) tới giờ chuột thật không động vào game: ở ngoài, hoặc đứng yên."""
+        point, inside = self._where()
+        then, was_inside = state
+        if inside != was_inside:
+            return False
+        return not inside or (then is not None and not self._far(point, then))
 
     def watching(self, wait: Callable[[float], bool]) -> Callable[[float], bool]:
         def watched(seconds: float) -> bool:

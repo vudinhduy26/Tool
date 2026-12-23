@@ -192,18 +192,19 @@ class FridaTabReader:
         self._pid_of = pid_of
         self._samples_path = samples_path
         self._lock = threading.Lock()
-        self._marked = False
+        self._mark = None  # Trạng thái chuột thật lúc mark(); None = chưa mark.
         self._always_shown = False  # Vùng quét luôn có chữ xanh: thôi chờ 'tắt' trước lần rê đầu.
 
-    def mark(self) -> None:
+    def mark(self, cursor: tuple) -> None:
         """Gọi NGAY TRƯỚC khi bấm tẩy/rèn: xóa chuỗi cũ và ghi tiếp, để mọi chuỗi còn lại chắc chắn có sau lần bấm.
 
         Game có thể dựng lại tooltip đang mở trước khi tool kịp rê lại; trước đây arm() ở lần rê đầu xóa mất chuỗi đó.
+        cursor: cursor_state() lúc này. Chuột thật động vào game trước khi đọc thì chuỗi có thể của món khác: bỏ hết.
         """
         reader = self._reader
         if reader is not None and reader.attached:
             reader.arm(clear=True)
-            self._marked = True
+            self._mark = cursor
 
     def ensure(self, hwnd: int) -> str:
         """Gắn (hoặc giữ) hook vào PID của cửa sổ game đang chọn. Lỗi thì ném VirtualHoverError."""
@@ -241,14 +242,17 @@ class FridaTabReader:
         previous_key: khóa kết quả trước lần bấm; đọc lại y hệt = kết quả cũ, thử lại tới `deadline_s` rồi báo lỗi.
         guard: RealCursorGuard; chuột thật chen vào lúc đọc thì KHÔNG nhận kết quả của lần rê đó.
         """
-        marked, self._marked = self._marked and previous_key is not None, False
+        mark, self._mark = self._mark, None
+        marked = (mark is not None and previous_key is not None and guard is not None and guard.calm_since(mark))
+        disturbed = False
         plain_wait = wait
         if guard is not None:
             wait = guard.watching(wait)
 
         def has_new() -> bool:
             # Chỉ khi đã mark() trước lần bấm mới biết chắc chuỗi trong bộ đệm có SAU lần bấm.
-            if not marked:
+            # Lần rê trước bị chuột thật chen vào thì chuỗi còn lại có thể là của món khác.
+            if not marked or disturbed:
                 return False
             found = parse(self._reader.take().get("records") or [])
             return found is not None and found.key != previous_key
@@ -272,6 +276,7 @@ class FridaTabReader:
                     return None
                 if problem:
                     break
+                disturbed = disturbed or guard.interrupted
             # Game chỉ dựng chuỗi khi tooltip MỞ RA: rê vào lúc tooltip cũ còn mở thì không có chuỗi mới (log máy khác
             # 23/12: sau lần bấm, lần rê đầu chỉ có 0-24 chuỗi dù tooltip hiện). Nên trước MỌI lần rê, kể cả lần đầu
             # nếu tooltip đang mở, phải rê ra chỗ trống và thấy tooltip cũ TẮT. Không thấy tắt (hoặc tab không có chỗ
@@ -282,7 +287,7 @@ class FridaTabReader:
                 closed = self._close_tooltip(neutral, shows_tooltip, wait, clock)
                 if closed is None:
                     return None
-            clear = not has_new() if closed is True else attempt == 1 and not marked
+            clear = disturbed or (not has_new() if closed is True else attempt == 1 and not marked)
             self._reader.arm(clear=clear)
             hover()
             waited = wait_for_item(self._reader.take, parse, wait=wait, clock=clock,

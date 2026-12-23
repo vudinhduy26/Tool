@@ -36,7 +36,7 @@ from ocr_engine import VietnameseOCREngine
 from screen_selector import ScreenOverlaySelector
 from tu_linh_tab import TuLinhTab
 from virtual_hover import VirtualHoverError, VirtualHoverHook, frida_problem
-from cursor_guard import OFF_GAME, OWNED, STILL, RealCursorGuard
+from cursor_guard import OFF_GAME, OWNED, STILL, RealCursorGuard, cursor_state
 from bag_cursorless import wgc_problem
 from frida_tooltip import FridaTabReader, describe_missing, describe_read, parse_latest
 from weapon_scan import (
@@ -1701,7 +1701,7 @@ class AutoTayLuyenApp:
                         self._virtual_hover.release()
                 reader = getattr(self, "_frida_weapon", None)
                 if reader is not None:
-                    reader.mark()  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
+                    reader.mark(cursor_state(hwnd))  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
                 if cfg.click_mode == "background":
                     message = weapon_background_click(hwnd, *point)
                     if not message:
