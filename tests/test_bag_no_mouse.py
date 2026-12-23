@@ -524,6 +524,7 @@ class BuyQuantityTests(unittest.TestCase):
         tab.config.frida_text_mode = True
         tab._frida_text_active = True
         tab._text_reader = Mock(pid=60480, attached=True)
+        tab._qty_box_numbers = Mock(return_value=[])
         tab._text_reader.quantity_focus.return_value = dict(pid=60480, focus="0x0", cls="?")
         tab._dpi_scale = Mock(return_value=1)
         first = dict(pid=60480, field="0x12", seq=2, text="100")
@@ -564,31 +565,44 @@ class BuyQuantityTests(unittest.TestCase):
     @patch("bag_filter_tab.foreground_region_problem", new=lambda *_: "")
     @patch("bag_filter_tab.win32gui.GetForegroundWindow", return_value=HWND)
     @patch("bag_filter_tab.win32gui.WindowFromPoint", return_value=HWND)
-    def test_custom_popup_reads_actual_field_in_both_modes(self, point, foreground, pid):
+    def test_quantity_without_ocr_both_modes(self, point, foreground, pid):
         for background in (True, False):
-            for last in ("100", "10", "1100", "1001", "100|", "caret"):
-                with self.subTest(background=background, last=last):
-                    tab, order = self.frida_buy_tab({})
-                    if not background:
-                        tab._cursorless = None
-                    tab.config.background_mode = background
-                    tab._text_reader.quantity.side_effect = [
-                        dict(pid=60480, field="popup-image", seq=i, focus="0x0" if background else "0x100886",
-                             cls="?" if background else "XAJHElementClient Web Window") for i in range(1, 5)]
-                    preflight = not background and last in ("100", "caret")
-                    tab._grab_region.side_effect = ([quantity_frame()] if preflight else []) + [
-                        quantity_frame(), quantity_frame(False), quantity_frame(),
-                        caret_frame("caret") if last == "caret" else quantity_frame()]
-                    tab.ocr.recognize_image.side_effect = [(["100"], None, 0), (["100|" if last == "caret" else last], None, 0)]
-                    tab._qty_total_confirms = Mock(return_value="OK")
-                    if last in ("100", "caret"):
-                        self.run_buy(tab, confirm=False)
-                    else:
-                        with self.assertRaises(ValueError):
-                            self.run_buy(tab)
-                    self.assertEqual(tab._grab_region.call_count, 5 if preflight else 4)
-                    tab._qty_total_confirms.assert_not_called()
-                    self.assertNotIn(("click", (600, 600)), order)
+            for qty in (10, 100, 1001):
+                for confirm in (True, False):
+                    for fault in ("", "focus", "pid", "image", "blank", "stale", "wrong"):
+                        with self.subTest(**dict(background=background, qty=qty, confirm=confirm, fault=fault)):
+                            tab, order = self.frida_buy_tab({})
+                            if not background:
+                                tab._cursorless = None
+                            tab.config.background_mode = background
+                            tab.config.buy_qty_value = qty
+                            values = ["1", "", str(qty), str(qty)]
+                            reads = [dict(pid=60480, field="0x12", seq=i, text=v)
+                                     for i, v in enumerate(values, 1)]
+                            if fault == "focus":
+                                reads[-1] = RuntimeError("mất focus")
+                            elif fault == "pid":
+                                reads[-1]["pid"] += 1
+                            elif fault == "image":
+                                reads[0]["field"] = "popup-image"
+                            elif fault == "blank":
+                                reads[1]["text"] = "0"
+                            elif fault == "stale":
+                                reads[-1]["seq"] -= 1
+                            elif fault == "wrong":
+                                reads[-1]["text"] += "1"
+                            tab._text_reader.quantity.side_effect = reads
+                            if fault:
+                                with self.assertRaises(ValueError):
+                                    self.run_buy(tab, confirm=confirm)
+                            else:
+                                self.run_buy(tab, confirm=confirm)
+                            self.assertEqual(("click", (600, 600)) in order, confirm and not fault)
+                            if fault in ("image", "blank"):
+                                tab._do_type_digits.assert_not_called()
+                            tab.ocr.recognize_image.assert_not_called()
+                            tab._qty_total_value.assert_not_called()
+                            tab._qty_box_numbers.assert_called_once_with(500, 500, geometry_only=True)
 
     @patch("bag_filter_tab.window_pid", return_value=60480)
     def test_custom_popup_missing_before_clear(self, pid):

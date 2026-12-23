@@ -180,13 +180,8 @@ function quantity(hwnd, x, y, w, h, probe = false) {
   const cls = n ? buf.readUtf16String(n) : '?';
   const infoFocus = {pid:Process.id, focus:edit.toString(), cls};
   if (probe) return infoFocus;
-  // The game can draw its own input without a child HWND. Never treat
-  // a failed Edit read, another child or an unrelated window as this case.
-  if (edit.isNull() || edit.equals(root)) {
-    const count = api('GetClassNameW',[P,P,'int'])(root,buf,256);
-    if (count && buf.readUtf16String(count) === 'XAJHElementClient Web Window')
-      return {...infoFocus, field:'popup-image', seq:++qtySeq};
-  }
+  if (edit.isNull() || edit.equals(root))
+    throw Error('Ô tự vẽ chưa xác minh được popup và focus AUIEditBox. Hãy chạy probe_quantity.py riêng.');
   if (cls.toLowerCase() !== 'edit' || !api('IsChild',[P,P])(root,edit) ||
       thread(edit,pid) !== tid || pid.readU32() !== Process.id ||
       !api('IsWindowVisible',[P])(edit) || !api('IsWindowEnabled',[P])(edit) ||

@@ -2594,7 +2594,7 @@ class BagFilterTab(ttk.Frame):
         def read_field(expected, phase):
             nonlocal field, seq
             self._qty_wait(0)
-            guard()
+            check_target()
             scale = self._dpi_scale()
             _, (cx, cy, cw, ch) = self._game_geometry()
             w, h = scale_length(120, scale), scale_length(28, scale)
@@ -2607,15 +2607,11 @@ class BagFilterTab(ttk.Frame):
                         or type(sample['seq']) is not int or sample['seq'] <= seq):
                     raise ValueError("Sai PID, đổi ô hoặc mẫu cũ")
                 field, seq = sample['field'], sample['seq']
-                if field == "popup-image":
-                    self._log_from_thread(f"{prefix} focus={sample['focus']} class={sample['cls']}, "
-                                          "kiểm ảnh ô SL vì game không có Edit nhận focus.")
-                    guard()
-                    numbers = self._qty_box_numbers(qx, qy, expected=int(expected) if expected else None,
-                                                    allow_total=False, geometry_only=expected is None)
-                    if expected is not None and numbers != ([expected] if expected else []):
-                        raise ValueError(f"Ảnh ô SL đọc {numbers!r}, cần {expected!r}")
-                elif expected is not None and sample['text'] != expected:
+                if not re.fullmatch(r"0x[1-9a-f][0-9a-f]*", field):
+                    raise ValueError("Nguồn ô SL chưa xác minh")
+                if not re.fullmatch(r"[0-9]{0,32}", sample['text']):
+                    raise ValueError("Nội dung ô SL không hợp lệ")
+                if expected is not None and sample['text'] != expected:
                     raise ValueError(f"Đọc {sample['text']!r}, cần {expected!r}")
             except Exception as exc:
                 raise ValueError(f"{prefix} {exc}. Chưa bấm Mua.") from exc
@@ -2637,8 +2633,8 @@ class BagFilterTab(ttk.Frame):
         qx, qy = self._pt(c.buy_qty_point)
         if reader is not None:
             check_target()
-            if popup_only or (not confirm and self._cursorless is None and not c.background_mode):
-                self._qty_box_numbers(qx, qy, geometry_only=True)
+            # Kiểm viền và nút trước click, không nhận dạng nội dung.
+            self._qty_box_numbers(qx, qy, geometry_only=True)
         trace_focus("trước")
         if reader is not None:
             check_target()
