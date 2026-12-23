@@ -10,3 +10,7 @@ TNGH-Tool ban EXE (Windows 10/11 64-bit, khong can cai Python)
 5. Muon dung cau hinh cu tu ban Python: chep cac file *.json va thu muc templates vao canh TNGH-Tool.exe.
    Mau cau hinh trang nam trong thu muc cau_hinh_mac_dinh.
 6. Kiem tra nhanh khong mo game: "TNGH-Tool.exe --self-test" roi xem self_test.txt, dong cuoi phai la PASS.
+7. Tu kiem tra phan doc tab Vu Khi va Tui B tren game dang mo (chi doc, khong click, khong go phim, tu dung sau
+   khoang mot phut): tat tool, mo bang Duc lai Than Khi co vu khi trong o va mo tui, dua chuot ra ngoai game, roi mo
+   PowerShell bang quyen Admin va chay:  .\TNGH-Tool.exe --kiem-tra-doc <PID cua xajh.exe>
+   Ket qua: logs\KiemTraDoc\<gio chay>\ketqua.txt. Lenh nay khong tu xin quyen Admin.

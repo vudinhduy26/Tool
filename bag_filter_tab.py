@@ -2187,13 +2187,13 @@ class BagFilterTab(ttk.Frame):
                 reader.close()
 
     def _read_board(self, point) -> Optional[tuple[Optional[list[str]], bool]]:
-        """(4 OPT + kỹ năng hoặc None nếu món thiếu, có bảng so sánh không) theo bảng game đang vẽ cho đúng ô này.
+        """(4 OPT + kỹ năng hoặc None nếu món thiếu/không khớp chuỗi, có bảng so sánh không) theo bảng game đang vẽ cho đúng ô này.
 
         Chỉ nhận khi chữ trên bảng có trong chuỗi Lua của chính lần rê này. None = game chưa cho câu trả lời chắc chắn.
         """
         if self._boards is None:
             return None
-        start = time.perf_counter()
+        start, mismatch = time.perf_counter(), None
         while True:
             try:
                 found = self._boards.snapshot().board_at(point)
@@ -2209,8 +2209,9 @@ class BagFilterTab(ttk.Frame):
                 if any(bag_item_lines(record.get("out") or "") == lines for record in self._last_frida_records):
                     self._board_proven = True
                     return lines, comparing
+                mismatch = None, comparing  # Bảng đúng ô nhưng chuỗi ghi được là của món khác: không nhận chuỗi.
             if time.perf_counter() - start >= so.BOARD_WAIT_S or self._stop_event.wait(so.FRIDA_POLL_S):
-                return None
+                return mismatch
 
     def _with_layout(self, label: str, body: Callable[[], None]) -> Callable[[], None]:
         """Nút thử không tự gắn Frida đọc chữ: mở phiên để tìm khung khi chế độ đang bật."""
@@ -3695,8 +3696,8 @@ class BagFilterTab(ttk.Frame):
             elif board is not None or conflict or self._board_proven:
                 lines = None
                 if board is not None:
-                    conflict = ("bảng của món đang rê không có đủ 4 OPT + kỹ năng, chuỗi đủ dòng là của món khác "
-                                "(thường là món đang mặc)")
+                    conflict = ("bảng của món đang rê không có đủ 4 OPT + kỹ năng hoặc không khớp chuỗi ghi được, chuỗi đủ "
+                                "dòng là của món khác (thường là món đang mặc)")
             same_as_previous = lines is not None and lines == previous
             attempts.append({"attempt": attempt, "wait_ms": wait_ms, "confirm_ms": confirm_ms, "records": n_records,
                              "complete": lines is not None, "screen_changed": confirmed,
