@@ -1544,6 +1544,8 @@ class BagFilterTab(ttk.Frame):
         with cursorless_session(self._virtual_hook(), hwnd, client, self._log_from_thread, label,
                                     open_wgc_window, verbose=verbose, style=self.config.no_mouse_click_style,
                                     lock=self._session_lock) as (cursorless, wgc):
+            if layout_on(self.config):
+                cursorless.max_reattach = 0  # Gắn lại mất vài giây: vị trí vừa kiểm đã cũ, phải dừng thay vì bấm.
             self._cursorless, self._wgc = cursorless, wgc
             try:
                 yield cursorless

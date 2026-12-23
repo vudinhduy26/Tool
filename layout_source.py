@@ -383,9 +383,10 @@ class LayoutReader:
     INTERVAL_S = 0.03
     MOVED_PX = 3  # Lệch quá chừng này so với lúc quét thì tọa độ cũ không còn đáng tin.
 
-    def __init__(self, session, pid, hwnd, digest=None, pos=None, *, record=lambda data: None):
+    def __init__(self, session, pid, hwnd, digest=None, pos=None, *, record=lambda data: None,
+                 trace=lambda row: None):
         self._session, self.pid, self.hwnd = session, pid, hwnd
-        self._digest, self._pos, self._record = digest, pos, record
+        self._digest, self._pos, self._record, self._trace = digest, pos, record, trace
         self._script = self._api = None
         self._grids = {}  # (loại, tên túi) -> khung các ô lúc bắt đầu, chỉ để biết điểm đã quét là ô số mấy.
 
@@ -404,9 +405,13 @@ class LayoutReader:
         self._digest = self._digest or supported_layout(self.pid)
         self._pos = self._pos or geometry(self.hwnd)
         verify(self.pid, self.hwnd, self._pos)
+        self._trace({"step": "create_script"})
         self._script = self._session.create_script(SOURCE)
+        self._script.on("message", lambda message, _data: self._trace({"script_message": message}))
+        self._trace({"step": "load"})
         self._script.load()
         self._api = self._script.exports_sync
+        self._trace({"step": "rpc info"})
         info = self._api.info()
         path = Path(info["path"])
         if info["pid"] != self.pid or path.name.lower() != "xajh.exe":
@@ -414,6 +419,7 @@ class LayoutReader:
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
         if actual != self._digest or actual not in BUILDS:
             raise StopProbe(f"SHA-256 của tiến trình khác bản đã chọn: {actual}. Không dò.")
+        self._trace({"step": "rpc start"})
         try:
             self._api.start(actual)
         except Exception as exc:
@@ -424,17 +430,19 @@ class LayoutReader:
     def close(self):
         script, api = self._script, self._api
         self._script = self._api = None
-        for action in (getattr(api, "stop", None), getattr(script, "unload", None)):
+        for name, action in (("rpc stop", getattr(api, "stop", None)), ("unload", getattr(script, "unload", None))):
             try:
                 if action is not None:
                     action()
-            except Exception:
-                pass  # Game đã đóng: hook mất theo tiến trình.
+            except Exception as exc:
+                # Đóng phiên sau đó vẫn gỡ hook; game đã đóng thì hook mất theo tiến trình.
+                self._trace({"cleanup_error": f"{type(exc).__name__}: {exc}", "at": name})
 
     def snapshot(self):
         if self._api is None:
             raise StopProbe("Bộ dò khung chưa mở hoặc đã đóng.")
         verify(self.pid, self.hwnd, self._pos)
+        self._trace({"step": "rpc snapshot"})
         data = self._api.snapshot(self.TIMEOUT_MS)
         self._record(data)
         if error := data.get("error"):

@@ -13,9 +13,10 @@ import win32gui
 from PIL import Image, ImageDraw, ImageFont
 
 import layout_source as layout
+from frida_link import FridaLink, describe_error
 from bag_config import BagFilterConfig, compute_grid_centers, to_screen_pixels
 from probe_quantity import game_windows
-from quantity_source import StopProbe, denied_error, geometry, identify
+from quantity_source import StopProbe, denied_error, geometry, identify, verify
 from virtual_hover import load_frida
 from wgc_capture import open_wgc_window
 from win_input import enable_thread_dpi_awareness, get_monitor_rects, get_physical_client_rect
@@ -251,23 +252,24 @@ def capture(hwnd, client):
                 "chạy được ở cách hiển thị này.")
 
 
-def run(pid, hwnd, pos, digest, config, log, picture):
+def run(link, hwnd, pos, digest, config, log, picture):
     client = get_physical_client_rect(hwnd)
     if not client:
         raise StopProbe("Không đo được vùng game.")
     raw = {}
-    session = load_frida().attach(pid)
-    try:
-        with layout.LayoutReader(session, pid, hwnd, digest, pos, record=raw.update) as reader:
+    # Chụp trước khi gắn: lượt dò lỗi vẫn có ảnh cho biết hộp nào đang mở.
+    before, note = capture(hwnd, client)
+    before.save(picture)
+    with link as session:
+        with layout.LayoutReader(session, link.pid, hwnd, digest, pos, record=raw.update, trace=link.trace) as reader:
             try:
                 snap, frames, problems = measure(reader, time.sleep)
+                link.trace({"step": "chụp ảnh"})
                 image, note = capture(hwnd, client)
                 if measure(reader, time.sleep)[1:] != (frames, problems):
                     raise StopProbe("Hộp trong game đổi chỗ trong lúc chụp ảnh. Hãy chạy lại.")
             finally:
                 print(json.dumps({"raw": raw}, ensure_ascii=False), file=log, flush=True)
-    finally:
-        session.detach()
     rows = compare(frames, saved_points(config, client), problems)
     draw(image, frames, rows, snap, client[:2]).save(picture)
     for target, frame in frames.items():
@@ -276,6 +278,19 @@ def run(pid, hwnd, pos, digest, config, log, picture):
     for row in rows:
         print(json.dumps(row, ensure_ascii=False), file=log)
     return [note, *report(snap, frames, problems, rows, client, get_monitor_rects())]
+
+
+def failure(link, exc):
+    """Câu báo lỗi: bước đang làm, loại và nội dung lỗi, việc nên làm."""
+    text = f"✘ Lỗi ở bước {link.failed_at or link.step}: {describe_error(exc)}."
+    if link.reason:
+        text += f" Phiên Frida đã đứt: {link.reason}."
+    if link.session is None and link.low_memory:
+        text += (" Game 32-bit không còn đủ vùng nhớ trống để nạp Frida, đã thử lại hết số lần cho phép."
+                 " Hãy khởi động lại game rồi dò lại; dò tiếp trên game này chỉ tốn thêm bộ nhớ của game.")
+    elif denied_error(exc):
+        text += " Windows chặn quyền. Nếu game chạy Admin, có thể cần mở cùng mức quyền. Không tự nâng quyền."
+    return text
 
 
 def main():
@@ -305,9 +320,13 @@ def main():
     picture = out.with_suffix(".png")
     code = 1
     with out.open("x", encoding="utf8") as log:
-        print(json.dumps(dict(pid=pid, hwnd=hwnd, build=digest, **pos._asdict())), file=log, flush=True)
+        def record(row):
+            print(json.dumps(row, ensure_ascii=False, default=str), file=log, flush=True)
+
+        record(dict(pid=pid, hwnd=hwnd, build=digest, **pos._asdict()))
+        link = FridaLink(pid, record, check=lambda: verify(pid, hwnd, pos))
         try:
-            lines = run(pid, hwnd, pos, digest, BagFilterConfig.load(), log, picture)
+            lines = run(link, hwnd, pos, digest, BagFilterConfig.load(), log, picture)
             lines.append("Ảnh vẽ khung: khung màu là vị trí Frida tìm được, dấu cộng trắng là vị trí đang lưu, "
                          "gạch chéo hồng là đang bị che.")
             code = 0
@@ -316,15 +335,13 @@ def main():
         except StopProbe as exc:
             lines = [f"✘ {exc}"]
         except Exception as exc:
-            # Không lưu nguyên văn lỗi: có thể chứa đường dẫn hoặc chi tiết tiến trình.
-            lines = ["Windows chặn quyền. Nếu game chạy Admin, có thể cần mở cùng mức quyền. Không tự nâng quyền."
-                     if denied_error(exc) else f"Không gắn hoặc không đọc được bằng Frida ({type(exc).__name__})."]
-        print(json.dumps({"report": lines}, ensure_ascii=False), file=log, flush=True)
+            lines = [failure(link, exc)]
+        lines.append(f"ĐÃ DỪNG. {link.status()}")
+        record({"report": lines})
     print("\n".join(lines))
     print("\nLog:", out)
     if picture.exists():
         print("Ảnh:", picture)
-    print("ĐÃ DỪNG, hook đã gỡ.")
     return code
 
 

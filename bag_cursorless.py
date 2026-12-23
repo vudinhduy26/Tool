@@ -199,6 +199,7 @@ class CursorlessInput:
         self._reported: set[str] = set()
         self.last_point: Optional[tuple[int, int]] = None
         self.reattached = 0
+        self.max_reattach = MAX_REATTACH
 
     def _aim(self, point) -> tuple[tuple[int, int], tuple[int, int], int]:
         """Đặt vị trí giả của hook đúng điểm; trả (client game, GetCursorPos giả, lParam theo pixel vật lý)."""
@@ -207,7 +208,7 @@ class CursorlessInput:
             client, fake = self.hook.point(self.hwnd, point)
         except Exception as exc:
             # Chỉ gắn lại khi hook thật sự đã rời game; lỗi khác (điểm ngoài client...) báo lên như cũ.
-            if getattr(self.hook, "attached", True) is not False or self.reattached >= MAX_REATTACH:
+            if getattr(self.hook, "attached", True) is not False or self.reattached >= self.max_reattach:
                 raise
             self.reattached += 1
             self._log(f"{LOG_PREFIX} Mất kết nối hook với game ({exc}). Gắn lại lần {self.reattached}/{MAX_REATTACH} "
