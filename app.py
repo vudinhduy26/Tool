@@ -1322,7 +1322,7 @@ class AutoTayLuyenApp:
             neutral=neutral, guard=guard, not_closed=not_closed if search is not None else None,
             missing=lambda records: describe_missing(records, opt_count=OPT_COUNT, need_skill=True),
             deadline_s=cfg.weapon_change_timeout if previous is not None else 0.0,
-            panel_image=panel_image if search is not None else None)
+            panel_image=panel_image if search is not None else None, one_item=True)
         if read is None:
             return None
         self.root.after(0, self._log, describe_read("Vũ Khí", read))

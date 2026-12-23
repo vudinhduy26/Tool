@@ -1,33 +1,40 @@
-# Dò bảng thuộc tính, nút và ô đặt món (chỉ đọc)
+# Dò bảng thuộc tính của món (chỉ đọc)
 
-Bản dò không click, không gõ phím, không di chuột, không ghi bộ nhớ game. Chủ tự mở bảng và tự rê chuột.
+Bản dò không click, không gõ phím. Nó gắn Frida vào game giống tool auto và gỡ ra khi xong.
 
-1. Đóng tool auto. Mở game **TNGH_FREE**.
-2. Nhấp đúp **DoBang32.bat**, gõ số của cửa sổ game rồi Enter.
-3. Trong 4 phút, làm các việc sau, mỗi món rê yên khoảng 2 giây:
-   - Mở bảng tẩy **vũ khí**, đặt vũ khí vào ô, rê vào vũ khí trong ô đó.
-   - Mở **Nâng cấp trang bị > Truyền Kỳ > Đúc lại**, rê vào món trong ô đặt món, rồi rê từng món Tứ Linh ở hàng trên.
-   - Mở **Túi B**, rê một món nhiều dòng OPT và một món ít dòng.
-   - Đổi cỡ cửa sổ game (thu nhỏ rồi phóng to) và rê lại vũ khí.
-4. Xong sớm thì bấm **Ctrl+C**. Gửi cả thư mục mới nhất trong **logs\DoBang32** (tệp `bang.jsonl` và các ảnh PNG).
+> **Bản dò giả vị trí chuột.** Khi chuột thật ở ngoài cửa sổ game, bản dò dùng Rê ảo: game tưởng chuột đang ở ô món, còn
+> chuột thật của bạn không di chuyển. Đưa chuột thật vào game là nó ngừng giả ngay. Không muốn dùng thì chạy
+> `DoBang32.bat --chuot-that`, khi đó bạn tự rê từng món.
 
-Mỗi lần thấy bảng, cửa sổ đen in một dòng `✔ Bảng thuộc tính tại ...`. Trong ảnh PNG, khung hồng phải ôm khít bảng.
-Không thấy dòng nào thì vẫn gửi thư mục đó.
+1. Đóng tool auto. Mở game **TNGH_FREE** ở chế độ cửa sổ.
+2. Nhấp đúp **DoBang32.bat**, gõ số của cửa sổ game rồi Enter. Để chuột trên cửa sổ đen.
+3. Làm theo danh sách trên cửa sổ đen, thứ tự nào cũng được. Bước xong thì có dấu `[X]`:
+   - Mở bảng **Tẩy Luyện**, đặt vũ khí vào ô.
+   - Mở **Nâng cấp trang bị > Truyền Kỳ > Đúc lại**, đặt món Tứ Linh vào ô.
+   - Mở **Túi B**.
+   - **Đổi cỡ cửa sổ** game khi một trong các bảng trên còn mở.
+   - **Đối chiếu chuột thật:** tự rê vào một món bản dò vừa đọc, giữ yên 3 giây.
+4. Sau mỗi việc, đưa chuột ra cửa sổ đen để bản dò tự rê. Đừng bấm chuột trong game lúc nó đang rê.
+5. Hiện **ĐỦ DỮ LIỆU** là xong, bản dò tự gỡ hook và dừng. Quá 10 phút cũng tự dừng. Muốn dừng sớm bấm **Ctrl+C**.
+6. Gửi cả thư mục mới nhất trong **logs\DoBang32** (tệp `bang.jsonl` và các ảnh PNG).
 
-Log ghi tên và khung các hộp đang mở, khung bảng, dòng OPT và kỹ năng. Dòng khác của món chỉ ghi hình dạng
-(`xxx: 00`), chat không được ghi. Ảnh PNG chụp cả cửa sổ game nên có thể thấy khung chat.
+Trong ảnh: khung hồng phải ôm khít bảng của món, khung xanh là phần chữ thuộc tính, khung vàng là bảng so sánh với đồ
+đang mặc, dấu cộng trắng là chỗ rê. Ảnh chụp cả cửa sổ game nên có thể thấy khung chat.
+Log ghi tên và khung các hộp, dòng OPT và kỹ năng. Dòng khác chỉ ghi hình dạng (`xxx: 00`), không ghi chat.
 
-## Bằng chứng tĩnh
+## Bằng chứng
 
 Đúng tệp TNGH_FREE (SHA-256 c6d8bec4…). Bản khác bị từ chối trước khi gắn Frida, SHA-256 của nó được ghi vào log.
 
 | Thứ cần tìm | Nơi đọc |
 | --- | --- |
-| Khung bảng thuộc tính | AUIManager::RenderHint 0xaa0c10, điểm 0xaa1820 ngay trước lệnh vẽ khung: x, y, rộng, cao |
-| Chữ của bảng | Cùng điểm đó, đúng chuỗi game sắp vẽ |
+| Bảng của món | Win_HintBoard, lớp CDlgCursorHint (kế thừa CDlgHintBoard) |
+| Bảng so sánh với đồ đang mặc | Win_HintCompare, cùng lớp, chữ được dựng SAU bảng của món |
+| Đang hiện hay không | Game gọi hàm vẽ 0x5b1170 cho hộp đó trong khung hình này. Có tên trong danh sách hộp KHÔNG có nghĩa là đang hiện: cờ hiện luôn bằng 1 |
+| Khung bảng | hộp + 0x9c (x, y), + 0xa4 (rộng, cao). Chiều cao được tính lại theo số dòng mỗi lần dựng (0x5b636f) |
+| Chữ của món | mảng 30 chuỗi tại hộp + 0x390; phần 11 đổ vào Txt_EquipStrengthen |
 | Món đang rê | manager + 0x2c4 là control đang được rê, control + 0x10 là hộp chứa nó |
-| Đang hiện hay không | Điểm 0xaa1820 chỉ chạy trong khung hình có vẽ bảng |
-| Đúc lại Truyền Kỳ | Win_EquipServ_LegendRebuild: nút Btn_Confirm, ô Img_Equip |
-| Đúc lại Thần Khí | Win_EquipServ_ArtifactRebuild: nút Btn_Confirm, ô Img_Equip |
+| Gợi ý chữ ngắn (ví dụ ô khóa) | AUIManager::RenderHint, đường vẽ khác, bản dò không lấy |
 
-Đoạn mã 0xaa17a0..0xaa182b đã chạy thử trong một tiến trình 32-bit tự tạo và đọc đúng cả khung lẫn chữ. Chưa chạy trên game thật.
+Log 23/12 21:59 của chủ: Win_HintBoard có mặt ở mọi bản ghi, còn điểm dò cũ 0xaa1820 chỉ bắt được một gợi ý 8 ký tự.
+Đoạn mã 0x5b1170 đã chạy thử trong một tiến trình 32-bit tự tạo và đọc đúng. Chưa chạy trên game thật.

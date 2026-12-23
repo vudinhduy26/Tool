@@ -558,7 +558,7 @@ class AgentTests(unittest.TestCase):
         for i, dialog in enumerate(d for d in scene.dialogs if not d["kind"]):
             dialog["controls"] = [scene.control(dialog, i, "Btn_Khac", (1, 1, 8, 8))]
         scene.panel("^00ff00Lực Đạo + 120", (30, 40, 200, 300))
-        scene.panel("Đang mặc", (232, 40, 200, 280), control=None, dialog=None)
+        scene.panel("Đang mặc", (232, 40, 200, 280), control=None, dialog=None, compare=True)
         cls.scene = scene.data()
         members = {k: {n: s.offset for n, s in v[2].items() if s.offset is not None} for k, v in layout.LAYOUT.items()}
         with tempfile.TemporaryDirectory() as tmp:
@@ -578,8 +578,7 @@ class AgentTests(unittest.TestCase):
             data = self.out[name]["data"]
             self.assertEqual(data["viewport"], self.scene["viewport"])
             self.assertEqual(data["dialogs"], self.scene["dialogs"])
-            self.assertEqual([(p["rect"], p["text"], p["dialog"]) for p in data["panels"]],
-                             [(p["rect"], p["text"], p["dialog"]) for p in self.scene["panels"]])
+            self.assertEqual(data["panels"], self.scene["panels"])
         layout.Snapshot(self.out["scene"]["data"], Scene().pos).frame(layout.DESTROY)
 
     def test_hidden_dialog_is_left_out_and_bad_name_is_not_fatal(self):
@@ -595,6 +594,11 @@ class AgentTests(unittest.TestCase):
         snap.frame(layout.DESTROY)
         with self.assertRaisesRegex(StopProbe, "bảng thuộc tính"):
             snap.panels()
+
+    def test_board_that_is_not_drawn_is_not_reported(self):
+        """Hộp luôn nằm trong danh sách với cờ hiện = 1; chỉ lần vẽ có đủ chữ mới được tính."""
+        for name in ("unbuilt", "otherClass"):
+            self.assertEqual((self.out[name]["data"]["panels"], self.out[name]["data"]["panel_error"]), ([], None))
 
     def test_wrong_signature_never_hooks(self):
         self.assertEqual([self.out[k] for k in ("wrongBytes", "wrongPanel", "wrongSlot", "wrongClass", "unknown")],

@@ -79,14 +79,15 @@ class Scene:
     def move(self, dialog, dx, dy):
         dialog["pos"] = [dialog["pos"][0] + dx, dialog["pos"][1] + dy]
 
-    def panel(self, text, rect, control="Img_Equip", dialog="Win_EquipServ_LegendRebuild"):
-        """Bảng thuộc tính đang hiện, khung theo tọa độ trong game."""
-        self.panels.append({"index": len(self.panels), "count": 1, "rect": list(rect), "text": text,
-                            "control": control, "dialog": dialog, "id": "0x1"})
+    def panel(self, text, rect, control="Img_Equip", dialog="Win_EquipServ_LegendRebuild", compare=False):
+        """Bảng thuộc tính game vừa vẽ, khung theo tọa độ trong game."""
+        self.panels.append({"board": layout.COMPARE_BOARD if compare else layout.HINT_BOARD, "rect": list(rect),
+                            "parts": [[0, "Tên món"], [11, text]], "body": [4, 134, rect[2] - 5, 60],
+                            "control": control, "dialog": dialog})
 
     def data(self):
         return copy.deepcopy({"viewport": [0, 0, self.width, self.height], "dialogs": self.dialogs, "calls": 1,
-                              "panels": self.panels, "panel_error": None, "hint_dialog": None})
+                              "panels": self.panels, "panel_error": None})
 
     def snapshot(self):
         return layout.Snapshot(self.data(), self.pos)

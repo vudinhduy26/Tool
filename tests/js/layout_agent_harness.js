@@ -78,16 +78,19 @@ function setup() {
   manager(GAME, 'game', scene.dialogs.slice(1));
 }
 function drawPanels() {
-  scene.panels.forEach((p, i) => {
-    const dlg = alloc(0x200), ctl = alloc(0x200), str = alloc(64) + 32, list = alloc(64);
-    set(dlg, { 0x4c: name(p.dialog) }); set(ctl, { 0x10: dlg, 0x18: name(p.control) });
+  for (const p of scene.panels) {
+    const dlg = alloc(0x400), owner = alloc(0x200), ctl = alloc(0x200), body = alloc(0x200), list = alloc(128);
+    const str = value => { const at = alloc(64) + 32; set(at, { [-8]: value.length, 0: value }); return at; };
+    set(owner, { 0x4c: name(p.dialog) }); set(ctl, { 0x10: owner, 0x18: name(p.control) });
     mem.set(GAME + 0x2c4, p.control ? ctl : 0);
-    set(str, { [-8]: p.text.length, 0: p.text }); mem.set(list + 4 * i, str);
-    const [x, y, w, h] = p.rect, [l, t] = scene.viewport;
-    set(STACK, { 0: x + l, 4: y + t, 8: w, 12: h, 0x4c: i, 0x5c: list, 0x68: scene.panels.length });
-    if (tamper) tamper();
-    if (panel) panel.call({ context: { esi: new P(GAME), esp: new P(STACK) } });
-  });
+    const texts = new Map(p.parts), [x, y, w, h] = p.rect;
+    for (let i = 0; i < 30; i++) mem.set(list + 4 * i, str(texts.get(i) || ''));
+    set(body, { 0x78: 1, 0x84: p.body[0], 0x88: p.body[1], 0x8c: p.body[2], 0x90: p.body[3] });
+    set(dlg, { 0: BASE + profile.classes.hint[0], 0x34: GAME, 0x4c: name(p.board), 0x94: 1, 0x9c: x, 0xa0: y, 0xa4: w, 0xa8: h,
+      0x2d8: body, 0x390: list, 0x39c: 30, 0x3da: 1 });
+    if (tamper) tamper(dlg);
+    if (panel) panel.call({ context: { ecx: new P(dlg) } });
+  }
 }
 let tamper = null;
 const draw = (...managers) => managers.forEach(m => {
@@ -120,7 +123,9 @@ async function shot(change, ...managers) {
   out.unreadable = await shot(() => mem.delete(last + 0x9c), GAME, TOP);
   out.badName = await shot(() => mem.delete(mem.get(last + 0x4c)), GAME, TOP);
   out.loop = await shot(() => { const n = mem.get(GAME + 0x90); mem.set(n, n); }, GAME, TOP);
-  out.badPanel = await shot(() => { tamper = () => mem.set(STACK + 0x4c, 99); }, GAME, TOP);
+  out.badPanel = await shot(() => { tamper = dlg => mem.set(dlg + 0x39c, 99); }, GAME, TOP);
+  out.unbuilt = await shot(() => { tamper = dlg => mem.set(dlg + 0x3da, 0); }, GAME, TOP);
+  out.otherClass = await shot(() => { tamper = dlg => mem.set(dlg, BASE + profile.classes.bag[0]); }, GAME, TOP);
   tamper = null;
   out.idle = await shot(() => {});
   out.noGame = await shot(() => {}, TOP, TOP);

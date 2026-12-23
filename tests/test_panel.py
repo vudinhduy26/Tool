@@ -1,5 +1,4 @@
-"""Bảng thuộc tính lấy thẳng từ game: khung theo client, đúng ở mọi cỡ cửa sổ, và bản dò DoBang32."""
-import json
+"""Bảng thuộc tính lấy thẳng từ game: khung theo client, đúng ở mọi cỡ cửa sổ."""
 import threading
 import tkinter as tk
 import unittest
@@ -11,14 +10,13 @@ from PIL import Image, ImageDraw
 
 import frida_tooltip as ft
 import layout_source as layout
-import probe_panel as probe
 import region_picker as rp
 from app import AutoTayLuyenApp
 from bag_config import BagFilterConfig
 from bag_filter_tab import BagFilterTab
 from config import AppConfig
 from tu_linh_tab import TuLinhConfig, TuLinhTab
-from layout_fakes import BUILD, FakeLayoutGame, Scene
+from layout_fakes import Scene
 from quantity_source import Geometry, StopProbe
 
 ITEM = ("^ffffffKiếm\\r^00ff00Lực Đạo + 120\\r^00ff00Thân Pháp + 80\\r^00ff00Căn Cốt + 70\\r"
@@ -43,7 +41,9 @@ class PanelFrameTests(unittest.TestCase):
                 self.assertEqual(panel.crop(pos.origin, pos.size),
                                  (round(100 * k), round(50 * k), round(320 * k) - round(100 * k),
                                   round(350 * k) - round(50 * k)))
-                self.assertEqual((panel.text, panel.control), (ITEM, "Img_Equip"))
+                self.assertEqual((panel.parts, panel.control), (((0, "Tên món"), (11, ITEM)), "Img_Equip"))
+                body = layout.Panel(panel.body, (), None, None).crop(pos.origin, pos.size)
+                self.assertEqual(body[:2], (round(104 * k), round(184 * k)))
 
     def test_moving_the_window_does_not_change_the_client_frame(self):
         crops = set()
@@ -64,6 +64,24 @@ class PanelFrameTests(unittest.TestCase):
             with self.subTest(rect), self.assertRaisesRegex(StopProbe, "không hợp lệ"):
                 scene.snapshot().panels()
 
+    def test_comparison_table_is_marked_and_two_main_tables_are_refused(self):
+        scene = Scene(SIZES["1920x1080"], 1.0)
+        scene.panel(ITEM, (100, 50, 220, 300))
+        scene.panel(OTHER, (322, 50, 220, 300), compare=True)
+        self.assertEqual([p.compare for p in scene.snapshot().panels()], [False, True])
+        scene.panel(ITEM, (500, 50, 220, 300))
+        with self.assertRaisesRegex(StopProbe, "hai bảng"):
+            scene.snapshot().panels()
+        scene.panels[:] = [scene.panels[0] | {"board": "Win_Khac"}]
+        with self.assertRaisesRegex(StopProbe, "tên lạ"):
+            scene.snapshot().panels()
+
+    def test_listed_board_that_is_not_drawn_is_not_a_table(self):
+        """Log 23/12 21:59: Win_HintBoard có trong mọi bản ghi, kể cả khi không rê."""
+        scene = Scene(SIZES["1920x1080"], 1.0)
+        scene.add(None, layout.HINT_BOARD, (261, 79), size=(165, 388))["kind"] = "hint"
+        self.assertEqual(scene.snapshot().panels(), [])
+
     def test_unreadable_panel_stops_only_the_panel(self):
         scene = Scene()
         data = scene.data() | {"panel_error": "Độ dài chữ lạ"}
@@ -71,56 +89,6 @@ class PanelFrameTests(unittest.TestCase):
         snap.frame(layout.bag_cell(0))  # Tìm ô Túi B không bị ảnh hưởng.
         with self.assertRaisesRegex(StopProbe, "Độ dài chữ lạ"):
             snap.panels()
-
-
-class ProbeTests(unittest.TestCase):
-    def test_probe_records_each_item_once_and_follows_a_resize(self):
-        path = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
-        (path / "xajh.exe").write_bytes(b"")
-        self.enterContext(patch("layout_source.verify"))
-        self.enterContext(patch("probe_panel.verify"))
-        self.enterContext(patch("probe_panel.get_physical_client_rect", return_value=(0, 0, 100, 100)))
-        self.enterContext(patch("layout_source.hashlib.sha256")).return_value.hexdigest.return_value = BUILD
-        scene = Scene(SIZES["1920x1080"], 1.0)
-        geo = self.enterContext(patch("probe_panel.geometry", side_effect=lambda _h: scene.pos))
-        game = FakeLayoutGame(scene, 77, path / "xajh.exe")
-        chat = "^ffffffNguyễnVănA: bán kiếm giá rẻ nhé"
-
-        def show(s):
-            s.panel(ITEM, (100, 50, 220, 300))
-
-        def resize(s):
-            s.pos, s.width, s.height = SIZES["2560x1080"], 2560, 1080
-            s.panels[0]["text"] = chat
-            raise_later.append(1)
-
-        raise_later = []
-        real = game.snapshot
-
-        def snapshot(timeout, full=False):
-            data = real(timeout, full)
-            if raise_later:
-                raise_later.clear()
-                raise StopProbe("Thông số cửa sổ thay đổi (size). Dừng nhập.")
-            return data
-
-        game.snapshot = snapshot
-        game.steps = {4: show, 9: resize}
-        rows, said, ticks = [], [], iter(range(10_000))
-        stats = probe.observe(game, SimpleNamespace(pid=77), 5, BUILD, rows.append, lambda n: path / f"{n}.png",
-                              seconds=30, wait=lambda _s: None, clock=lambda: next(ticks), say=said.append,
-                              grab=lambda *_a: (Image.new("RGB", (100, 100)), ""))
-        panels = [r for r in rows if "panel" in r]
-        self.assertEqual([r["size"] for r in panels], [(1920, 1080), (2560, 1080)])
-        first = panels[0]["panel"][0]
-        self.assertEqual((first["frame"], len(first["opts"]), first["skill"]),
-                         ((100, 50, 220, 300), 5, "[Hoa Sơn]Hi Di Kiếm+5"))
-        self.assertEqual(stats["sizes"], {(1920, 1080), (2560, 1080)})
-        self.assertTrue((path / "1.png").exists())
-        text = json.dumps(rows, ensure_ascii=False)
-        self.assertNotIn("NguyễnVănA", text)
-        self.assertIn("Btn_Arrange", text)
-        self.assertGreaterEqual(geo.call_count, 2)
 
 
 NEXT = ITEM.replace("+ 120", "+ 121")
@@ -131,8 +99,8 @@ def parse(records):
     return ft.parse_latest(records, opt_count=5, need_skill=True)
 
 
-def panel(text=ITEM, control="Img_Equip", rect=(100, 50, 220, 300)):
-    return layout.Panel(layout.Frame(*rect), text, control, "Win_EquipServ_LegendRebuild")
+def panel(text=ITEM, control="Img_Equip", rect=(100, 50, 220, 300), compare=False):
+    return layout.Panel(layout.Frame(*rect), ((0, "Kiếm"), (11, text)), control, "Win_EquipServ_LegendRebuild", compare)
 
 
 class Hover:
@@ -142,6 +110,7 @@ class Hover:
         self.lua, self.shown, self.supported, self.control = lua, shown, supported, control
         self.t, self.open, self.records, self.pid, self.attached = 0.0, False, [], 9, True
         self.opened = self.closed = self.image_asks = 0
+        self.worn = None  # Đồ đang mặc: game dựng chuỗi và vẽ bảng so sánh SAU bảng của món đang rê.
 
     # Phần của TooltipTextReader
     def attach(self, _hwnd):
@@ -170,7 +139,8 @@ class Hover:
                 return self
 
             def panels(self):
-                return [panel(game.shown, game.control)] if game.open and game.shown else []
+                worn = [panel(game.worn, game.control, (330, 50, 220, 300), True)] if game.worn else []
+                return worn + [panel(game.shown, game.control)] if game.open and game.shown else []
 
             def close(self):
                 game.closed += 1
@@ -179,7 +149,7 @@ class Hover:
 
     def hover(self):
         if not self.open and self.lua:
-            self.records.append({"out": self.lua})
+            self.records += [{"out": text} for text in (self.lua, self.worn) if text]
         self.open = True
 
     def neutral(self):
@@ -210,7 +180,7 @@ class ReaderPanelTests(unittest.TestCase):
         guard.disturbed.return_value, guard.describe.return_value, guard.calm_since.return_value = False, "", True
         return reader.read(1, game.hover, wait=game.wait, parse=parse, shows_tooltip=game.by_image, neutral=game.neutral,
                            guard=guard, previous_key=previous, clock=lambda: game.t,
-                           panel_image=lambda p: (drawn, f"khung {p.frame.left}"))
+                           panel_image=lambda p: (drawn, f"khung {p.frame.left}"), one_item=True)
 
     def test_frame_comes_from_the_game_and_the_image_search_is_not_used_again(self):
         game = Hover()
@@ -237,6 +207,55 @@ class ReaderPanelTests(unittest.TestCase):
         read = self.read(reader, game)
         self.assertFalse(read.ok)
         self.assertIn("không hiện", read.problem)
+
+    def test_worn_item_of_the_comparison_table_is_never_taken(self):
+        game = Hover()
+        game.worn = OTHER
+        reader = self.reader(game)
+        first = self.read(reader, game)
+        self.assertTrue(first.ok, first.problem)
+        self.assertEqual(first.item, parse([{"out": ITEM}]))
+        game.lua = game.shown = NEXT  # Sau lần bấm: món đổi OPT, đồ đang mặc giữ nguyên.
+        second = self.read(reader, game, previous=first.item.key)
+        self.assertEqual((second.ok, second.item), (True, parse([{"out": NEXT}])))
+
+    def test_comparison_without_a_matching_main_table_stops(self):
+        game = Hover(shown="Gợi ý lạ")
+        game.worn = OTHER
+        self.assertFalse(self.read(self.reader(game), game).ok)
+
+    def test_two_items_on_an_unsupported_game_stop_instead_of_guessing(self):
+        game = Hover(supported=False)
+        game.worn = OTHER
+        read = self.read(self.reader(game), game)
+        self.assertFalse(read.ok)
+        self.assertIn("đồ đang mặc", read.problem)
+
+    def test_short_hint_is_never_an_item_table(self):
+        """Log 23/12 21:59: gợi ý 8 ký tự của ô khóa Img_Equip15, không có dòng OPT."""
+        self.assertEqual(ft.board_items(panel("Chưa mở!", "Img_Equip15"), parse), {})
+        game = Hover(shown="Chưa mở!")
+        read = self.read(self.reader(game), game)
+        self.assertIsNone(read.panel)  # Vẫn đọc được theo cách tìm trên ảnh, không lấy khung của gợi ý.
+        self.assertGreater(game.image_asks, 0)
+        blind = Hover(shown="Chưa mở!")
+        blind.by_image = lambda: (False, None)
+        self.assertFalse(self.read(self.reader(blind), blind).ok)
+
+    def test_leftover_table_without_hover_is_not_new_data(self):
+        """Bảng chỉ có khi game đang vẽ: thả chuột ra là hết, dù hộp còn trong danh sách với chữ cũ."""
+        game = Hover()
+        reader = self.reader(game)
+        self.assertTrue(self.read(reader, game).ok)
+        game.neutral()
+        self.assertEqual(reader.panels(1), [])
+        self.assertIsNone(reader._item_on_panel(1, parse, (300, 300), game.wait))
+
+    def test_item_split_over_several_parts_is_joined_in_order(self):
+        lines = ITEM.split("\\r")
+        parts = ((0, lines[0]), (11, "\\r".join(lines[1:6])), (13, lines[6]))
+        split = panel()._replace(parts=parts)
+        self.assertEqual(ft.board_items(split, parse), {-1: parse([{"out": ITEM}])})
 
     def test_unproven_or_unsupported_game_falls_back_to_the_image(self):
         for game in (Hover(supported=False), Hover(shown=None)):
@@ -397,7 +416,7 @@ class WeaponPositionTests(unittest.TestCase):
 
                 app = self.app(AppConfig())
                 app._frida_weapon = Mock()
-                found = layout.Panel(layout.Frame(client[0] + 400, client[1] + 150, 200, 250), ITEM, "Img_Equip", "Win_X")
+                found = layout.Panel(layout.Frame(client[0] + 400, client[1] + 150, 200, 250), ((11, ITEM),), "Img_Equip", "Win_X")
 
                 def read(*_a, panel_image, **_k):
                     drawn, image = panel_image(found)
