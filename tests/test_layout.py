@@ -557,6 +557,8 @@ class AgentTests(unittest.TestCase):
         scene.add(None, "Win_Top", (5, 5), size=(20, 20), top=True)
         for i, dialog in enumerate(d for d in scene.dialogs if not d["kind"]):
             dialog["controls"] = [scene.control(dialog, i, "Btn_Khac", (1, 1, 8, 8))]
+        scene.panel("^00ff00Lực Đạo + 120", (30, 40, 200, 300))
+        scene.panel("Đang mặc", (232, 40, 200, 280), control=None, dialog=None)
         cls.scene = scene.data()
         members = {k: {n: s.offset for n, s in v[2].items() if s.offset is not None} for k, v in layout.LAYOUT.items()}
         with tempfile.TemporaryDirectory() as tmp:
@@ -576,6 +578,8 @@ class AgentTests(unittest.TestCase):
             data = self.out[name]["data"]
             self.assertEqual(data["viewport"], self.scene["viewport"])
             self.assertEqual(data["dialogs"], self.scene["dialogs"])
+            self.assertEqual([(p["rect"], p["text"], p["dialog"]) for p in data["panels"]],
+                             [(p["rect"], p["text"], p["dialog"]) for p in self.scene["panels"]])
         layout.Snapshot(self.out["scene"]["data"], Scene().pos).frame(layout.DESTROY)
 
     def test_hidden_dialog_is_left_out_and_bad_name_is_not_fatal(self):
@@ -586,14 +590,20 @@ class AgentTests(unittest.TestCase):
         self.assertEqual({k: self.out[k]["data"]["error"] for k in ("unreadable", "loop", "idle", "noGame")},
                          {"unreadable": "read", "loop": "read", "idle": "idle", "noGame": "nogame"})
 
+    def test_bad_panel_does_not_break_finding_buttons(self):
+        snap = layout.Snapshot(self.out["badPanel"]["data"], Scene().pos)
+        snap.frame(layout.DESTROY)
+        with self.assertRaisesRegex(StopProbe, "bảng thuộc tính"):
+            snap.panels()
+
     def test_wrong_signature_never_hooks(self):
-        self.assertEqual([self.out[k] for k in ("wrongBytes", "wrongSlot", "wrongClass", "unknown")],
-                         ["Sai bản Render", "Sai bản Render", "Sai lớp bag", "Unknown build"])
+        self.assertEqual([self.out[k] for k in ("wrongBytes", "wrongPanel", "wrongSlot", "wrongClass", "unknown")],
+                         ["Sai bản Render"] * 3 + ["Sai lớp bag", "Unknown build"])
 
     def test_hook_only_lives_while_needed(self):
         self.assertFalse(self.out["lazy"])
         self.assertEqual(self.out["lifecycle"], {"during": True, "idle": False, "again": True, "stopped": "stopped",
-                                                 "hooked": False, "detached": 2})
+                                                 "hooked": False, "detached": 4})
 
 
 if __name__ == "__main__":

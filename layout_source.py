@@ -1,6 +1,7 @@
 """Khung nút Mua, lưới Túi B, nút Hủy, Sắp xếp... lấy thẳng từ giao diện game qua Frida, chỉ đọc.
 
-Không click, không gõ phím, không ghi bộ nhớ game, không đọc chữ hay vật phẩm. Bản dò và Túi B dùng chung.
+Không click, không gõ phím, không ghi bộ nhớ game. Chữ duy nhất được đọc là bảng thuộc tính game đang vẽ.
+Bản dò, Túi B, Vũ Khí và Tứ Linh dùng chung.
 Mỗi LayoutReader thuộc một PID và một cửa sổ; module không giữ trạng thái nào.
 Không xác minh được thì ném StopProbe; không bao giờ trả vị trí đoán hay vị trí đã lưu.
 """
@@ -23,6 +24,10 @@ BUILDS = {
         "label": "TNGH_FREE",
         "render": 0xaa1cc0,  # AUIManager::Render, ô 0x24 của vtable AUIManager
         "bytes": "515355568bf18b4e0c57e8d1e40a008ad884db74",
+        # Trong AUIManager::RenderHint (0xaa0c10), ngay trước lệnh gọi vẽ khung bảng thuộc tính (m_pAUIFrameHint->Render).
+        # Ở đó ngăn xếp có x, y, rộng, cao của bảng và chữ sắp vẽ; esi là manager.
+        "panel": 0xaa1820,
+        "panel_bytes": "8b8edc020000e8d5ac0700",
         "classes": {
             "game": [0xe69b9c, ".?AVCECGameUIMan@@"],    # chứa Túi B, Shop J, hộp Mua
             "top": [0xe739cc, ".?AVCECUIManager@@"],     # vẽ sau cùng nên nằm trên
@@ -75,6 +80,7 @@ SOURCE = r"""
 const main = Process.enumerateModules()[0];
 const builds = __BUILDS__, members = __MEMBERS__;
 let profile = null, listener = null, idle = null, pending = null, lower = null;
+let panelProbe = null, panels = [], panelError = null;
 let calls = 0;
 const kinds = new Map();
 function detach() {
@@ -82,11 +88,14 @@ function detach() {
   idle = null;
   if (listener) listener.detach();
   listener = null;
+  if (panelProbe) panelProbe.detach();
+  panelProbe = null;
 }
 function finish(value) {
   const p = pending;
   pending = null;
   lower = null;
+  panels = [];
   if (p) { clearTimeout(p.timer); p.resolve(value); }
 }
 const ints = (p, offs) => offs.map(o => p.add(o).readS32());
@@ -127,12 +136,37 @@ function controls(d) {
   }));
   return out.reverse();
 }
+// Chuỗi của game: UTF-16, số ký tự nằm ngay trước con trỏ 8 byte.
+function wide(p) {
+  if (p.isNull()) return '';
+  const n = p.sub(8).readS32();
+  if (n < 0 || n > 16000) throw Error('Độ dài chữ bảng thuộc tính lạ: ' + n);
+  return n ? p.readUtf16String(n) : '';
+}
+// Tại 0xaa1820: 13 tham số đã nằm trên ngăn xếp (0x34 byte), nên biến cục bộ [esp+N] của hàm thành [esp+0x34+N].
+function onPanel(ctx) {
+  const manager = ctx.esi, sp = ctx.esp;
+  if (!pending || !lower || kindOf(manager) !== 'game') return;
+  const index = sp.add(0x4c).readS32(), count = sp.add(0x68).readS32();
+  if (index < 0 || index >= count || count > 8) throw Error('Số phần của bảng thuộc tính lạ: ' + index + '/' + count);
+  const control = manager.add(0x2c4).readPointer();
+  const owner = control.isNull() ? null : control.add(0x10).readPointer();
+  const [x, y, w, h] = ints(sp, [0, 4, 8, 12]);
+  panels.push({
+    index, count, rect: [x - lower.viewport[0], y - lower.viewport[1], w, h],
+    text: wide(sp.add(0x5c).readPointer().add(4 * index).readPointer()),
+    control: owner && text(control.add(0x18).readPointer()), dialog: owner && text(owner.add(0x4c).readPointer()),
+    id: owner && owner.toString()
+  });
+}
 const hits = (a, b) => a.pos[0] < b.pos[0] + b.size[0] && b.pos[0] < a.pos[0] + a.size[0] &&
                        a.pos[1] < b.pos[1] + b.size[1] && b.pos[1] < a.pos[1] + a.size[1];
 function gather(manager) {
   const list = [0x90, 0xb0].flatMap(o => walk(manager.add(o).readPointer(), 0, 8, 1000));
+  // Bảng thuộc tính kiểu hộp thoại ('^DIALOG:'), nếu game dùng cách đó thay cho khung vẽ riêng.
+  const box = manager.add(0x7c).readPointer();
   return {
-    viewport: ints(manager, [0x304, 0x308, 0x30c, 0x310]),
+    viewport: ints(manager, [0x304, 0x308, 0x30c, 0x310]), hint_dialog: box.isNull() ? null : box.toString(),
     dialogs: list.map(d => describe(d, manager)).filter(d => d !== null)
   };
 }
@@ -140,19 +174,19 @@ function onRender(manager) {
   calls++;
   if (!pending) return;
   const kind = kindOf(manager);
-  if (kind === 'game') { lower = gather(manager); return; }
+  if (kind === 'game') { lower = gather(manager); panels = []; panelError = null; return; }
   if (kind !== 'top' || !lower) return;
   const upper = gather(manager);
   const dialogs = [...upper.dialogs, ...lower.dialogs];
   const targets = dialogs.filter(d => d.kind && members[d.kind]);
   for (const d of dialogs) {
     const target = targets.includes(d);
-    if (target || targets.some(t => hits(t, d))) d.controls = controls(d);
+    if (target || pending.full || targets.some(t => hits(t, d))) d.controls = controls(d);
     if (target) d.members = Object.fromEntries(Object.entries(members[d.kind]).map(
       ([name, off]) => [name, d.ptr.add(off).readPointer().toString()]));
   }
   for (const d of dialogs) delete d.ptr;
-  finish({viewport: lower.viewport, dialogs, calls});
+  finish({viewport: lower.viewport, dialogs, calls, panels, panel_error: panelError, hint_dialog: lower.hint_dialog});
 }
 rpc.exports = {
   info() { return {pid: Process.id, path: main.path}; },
@@ -162,7 +196,9 @@ rpc.exports = {
     const render = main.base.add(p.render);
     const bytes = p.bytes.match(/../g).map(h => parseInt(h, 16));
     if (Process.arch !== 'ia32' || !bytes.every((b, i) => render.add(i).readU8() === b)
-        || !main.base.add(p.classes.base[0] + 0x24).readPointer().equals(render)) throw Error('Sai bản Render');
+        || !main.base.add(p.classes.base[0] + 0x24).readPointer().equals(render)
+        || !p.panel_bytes.match(/../g).every((h, i) => main.base.add(p.panel + i).readU8() === parseInt(h, 16)))
+      throw Error('Sai bản Render');
     for (const [kind, [rva, rtti]] of Object.entries(p.classes)) {
       // vtable[-1] -> Complete Object Locator -> TypeDescriptor -> tên lớp.
       const type = main.base.add(rva - 4).readPointer().add(12).readPointer();
@@ -172,13 +208,18 @@ rpc.exports = {
     profile = p;
   },
   // Chụp trong lúc game vẽ một khung hình: mọi hộp cùng thời điểm, không đọc giữa lúc game đang sửa danh sách.
-  snapshot(timeout) {
+  // full (chỉ bản dò dùng): kèm tên và khung control của mọi hộp đang hiện, không kèm chữ.
+  snapshot(timeout, full) {
     if (!profile || pending) throw Error('Bản chụp trước chưa xong');
     if (idle) clearTimeout(idle);
     idle = setTimeout(detach, 5000);  // Không ai hỏi nữa thì tự gỡ hook.
     return new Promise(resolve => {
       const before = calls;
-      pending = {resolve, timer: setTimeout(() => finish({error: calls === before ? 'idle' : 'nogame'}), timeout)};
+      pending = {resolve, full: !!full, timer: setTimeout(() => finish({error: calls === before ? 'idle' : 'nogame'}), timeout)};
+      // Truyền hàm thay cho {onEnter}: Frida coi đây là điểm dò giữa hàm, không đụng địa chỉ trả về trên ngăn xếp.
+      if (!panelProbe) panelProbe = Interceptor.attach(main.base.add(profile.panel), function () {
+        try { onPanel(this.context); } catch (e) { panelError = e.message; }  // Không làm hỏng việc tìm nút.
+      });
       if (!listener) listener = Interceptor.attach(main.base.add(profile.render), { onEnter() {
         try { onRender(this.context.ecx); } catch (e) { finish({error: 'read', detail: e.message}); }
       }});
@@ -249,6 +290,21 @@ class Frame(NamedTuple):
         return self.left <= point[0] < self.left + self.width and self.top <= point[1] < self.top + self.height
 
 
+class Panel(NamedTuple):
+    """Một phần của bảng thuộc tính đang hiện."""
+    frame: Frame
+    text: str            # Chữ game đang vẽ, còn mã màu.
+    control: str | None  # Control đang được rê và hộp chứa nó, theo chính game.
+    dialog: str | None
+
+    def crop(self, origin, size):
+        """Khung nguyên pixel trong client (x, y, w, h), đã cắt phần nằm ngoài cửa sổ."""
+        left, top = max(0, round(self.frame.left - origin[0])), max(0, round(self.frame.top - origin[1]))
+        right = min(size[0], round(self.frame.left - origin[0] + self.frame.width))
+        bottom = min(size[1], round(self.frame.top - origin[1] + self.frame.height))
+        return left, top, right - left, bottom - top
+
+
 def _near(values, expected, tolerance):
     return all(abs(a - b) <= tolerance for a, b in zip(values, expected, strict=True))
 
@@ -262,6 +318,8 @@ class Snapshot:
 
     def __init__(self, data, pos):
         self.dialogs, self.pos = data["dialogs"], pos
+        self.hint_dialog = data.get("hint_dialog")
+        self._panels, self._panel_error = data.get("panels") or [], data.get("panel_error")
         self.viewport = left, top, right, bottom = data["viewport"]
         # Game không khai báo DPI: tọa độ trong game x DPI màn hình / DPI cửa sổ = pixel thật.
         self.factor = 1 if pos.awareness == 2 else pos.monitor_dpi / pos.window_dpi
@@ -328,6 +386,24 @@ class Snapshot:
     def _screen(self, x, y, w, h):
         k, (ox, oy) = self.factor, self.pos.origin
         return Frame((self.viewport[0] + x) * k + ox, (self.viewport[1] + y) * k + oy, w * k, h * k)
+
+    def panels(self):
+        """Các phần của bảng thuộc tính game vừa vẽ, theo px màn hình; rỗng nếu lúc này không có bảng nào hiện.
+
+        Game vẽ một phần, hoặc nhiều phần cạnh nhau khi so sánh với đồ đang mặc.
+        """
+        if self._panel_error:
+            raise StopProbe(f"Không đọc được bảng thuộc tính: {self._panel_error}.")
+        found = []
+        for p in self._panels:
+            frame = self._screen(*p["rect"])
+            ox, oy = self.pos.origin
+            if (min(frame.width, frame.height) < 8 or frame.left >= ox + self.pos.size[0]
+                    or frame.top >= oy + self.pos.size[1] or frame.left + frame.width <= ox
+                    or frame.top + frame.height <= oy):
+                raise StopProbe(f"Khung bảng thuộc tính không hợp lệ: {p['rect']}.")
+            found.append(Panel(frame, p["text"], p["control"], p["dialog"]))
+        return found
 
     def dialog_frame(self, d):
         return self._screen(*d["pos"], *d["size"])
@@ -443,17 +519,22 @@ class LayoutReader:
                 if name == "unload":
                     self._unload_failed()
 
-    def snapshot(self):
+    def snapshot(self, full=False):
         if self._api is None:
             raise StopProbe("Bộ dò khung chưa mở hoặc đã đóng.")
         verify(self.pid, self.hwnd, self._pos)
         self._trace({"step": "rpc snapshot"})
-        data = self._api.snapshot(self.TIMEOUT_MS)
+        data = self._api.snapshot(self.TIMEOUT_MS, True) if full else self._api.snapshot(self.TIMEOUT_MS)
         self._record(data)
         if error := data.get("error"):
             raise StopProbe(ERRORS.get(error, error) + ". Đã dừng.")
         verify(self.pid, self.hwnd, self._pos)
         return Snapshot(data, self._pos)
+
+    def panels(self):
+        """Bảng thuộc tính đang hiện lúc này. Đo lại cửa sổ mỗi lần: đổi cỡ hay dời cửa sổ thì khung mới vẫn đúng."""
+        self._pos = geometry(self.hwnd)
+        return self.snapshot().panels()
 
     def frames(self, targets, wait, *, cover=False, timeout=2.0):
         """Khung của các target, giống hệt nhau qua hai bản chụp liên tiếp. Hết giờ thì dừng kèm lý do cuối."""

@@ -30,6 +30,7 @@ class Scene:
         self.pos, self.scale = pos or default[0], scale or default[1]
         self.width, self.height = logical(self.pos)
         self.count = 0
+        self.panels = []
         self.dialogs = []
         s = self.scale
         # Túi B sát góc dưới phải, hai Túi Đế Vương sát bên trái, Shop J góc trên trái.
@@ -78,8 +79,14 @@ class Scene:
     def move(self, dialog, dx, dy):
         dialog["pos"] = [dialog["pos"][0] + dx, dialog["pos"][1] + dy]
 
+    def panel(self, text, rect, control="Img_Equip", dialog="Win_EquipServ_LegendRebuild"):
+        """Bảng thuộc tính đang hiện, khung theo tọa độ trong game."""
+        self.panels.append({"index": len(self.panels), "count": 1, "rect": list(rect), "text": text,
+                            "control": control, "dialog": dialog, "id": "0x1"})
+
     def data(self):
-        return copy.deepcopy({"viewport": [0, 0, self.width, self.height], "dialogs": self.dialogs, "calls": 1})
+        return copy.deepcopy({"viewport": [0, 0, self.width, self.height], "dialogs": self.dialogs, "calls": 1,
+                              "panels": self.panels, "panel_error": None, "hint_dialog": None})
 
     def snapshot(self):
         return layout.Snapshot(self.data(), self.pos)
@@ -111,7 +118,7 @@ class FakeLayoutGame:
     def stop(self):
         self.stopped += 1
 
-    def snapshot(self, _timeout):
+    def snapshot(self, _timeout, _full=False):
         self.shots += 1
         step = self.steps.get(self.shots)
         if isinstance(step, BaseException):

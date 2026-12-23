@@ -4,7 +4,8 @@ const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const { digest, profile, members, scene } = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 const BASE = 0x400000, GAME = 0x4000000, TOP = 0x4100000;
-let mem, hook, timers, detached, next;
+const STACK = 0x3000000;
+let mem, hook, panel, timers, detached, next;
 class P {
   constructor(a) { this.a = Number(a); }
   toString() { return '0x' + this.a.toString(16); }
@@ -19,10 +20,16 @@ class P {
   readPointer() { return new P(this.get()); }
   readFloat() { return Math.fround(this.get()); }
 }
+P.prototype.readUtf16String = function (n) { return this.get().slice(0, n); };
 for (const name of ['readS32', 'readU32', 'readU8', 'readUtf8String'])
   P.prototype[name] = function () { return this.get(); };
 global.Process = { id: 1, arch: 'ia32', enumerateModules: () => [{ base: new P(BASE), path: 'xajh.exe' }] };
-global.Interceptor = { attach: (_, cb) => { hook = cb; return { detach() { hook = null; detached++; } }; } };
+global.Interceptor = { attach: (_, cb) => {
+  // Hàm: điểm dò giữa hàm (vẽ bảng thuộc tính). Đối tượng: đầu hàm Render.
+  if (typeof cb === 'function') { panel = cb; return { detach() { panel = null; detached++; } }; }
+  hook = cb;
+  return { detach() { hook = null; detached++; } };
+} };
 global.setTimeout = (fn, ms) => { const t = { fn, ms, on: true }; timers.push(t); return t; };
 global.clearTimeout = t => { t.on = false; };
 const fire = ms => timers.filter(t => t.on && t.ms === ms).forEach(t => { t.on = false; t.fn(); });
@@ -54,13 +61,14 @@ function dialog(d, manager) {
 }
 function manager(p, kind, dialogs) {
   const half = Math.ceil(dialogs.length / 2), made = dialogs.map(d => dialog(d, p)), [l, t, r, b] = scene.viewport;
-  set(p, { 0: BASE + profile.classes[kind][0], 0x1c: 1, 0x2fc: 1, 0x304: l, 0x308: t, 0x30c: r, 0x310: b,
+  set(p, { 0: BASE + profile.classes[kind][0], 0x1c: 1, 0x2fc: 1, 0x304: l, 0x308: t, 0x30c: r, 0x310: b, 0x7c: 0, 0x2c4: 0,
     0x90: chain(made.slice(0, half), 0, 8), 0xb0: chain(made.slice(half), 0, 8) });
 }
 function setup() {
-  mem = new Map(); hook = null; timers = []; detached = 0; next = 0x8000000;
+  mem = new Map(); hook = null; panel = null; timers = []; detached = 0; next = 0x8000000;
   const render = BASE + profile.render;
   profile.bytes.match(/../g).forEach((h, i) => mem.set(render + i, parseInt(h, 16)));
+  profile.panel_bytes.match(/../g).forEach((h, i) => mem.set(BASE + profile.panel + i, parseInt(h, 16)));
   mem.set(BASE + profile.classes.base[0] + 0x24, render);
   for (const [rva, rtti] of Object.values(profile.classes)) {
     const col = alloc(32), type = alloc(128);
@@ -69,7 +77,23 @@ function setup() {
   manager(TOP, 'top', scene.dialogs.slice(0, 1));
   manager(GAME, 'game', scene.dialogs.slice(1));
 }
-const draw = (...managers) => managers.forEach(m => hook && hook.onEnter.call({ context: { ecx: new P(m) } }));
+function drawPanels() {
+  scene.panels.forEach((p, i) => {
+    const dlg = alloc(0x200), ctl = alloc(0x200), str = alloc(64) + 32, list = alloc(64);
+    set(dlg, { 0x4c: name(p.dialog) }); set(ctl, { 0x10: dlg, 0x18: name(p.control) });
+    mem.set(GAME + 0x2c4, p.control ? ctl : 0);
+    set(str, { [-8]: p.text.length, 0: p.text }); mem.set(list + 4 * i, str);
+    const [x, y, w, h] = p.rect, [l, t] = scene.viewport;
+    set(STACK, { 0: x + l, 4: y + t, 8: w, 12: h, 0x4c: i, 0x5c: list, 0x68: scene.panels.length });
+    if (tamper) tamper();
+    if (panel) panel.call({ context: { esi: new P(GAME), esp: new P(STACK) } });
+  });
+}
+let tamper = null;
+const draw = (...managers) => managers.forEach(m => {
+  if (hook) hook.onEnter.call({ context: { ecx: new P(m) } });
+  if (m === GAME) drawPanels();  // Game vẽ bảng thuộc tính ở cuối Render của chính manager đó.
+});
 function boot() { setup(); global.rpc = { exports: null }; eval(src); return rpc.exports; }
 function refused(change) {
   const api = boot();
@@ -96,9 +120,12 @@ async function shot(change, ...managers) {
   out.unreadable = await shot(() => mem.delete(last + 0x9c), GAME, TOP);
   out.badName = await shot(() => mem.delete(mem.get(last + 0x4c)), GAME, TOP);
   out.loop = await shot(() => { const n = mem.get(GAME + 0x90); mem.set(n, n); }, GAME, TOP);
+  out.badPanel = await shot(() => { tamper = () => mem.set(STACK + 0x4c, 99); }, GAME, TOP);
+  tamper = null;
   out.idle = await shot(() => {});
   out.noGame = await shot(() => {}, TOP, TOP);
   out.wrongBytes = refused(() => mem.set(BASE + profile.render + 5, 0x90));
+  out.wrongPanel = refused(() => mem.set(BASE + profile.panel + 2, 0x90));
   out.wrongSlot = refused(() => mem.set(BASE + profile.classes.base[0] + 0x24, 1));
   out.wrongClass = refused(() => mem.set(mem.get(mem.get(BASE + profile.classes.bag[0] - 4) + 12) + 8, '.?AVKhac@@'));
   out.lazy = (() => { const api = boot(); api.start(digest); return api.hooked(); })();
