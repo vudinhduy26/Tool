@@ -360,6 +360,7 @@ class WeaponPositionTests(unittest.TestCase):
     def app(self, cfg):
         app = AutoTayLuyenApp.__new__(AutoTayLuyenApp)
         app.root, app.config, app._log = Mock(), cfg, Mock()
+        app._frida_weapon = Mock(**{"ensure.side_effect": RuntimeError("không gắn được")})
         app.root.after.side_effect = lambda _delay, callback, *args: callback(*args)
         return app
 

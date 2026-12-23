@@ -45,6 +45,10 @@ BUILDS = {
 }
 
 
+# Hộp chưa tra được lớp RTTI nên nhận bằng tên, rồi vẫn phải đúng kích thước, đúng hộp chứa và đúng chỗ control.
+NAMED = {"Win_EquipServ_Main": "forge", "Win_EquipServ_ArtifactRebuild": "artifact"}
+
+
 class Spec(NamedTuple):
     offset: int | None                       # Chỗ lớp hộp thoại lưu con trỏ control; None: chỉ tìm theo tên.
     rect: tuple[float, float, float, float]  # x, y, w, h trong XML của interfaces.pck
@@ -68,11 +72,18 @@ LAYOUT = {
     "shop": (("Win_QShop",), (836, 576), {}),
     "shop_list": (("Win_QshopSubItem",), (500, 354), {
         f"Btn_Buy{i + 1}": Spec(None, ((215, 465)[i % 2], 45 + 71 * (i // 2), 28, 18)) for i in range(10)}),
+    # Khớp log dò của chủ 23/12 21:59 (1600x900, tỷ lệ 0,78125).
+    "forge": (("Win_EquipServ_Main",), (490, 500), {}),
+    "artifact": (("Win_EquipServ_ArtifactRebuild",), (364, 352), {
+        "Btn_Confirm": Spec(None, (187, 203, 97, 32)), "Img_Equip": Spec(None, (204, 116, 64, 64))}),
 }
-TITLES = {"bag": "Túi B", "keep": "Túi Đế Vương", "popup": "hộp Mua", "shop": "Shop J", "shop_list": "danh sách món Shop J"}
+TITLES = {"bag": "Túi B", "keep": "Túi Đế Vương", "popup": "hộp Mua", "shop": "Shop J", "shop_list": "danh sách món Shop J",
+          "forge": "Nâng cấp trang bị", "artifact": "bảng Đúc lại Thần Khí"}
 CELL_NAMES = [f"Item_{i:02d}" for i in range(BAG_ROWS * BAG_COLS)]
 # Hộp con của Shop J lấy cỡ từ control chứa nó, không lấy cỡ trong XML riêng (500x354).
 SHOP_HOST = ("Sub_Item", (333, 34, 501, 354))
+# Hộp con -> (hộp chứa, control chứa nó, khung gốc của control đó).
+HOSTS = {"shop_list": ("shop", *SHOP_HOST), "artifact": ("forge", "Sub_Content", (118, 139, 364, 352))}
 # Game bỏ phần lẻ khi nhân tỷ lệ nên số nguyên lệch dưới 1 đơn vị; 0.01 là sai số float.
 ROUNDING = 1.01
 # Bản sao ẩn của ô đang kéo, nằm trên lưới nhưng không phải vật cản.
@@ -81,7 +92,7 @@ DRAG_COPY = "Item_X"
 SOURCE = r"""
 'use strict';
 const main = Process.enumerateModules()[0];
-const builds = __BUILDS__, members = __MEMBERS__;
+const builds = __BUILDS__, members = __MEMBERS__, named = __NAMED__;
 let profile = null, listener = null, idle = null, pending = null, lower = null;
 let panelProbe = null, panels = [], panelError = null;
 let calls = 0;
@@ -121,12 +132,12 @@ function describe(dlg, manager) {
   const host = dlg.add(0x38).readPointer();
   const parent = host.isNull() ? null : host.add(0x10).readPointer();
   const layers = (parent || dlg).add(0x80).readU32() & manager.add(0x1c).readU32();
-  const kind = kindOf(dlg);
+  const name = text(dlg.add(0x4c).readPointer()), kind = kindOf(dlg) || named[name] || null;
   return {
     // Cờ của hộp bảng thuộc tính, để bản dò đối chiếu lúc không rê, đang rê và sau khi thả.
     ...(kind === 'hint' ? {hint: [...[0x94, 0x3b6, 0x3d8, 0x3d9, 0x3da].map(o => dlg.add(o).readU8()),
                                   dlg.add(0x39c).readS32()]} : {}),
-    id: dlg.toString(), ptr: dlg, kind, name: text(dlg.add(0x4c).readPointer()),
+    id: dlg.toString(), ptr: dlg, kind, name,
     hit: dlg.add(0x10).readU8() !== 0, layer: layers !== 0, image: !dlg.add(0x1c4).readPointer().isNull(),
     owner: dlg.add(0x34).readPointer().equals(manager),
     parent: parent && parent.toString(), host: host.isNull() ? null : ints(host, [0x84, 0x88]),
@@ -239,7 +250,7 @@ rpc.exports = {
   hooked() { return listener !== null; },
   stop() { finish({error: 'stopped'}); detach(); }
 };
-""".replace("__BUILDS__", json.dumps(BUILDS, ensure_ascii=False)).replace("__MEMBERS__", json.dumps(
+""".replace("__BUILDS__", json.dumps(BUILDS, ensure_ascii=False)).replace("__NAMED__", json.dumps(NAMED)).replace("__MEMBERS__", json.dumps(
     {kind: {name: spec.offset for name, spec in controls.items() if spec.offset is not None}
      for kind, (_names, _size, controls) in LAYOUT.items()}))
 
@@ -261,6 +272,8 @@ class Target(NamedTuple):
         title = TITLES[self.kind] + (f" {self.bag}" if self.bag else "")
         if self.control.startswith("Item_"):
             return f"ô #{int(self.control[5:]) + 1} {title}"
+        if self.kind == "artifact":
+            return f"{'nút Đúc lại' if self.control == 'Btn_Confirm' else 'ô vũ khí'} của {title}"
         return f"{'ô SL' if self.control == 'Edt_InputNum' else 'nút'} {self.control} của {title}"
 
 
@@ -284,6 +297,8 @@ SORT = Target("bag", "Btn_Arrange")
 DESTROY = Target("bag", "Btn_Destroy")
 CONFIRM = Target("popup", "Btn_Buy")
 QUANTITY = Target("popup", "Edt_InputNum")
+ARTIFACT_CONFIRM = Target("artifact", "Btn_Confirm")
+ARTIFACT_ITEM = Target("artifact", "Img_Equip")
 
 
 class Frame(NamedTuple):
@@ -357,8 +372,8 @@ class Snapshot:
         d, (names, base, _controls) = found[0], LAYOUT[kind]
         if d["name"] not in names or not d["owner"]:
             raise StopProbe(f"{title} có tên lạ {d['name']!r}.")
-        if kind == "shop_list":
-            sized = self._fills_shop(d)
+        if kind in HOSTS:
+            sized = self._fills_host(kind, d)
         else:
             sized = d["base"] == list(base) and _near(d["size"], [v * d["scale"] for v in base], ROUNDING)
         if not sized or not 0.25 <= d["scale"] <= 4:
@@ -366,18 +381,19 @@ class Snapshot:
                             f"tỷ lệ {d['scale']:.4f}.")
         return d
 
-    def _fills_shop(self, d):
-        """Hộp con phải nằm khít control chứa nó trong Shop J đang mở.
+    def _fills_host(self, kind, d):
+        """Hộp con phải nằm khít control chứa nó trong hộp chính đang mở (Shop J, Nâng cấp trang bị).
 
         Game làm tròn cỡ control rồi suy ngược cỡ gốc (277 / 0,78125 = 354,56 -> 355), nên cỡ gốc của hộp con đổi
         theo tỷ lệ: so đúng phép tính đó thay vì so với XML.
         """
-        shop, (name, base) = self.dialog("shop"), SHOP_HOST
+        parent, name, base = HOSTS[kind]
+        shop = self.dialog(parent)
         hosts = [c for c in shop["controls"] if c["name"] == name and c["shown"]]
         if (d["parent"] != shop["id"] or len(hosts) != 1 or not _near(hosts[0]["base"], base, 0.6)
                 or d["host"] != hosts[0]["rect"][:2]
                 or d["pos"] != [a + b for a, b in zip(shop["pos"], d["host"])]):
-            raise StopProbe(f"{TITLES['shop_list']} không khớp vị trí Shop J đang mở.")
+            raise StopProbe(f"{TITLES[kind]} không khớp vị trí {TITLES[parent]} đang mở.")
         return (d["size"] == hosts[0]["rect"][2:] and _near(d["size"], [v * d["scale"] for v in base[2:]], ROUNDING)
                 and d["base"] == [int(v / d["scale"] + 0.5) for v in d["size"]])
 
@@ -568,6 +584,11 @@ class LayoutReader:
         """Bảng thuộc tính đang hiện lúc này. Đo lại cửa sổ mỗi lần: đổi cỡ hay dời cửa sổ thì khung mới vẫn đúng."""
         self._pos = geometry(self.hwnd)
         return self.snapshot().panels()
+
+    def artifact_open(self):
+        """Bảng Đúc lại Thần Khí có đang mở không. Đo lại cửa sổ mỗi lần hỏi."""
+        self._pos = geometry(self.hwnd)
+        return bool(self.snapshot().shown("artifact"))
 
     def frames(self, targets, wait, *, cover=False, timeout=2.0):
         """Khung của các target, giống hệt nhau qua hai bản chụp liên tiếp. Hết giờ thì dừng kèm lý do cuối."""

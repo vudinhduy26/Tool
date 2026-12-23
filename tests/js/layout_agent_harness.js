@@ -52,7 +52,7 @@ function dialog(d, manager) {
   const p = Number(d.id);
   let host = 0;
   if (d.parent) { host = alloc(0x200); set(host, { 0x10: Number(d.parent), 0x84: d.host[0], 0x88: d.host[1] }); }
-  set(p, { 0: BASE + (d.kind ? profile.classes[d.kind][0] : 0x999000), 0x10: +d.hit, 0x34: d.owner ? manager : 1,
+  set(p, { 0: BASE + (profile.classes[d.kind] ? profile.classes[d.kind][0] : 0x999000), 0x10: +d.hit, 0x34: d.owner ? manager : 1,
     0x38: host, 0x4c: name(d.name), 0x80: d.layer ? 1 : 0, 0x94: 1, 0x98: d.scale, 0x9c: d.pos[0], 0xa0: d.pos[1],
     0xa4: d.size[0], 0xa8: d.size[1], 0xac: d.base[0], 0xb0: d.base[1], 0x1c4: d.image ? 1 : 0,
     0x24c: chain(d.controls.map(c => control(c, p)).reverse(), 8, 4) });

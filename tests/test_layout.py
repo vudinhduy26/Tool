@@ -554,6 +554,7 @@ class AgentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         scene = Scene(popup=True)
+        scene.add("forge", "Win_EquipServ_Main", (0, 0))  # Agent nhận loại hộp này bằng tên.
         scene.add(None, "Win_Top", (5, 5), size=(20, 20), top=True)
         for i, dialog in enumerate(d for d in scene.dialogs if not d["kind"]):
             dialog["controls"] = [scene.control(dialog, i, "Btn_Khac", (1, 1, 8, 8))]

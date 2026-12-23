@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from frida_session import SHARED
+from layout_source import ARTIFACT_CONFIRM, ARTIFACT_ITEM
 from quantity_source import StopProbe
 from tooltip_text import (SKILL_LINE_RE, STAT_LINE_RE, TooltipTextReader, clean_text, records_for_log,
                           tooltip_log_lines)
@@ -240,6 +241,18 @@ class FridaTabReader:
 
     def panels(self, hwnd: int):
         """Bảng thuộc tính game đang vẽ: danh sách Panel (rỗng = không có bảng), None = không hỏi được game."""
+        return self._ask(hwnd, lambda layout: layout.panels())
+
+    def artifact_points(self, hwnd: int, wait):
+        """Khung nút Đúc lại và ô vũ khí theo game; None nếu bảng Thần Khí không mở hoặc không hỏi được game.
+
+        Bảng đang mở mà không xác minh được nút thì ném StopProbe: người gọi phải dừng, không dùng điểm đã lưu.
+        """
+        if not self._ask(hwnd, lambda layout: layout.artifact_open()):
+            return None
+        return tuple(self._layout.frames([ARTIFACT_CONFIRM, ARTIFACT_ITEM], wait, cover=True))
+
+    def _ask(self, hwnd, question):
         reader = self._reader
         if reader is None or not reader.attached or not hasattr(reader, "layout_reader"):
             return None
@@ -255,11 +268,11 @@ class FridaTabReader:
         if self._layout is None:
             return None
         try:
-            return self._layout.panels()  # Có thể kèm bảng so sánh (compare=True).
+            return question(self._layout)
         except Exception as exc:
             if str(exc) not in self._panel_notes:
                 self._panel_notes.add(str(exc))
-                self._log(f"[Frida {self.tab}] chưa đọc được bảng thuộc tính: {exc}")
+                self._log(f"[Frida {self.tab}] chưa đọc được giao diện game: {exc}")
             if not isinstance(exc, StopProbe):
                 self._close_layout()
                 self._layout_pid = reader.pid
