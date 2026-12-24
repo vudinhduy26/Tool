@@ -20,7 +20,9 @@ HELP = """8. Goi nay danh cho may moi:
      Shop J roi bam 'Nhan mon Shop J + De Vuong'; sau do moi bo tick Chi quet thu.
    - Vu Khi: mo bang Duc lai Than Khi co vu khi trong o thi khong can chon nut va diem re. Bang khac thi van phai chon tay.
    - Doi co cua so game sau khi chon tay thi tool bao chon lai, khong tu doan.
-   - Co loi: gui ca thu muc logs va crash.log (neu co).
+   - Lan dau tren may moi: mo Tui B, hai Tui De Vuong, Shop J, bang Duc lai Than Khi co vu khi trong o, dua chuot ra
+     ngoai game roi bam 'Do may nay'. Doi man hinh, DPI hoac co cua so game thi do lai; quen do thi tool chi nhac.
+   - Co loi: bam 'Do may nay' roi 'Tao file gui ve', gui file TNGH-GuiVe-....zip nam canh tool.
 """
 
 

@@ -266,6 +266,16 @@ class FridaTabReader:
             return None
         return tuple(self._layout.frames([ARTIFACT_CONFIRM, ARTIFACT_ITEM], wait, cover=True))
 
+    def named_points(self, hwnd: int, names, wait):
+        """Khung (nút, ô vũ khí) của bảng đã đo, tìm theo tên lúc này. None: bảng không mở hoặc không hỏi được game.
+
+        Bảng đang mở mà không xác minh được thì ném StopProbe như artifact_points.
+        """
+        dialog, button, item = names
+        if not self._ask(hwnd, lambda layout: layout.table_open(dialog)):
+            return None
+        return tuple(self._layout.named_frames([(dialog, button), (dialog, item)], wait))
+
     def _ask(self, hwnd, question):
         reader = self._reader
         if reader is None or not reader.attached or not hasattr(reader, "layout_reader"):

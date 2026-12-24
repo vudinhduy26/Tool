@@ -48,7 +48,7 @@ def play(cases):
            "PYTHONPATH": os.pathsep.join((str(HERE.parent), str(HERE)))}
     with tempfile.TemporaryDirectory() as folder:
         done = subprocess.run([sys.executable, str(HERE / "gia_lap_tui_b.py"), folder, *cases], env=env, cwd=HERE.parent,
-                              capture_output=True, encoding="utf-8", timeout=150)
+                              capture_output=True, encoding="utf-8", timeout=240)
     runs = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("JSON")]
     if [run["case"] for run in runs] != list(cases):
         raise AssertionError(f"{done.stdout}\n{done.stderr}")

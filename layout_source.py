@@ -307,6 +307,15 @@ class Target(NamedTuple):
         return f"{'ô SL' if self.control == 'Edt_InputNum' else 'nút'} {self.control} của {title}"
 
 
+class Named(NamedTuple):
+    """Control của bảng tool chưa đối chiếu bố cục, gọi theo tên trong game."""
+    dialog: str
+    control: str
+
+    def __str__(self):
+        return f"{self.control} của {self.dialog}"
+
+
 def bag_cell(index):
     return Target("bag", CELL_NAMES[index])
 
@@ -570,7 +579,10 @@ class Snapshot:
 
     def cover(self, target):
         """Tên thứ sẽ nhận cú click thay cho control này, hoặc None. Tooltip không nằm trong danh sách hộp."""
-        d, c = self.control(target)
+        return self.covered(*self.control(target))
+
+    def covered(self, d, c):
+        """Như cover() cho một control bất kỳ; hộp lạ thì cần bản chụp full để có control của các hộp nằm trên."""
         x = d["pos"][0] + c["rect"][0] + c["rect"][2] / 2
         y = d["pos"][1] + c["rect"][1] + c["rect"][3] / 2
         for other in self.dialogs:
@@ -584,13 +596,32 @@ class Snapshot:
             if other["image"] or any(self._takes(other, k, x, y) for k in other.get("controls", ())):
                 return f"hộp {other['name'] or other['id']}"
         if not d["hit"]:
-            return f"{TITLES[target.kind]} đang khóa chuột"
+            return f"{TITLES.get(d['kind'], d['name'])} đang khóa chuột"
         for other in d["controls"]:
             if other is c:
                 break
             if other["name"] != DRAG_COPY and self._takes(d, other, x, y):
                 return f"control {other['name'] or other['id']}"
         return "chế độ cho chuột đi xuyên qua" if c["through"] else None
+
+    def named(self, dialog, control):
+        """(hộp, control) theo đúng tên trong game, chỉ khi hiện đúng một. Dùng cho bảng tool chưa đối chiếu bố cục."""
+        found = [(d, c) for d in self.dialogs if d["name"] == dialog and d["layer"]
+                 for c in d.get("controls", ()) if c["name"] == control and c["shown"] and c["mine"]]
+        if len(found) != 1:
+            raise StopProbe(f"Thấy {len(found)} control {control} trong {dialog}, cần đúng 1.")
+        return found[0]
+
+    def at(self, point):
+        """(hộp, control) nằm trên cùng tại điểm px màn hình này; control None: chỉ trúng nền hộp. Cần bản chụp full."""
+        for d in self.dialogs:
+            if not d["layer"] or not d["hit"] or not self.dialog_frame(d).contains(point):
+                continue
+            hit = next((c for c in d.get("controls", ()) if c["shown"] and not c["through"] and self._screen(
+                d["pos"][0] + c["rect"][0], d["pos"][1] + c["rect"][1], *c["rect"][2:]).contains(point)), None)
+            if hit or d["image"]:
+                return d, hit
+        return None, None
 
     @staticmethod
     def _takes(d, c, x, y):
@@ -699,14 +730,29 @@ class LayoutReader:
         self._pos = geometry(self.hwnd)
         return bool(self.snapshot().shown("artifact"))
 
+    def table_open(self, name):
+        """Hộp tên này có đang hiện không, kể cả hộp chưa đối chiếu bố cục."""
+        self._pos = geometry(self.hwnd)
+        return any(d["name"] == name and d["layer"] for d in self.snapshot().dialogs)
+
     def frames(self, targets, wait, *, cover=False, timeout=2.0):
         """Khung của các target, giống hệt nhau qua hai bản chụp liên tiếp. Hết giờ thì dừng kèm lý do cuối."""
+        return self._steady(targets, wait, timeout, lambda snap, t: snap.frame(t),
+                            lambda snap, t: snap.cover(t) if cover else None)
+
+    def named_frames(self, names, wait, *, timeout=2.0):
+        """Như frames() nhưng tìm theo (tên hộp, tên control) đã ghi trong lần đo máy; luôn kiểm bị che."""
+        self._pos = geometry(self.hwnd)
+        return self._steady([Named(*n) for n in names], wait, timeout, lambda snap, n: snap.control_frame(*snap.named(*n)),
+                            lambda snap, n: snap.covered(*snap.named(*n)), full=True)
+
+    def _steady(self, targets, wait, timeout, locate, cover, *, full=False):
         previous, reason = None, "Vị trí chưa đứng yên."
         for _ in range(max(2, round(timeout / self.INTERVAL_S))):
-            snap = self.snapshot()
+            snap = self.snapshot(full)
             try:
-                current = [snap.frame(t) for t in targets]
-                covers = [(t, by) for t in targets if cover and (by := snap.cover(t))]
+                current = [locate(snap, t) for t in targets]
+                covers = [(t, by) for t in targets if (by := cover(snap, t))]
                 if covers:
                     raise StopProbe(f"{covers[0][0]} đang bị {covers[0][1]} che.")
             except StopProbe as exc:

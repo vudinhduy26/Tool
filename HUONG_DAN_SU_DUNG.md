@@ -33,6 +33,19 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 > **Thanh công cụ trên cùng:**
 > - **`🧲 Căn giữa game`**: Đưa cửa sổ game `xajh.exe` về chính giữa màn hình hiện tại.
 > - **`📌 Lưu vị trí game`**: Lưu lại kích thước/vị trí cửa sổ game hiện tại nếu muốn.
+> - **`Đo máy này`**: Đo một lần các thông số riêng của máy, xem mục 2b.
+
+### 2b. Đo máy này
+
+1. Mở Túi B, hai Túi Đế Vương, Shop J và bảng Đúc lại Thần Khí có vũ khí trong ô. Đưa chuột thật ra ngoài cửa sổ game.
+2. Bấm **`Đo máy này`**. Tool gắn Frida để hỏi vị trí và rê ảo vài món. Tool **không click, không gõ phím**, xong trong khoảng một phút. Muốn dừng thì bấm `ESC`.
+3. Mỗi mục báo **ĐẠT**, **KHÔNG ĐẠT** hoặc **CHƯA MỞ BẢNG**, kèm cách xử lý.
+4. Cần gửi về thì bấm **`Tạo file gửi về`**: file zip cạnh tool có kết quả đo và logs, không có cấu hình bộ lọc và đã bỏ tên nhân vật.
+
+- Kết quả lưu ở `thong_so_may.json` cạnh tool. File chỉ dùng cho đúng máy, màn hình, DPI, cỡ khung game, tỷ lệ giao diện và bản game lúc đo. Khác đi thì tool bỏ qua file và nhắc đo lại.
+- Vị trí nút và ô lúc chạy vẫn luôn hỏi thẳng game. File đo chỉ dùng để bù độ lệch ảnh chụp, chờ bảng món lâu hơn trên máy chậm, và nhớ **tên** nút, ô ở bảng Vũ Khí phải chọn tay. Mọi bước kiểm trước khi bấm vẫn giữ nguyên.
+- F7, F9 chỉ **nhắc** khi chưa đo hoặc cấu hình đã đổi, không chặn chạy.
+- Tẩy vũ khí ở bảng khác Đúc lại Thần Khí: chọn nút và điểm rê ở tab Vũ Khí, để bảng đó mở có vũ khí trong ô rồi đo. Sau này đổi về cỡ cửa sổ đã đo thì không phải chọn lại.
 
 ---
 

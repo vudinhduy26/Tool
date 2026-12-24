@@ -9,6 +9,8 @@ bat_lai_database.bat
 setup_in_sandbox.bat
 logs/
 game_target.json
+thong_so_may.json
+TNGH-GuiVe-*.zip
 .venv-tngh/
 
 .venv-exe/

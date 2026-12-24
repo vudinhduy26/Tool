@@ -10,6 +10,7 @@ import statistics
 import time
 import tkinter as tk
 from contextlib import ExitStack, contextmanager
+import do_may
 import ui_layout as ui
 from tkinter import messagebox, scrolledtext, ttk
 from typing import Callable, Optional, Tuple
@@ -239,6 +240,7 @@ class BagFilterTab(ttk.Frame):
     _layout: Optional[layout.LayoutReader] = None
     _boards: Optional[layout.LayoutReader] = None  # Đọc bảng của món đang rê; None = bản game chưa được hỗ trợ.
     _board_proven = False  # Trong phiên này bảng đã khớp chuỗi Lua ít nhất một lần.
+    _panel_wait = None  # (bộ đọc, giây chờ bảng món theo lần đo máy)
     _unit = None  # ((bộ đọc, khung client), px cho một đơn vị giao diện)
     _located: Tuple = ()  # ((điểm, tên), ...) vừa kiểm bằng Frida, dùng cho đúng một lần bấm kế tiếp.
     _dpi_note = None
@@ -1107,6 +1109,25 @@ class BagFilterTab(ttk.Frame):
                 if max(abs(a - b) for a, b in zip(size, now)) > 1:
                     raise ValueError(size_changed(label, size, now))
 
+    @staticmethod
+    def may_start() -> bool:
+        """App thay bằng hàm của mình: đang đo máy thì False, còn lại luôn True (và có thể nhắc đo)."""
+        return True
+
+    def manual_problems(self) -> list[str]:
+        """Chỗ chọn tay ở cỡ khung game khác hiện tại, để 'Đo máy này' báo chọn lại. Không nêu tên món."""
+        c, located = self.config, layout_on(self.config)
+        try:
+            now = logical_size(self._resolve_game_hwnd(), self._game_geometry()[1][2:])
+        except ValueError:
+            return []
+        saved = [((POINT_LABELS.get(f) or REGION_LABELS[f]), c.picked_sizes.get(f)) for f in (*POINT_LABELS, *REGION_LABELS)
+                 if getattr(c, f) is not None and not (located and f in LOCATED_FIELDS)]
+        if not located:
+            saved += [(f"Món Shop J #{i}", item.picked) for i, item in enumerate(c.shop_items, 1)]
+        return [f"Túi B: {label} chọn ở cỡ {size[0]}x{size[1]}, giờ là {now[0]}x{now[1]}." for label, size in saved
+                if size and max(abs(a - b) for a, b in zip(size, now)) > 1]
+
     def _remember_size(self, before, client) -> None:
         """Ghi cỡ khung game cho những chỗ vừa chọn (khác với `before`)."""
         c = self.config
@@ -1572,7 +1593,15 @@ class BagFilterTab(ttk.Frame):
             self._dpi_note = note
             self._log_from_thread(f"[Túi B] {describe_game_dpi(hwnd, client)}"
                                   + (f" | giao diện game {unit:.3f} px/đơn vị, dùng ×{scale:.2f}" if unit else ""))
+            if unit and (text := do_may.scale_reminder(hwnd, unit)):
+                self._log_from_thread(f"[Đo máy] {text}")
         return scale
+
+    def _panel_wait_s(self) -> float:
+        """Máy chậm: chờ bảng món lâu hơn, theo thời gian đã đo của máy này. Chỉ có thể kéo dài, không rút ngắn."""
+        if self._panel_wait is None or self._panel_wait[0] is not self._boards:
+            self._panel_wait = self._boards, do_may.params(getattr(self._boards, "hwnd", 0)).panel_s
+        return self._panel_wait[1]
 
     def _ui_unit(self, client) -> Optional[float]:
         """Số px cho một đơn vị giao diện game, hỏi một lần cho mỗi phiên và cỡ cửa sổ."""
@@ -2329,6 +2358,7 @@ class BagFilterTab(ttk.Frame):
         if self._boards is None:
             return None
         start, mismatch = time.perf_counter(), None
+        limit = max(so.BOARD_WAIT_S, self._panel_wait_s())
         while True:
             try:
                 found = self._boards.snapshot().board_at(point)
@@ -2345,7 +2375,7 @@ class BagFilterTab(ttk.Frame):
                     self._board_proven = True
                     return lines, comparing
                 mismatch = None, comparing  # Bảng đúng ô nhưng chuỗi ghi được là của món khác: không nhận chuỗi.
-            if time.perf_counter() - start >= so.BOARD_WAIT_S or self._stop_event.wait(so.FRIDA_POLL_S):
+            if time.perf_counter() - start >= limit or self._stop_event.wait(so.FRIDA_POLL_S):
                 return mismatch
 
     def _with_layout(self, label: str, body: Callable[[], None]) -> Callable[[], None]:
@@ -3408,6 +3438,8 @@ class BagFilterTab(ttk.Frame):
             self._log("Chẩn đoán SL đã khóa F7. Chỉ dùng Thử nhập SL • Không mua.")
             return
         if self._running or (self._worker_thread and self._worker_thread.is_alive()):
+            return
+        if not self.may_start():
             return
         self.sync_ui_to_config()
         c = self.config

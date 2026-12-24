@@ -11,7 +11,9 @@ import traceback
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import replace
+import do_may
 import ui_layout as ui
+from do_may_ui import MeasureWindow
 from tkinter import messagebox, scrolledtext, ttk
 from typing import Optional
 import win32api
@@ -62,6 +64,7 @@ from win_input import (
     center_game_on_current_monitor,
     click_at,
     enable_dpi_awareness,
+    enable_thread_dpi_awareness,
     find_tngh_game_hwnd,
     find_window_by_title,
     foreground_region_problem,
@@ -119,6 +122,8 @@ WEAPON_MAX_RETARGETS = 10
 
 
 class AutoTayLuyenApp:
+    _reminded_unit = None  # Cỡ giao diện đã so với lần đo máy.
+
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Auto Tẩy Luyện Vũ Khí - TNGH" + (SCAN_ONLY_TITLE if SCAN_ONLY_FORCED else ""))
@@ -250,7 +255,23 @@ class AutoTayLuyenApp:
             command=self._on_save_game_window,
         )
 
-        items = (self.btn_game_target, self.btn_save_game_pos, self.btn_snap_game, admin)
+        self.btn_measure = tk.Button(
+            top,
+            text="Đo máy này",
+            bg="#0f766e",
+            fg="#ffffff",
+            activebackground="#115e59",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief=tk.FLAT,
+            padx=8,
+            pady=3,
+            command=self._open_measure,
+        )
+        self._measure: Optional[MeasureWindow] = None
+
+        # Xếp 3 cột thì hai nút dài nhất (Lưu vị trí game, Chạy lại với quyền Admin) chung một cột.
+        items = (self.btn_measure, self.btn_save_game_pos, self.btn_game_target, self.btn_snap_game, admin)
         top.columnconfigure(0, weight=1)
 
         def fit_banner(event=None):
@@ -260,7 +281,8 @@ class AutoTayLuyenApp:
                 brand.grid(row=0, column=0, sticky="w")
             else:
                 brand.grid_remove()
-            columns = 4 if needed <= available else 2
+            columns = next((n for n in (len(items), 3) if available >= sum(
+                max(item.winfo_reqwidth() + 6 for item in items[i::n]) for i in range(n))), 2)
             for i, item in enumerate(items):
                 item.grid(row=i // columns, column=i % columns + 1, padx=3, pady=1, sticky="ew")
 
@@ -283,6 +305,8 @@ class AutoTayLuyenApp:
             game_target=self.game_target,
         )
         notebook.add(self.tulinh_tab, text="Tứ Linh")
+        self.bag_tab.may_start = lambda: self._may_start(self.bag_tab._log)
+        self.tulinh_tab.may_start = lambda: self._may_start(self.tulinh_tab._log, remind=False)
 
         main = ttk.Frame(notebook, padding=8)
         notebook.add(main, text="Vũ Khí")
@@ -1051,7 +1075,7 @@ class AutoTayLuyenApp:
         except StopProbe as exc:
             raise ValueError(f"Bảng Đúc lại Thần Khí: {exc}") from exc
         if frames is None:
-            return None
+            return self._weapon_measured_points(cfg, hwnd, client)
         click, item = frames
         saved = cfg.click_reference_client
         if cfg.click_point and saved is not None and tuple(saved[2:]) == tuple(client[2:]):
@@ -1061,10 +1085,33 @@ class AutoTayLuyenApp:
                                  "Hãy đóng bảng đó, hoặc chọn lại nút")
         return click.center, item.center
 
+    def _weapon_measured_points(self, cfg: AppConfig, hwnd: int, client):
+        """(nút, ô vũ khí) của bảng phải chọn tay, khi điểm đã chọn không còn đúng cỡ cửa sổ này.
+
+        Lần đo máy chỉ cho TÊN nút và ô; vị trí vẫn hỏi game ngay lúc này, đứng yên và không bị che. None: chọn tay như cũ.
+        """
+        reference, size = cfg.click_reference_client, tuple(client[2:])
+        if (not cfg.click_point or cfg.weapon_hover_point is None  # Chưa từng chọn: không tự chọn thay.
+                or reference is not None and tuple(reference[2:]) == size
+                and tuple(cfg.weapon_hover_client_size or ()) == size):
+            return None
+        names = do_may.params(hwnd).weapon
+        if names is None:
+            return None
+        try:
+            frames = self._weapon_frida_reader().named_points(hwnd, names, time.sleep)
+        except StopProbe as exc:
+            raise ValueError(f"Bảng đã đo ở máy này: {exc}") from exc
+        return frames and (frames[0].center, frames[1].center)
+
     def _weapon_scale(self, hwnd: int) -> float:
         """Hệ số đưa ảnh bảng OPT về cỡ đã đo ngưỡng: theo cỡ giao diện hỏi từ game, không hỏi được thì theo DPI."""
         reader = getattr(self, "_frida_weapon", None)
         unit = reader.ui_unit(hwnd) if reader is not None else None
+        if isinstance(unit, float) and self._reminded_unit != unit:
+            self._reminded_unit = unit
+            if text := do_may.scale_reminder(hwnd, unit):
+                self.root.after(0, self._show_reminder, self._log, text)
         return interface_scale(unit) if isinstance(unit, float) else tooltip_scale(hwnd)
 
     @staticmethod
@@ -1632,6 +1679,8 @@ class AutoTayLuyenApp:
             return
         if self._running or self._weapon_testing or (self._worker_thread and self._worker_thread.is_alive()):
             return
+        if not self._may_start(self._log):
+            return
         self._offer_first_hover_mode()
         try:
             cfg = self._weapon_config_snapshot()
@@ -1767,7 +1816,7 @@ class AutoTayLuyenApp:
             game_click = getattr(self, "_weapon_game_click", None)
             point = game_click or self._weapon_click_point(cfg, client, hover)
             if game_click:
-                self._post_weapon_run(stop, self._log, f"Nút Đúc lại Thần Khí theo game: {point} px, ô vũ khí {hover} px.")
+                self._post_weapon_run(stop, self._log, f"Nút tẩy theo game: {point} px, ô vũ khí {hover} px.")
             previous = None
             while not stop.is_set():
                 reading = self._scan_weapon(cfg, target, stop, previous, wgc=wgc)
@@ -1806,7 +1855,7 @@ class AutoTayLuyenApp:
                                         require_foreground=wgc is None or cfg.click_mode != "background")
                 # Hỏi lại game ngay trước khi bấm: bảng đóng, nút dời hoặc bị che thì không bấm.
                 if game_click and self._weapon_game_points(cfg, hwnd, client) != (point, hover):
-                    raise ValueError("Bảng Đúc lại Thần Khí đã đóng hoặc đổi chỗ. Không bấm.")
+                    raise ValueError("Bảng Đúc lại Thần Khí (hoặc bảng đã đo) đã đóng hoặc đổi chỗ. Không bấm.")
                 if stop.is_set():
                     return
                 if cfg.effective_weapon_hover_mode == "virtual":
@@ -2017,6 +2066,8 @@ class AutoTayLuyenApp:
                     self._stop_event.set()
                     self.root.after(0, lambda: self.stop_auto("Đã dừng bằng phím tắt (F10)."))
             elif key == keyboard.Key.esc:
+                if self._measuring:
+                    self._measure.stop.set()
                 if self._weapon_testing:
                     self._weapon_test_stop.set()
                 if self._running:
@@ -2034,7 +2085,68 @@ class AutoTayLuyenApp:
     # ---------------- Chọn game (PID) khi mở nhiều cửa sổ xajh.exe ----------------
 
     def _any_tab_busy(self) -> bool:
-        return bool(self._running or self._weapon_testing or self.bag_tab.is_running or self.tulinh_tab.is_running)
+        return bool(self._running or self._weapon_testing or self.bag_tab.is_running or self.tulinh_tab.is_running
+                    or self._measuring)
+
+    # ---------------- Đo máy này ----------------
+
+    @property
+    def _measuring(self) -> bool:
+        window = getattr(self, "_measure", None)
+        return window is not None and window.running
+
+    def _open_measure(self) -> None:
+        """Đo thông số riêng của máy (do_may.py): chỉ đọc và rê ảo, không click, không gõ phím."""
+        if self._any_tab_busy():
+            messagebox.showwarning("Đang chạy", "Hãy dừng mọi tab đang chạy hoặc thử trước khi đo máy.")
+            return
+        if self._measure is not None and self._measure.win.winfo_exists():
+            self._measure.win.lift()
+        else:
+            self._measure = MeasureWindow(self.root, self._measure_target, self._manual_points, self._log,
+                                          lambda: self.btn_measure.configure(text="Đo máy này", bg="#0f766e"))
+        self._measure.start()
+
+    def _measure_target(self) -> tuple[int, int]:
+        hwnd = self.game_target.resolve_hwnd()
+        if not is_tngh_game_window(hwnd):
+            raise ValueError(f"Không thấy cửa sổ game ({self.game_target.describe()}). Hãy mở game rồi bấm Đo lại.")
+        return hwnd, window_pid(hwnd)
+
+    def _manual_points(self, hwnd: int) -> dict:
+        """Điểm chọn tay còn dùng được ở cỡ cửa sổ này, theo px client, để lần đo hỏi game xem trúng nút nào."""
+        client, c, out = get_client_screen_rect(hwnd), self.config, {"loi": self.bag_tab.manual_problems()}
+        if client is None:
+            return out
+        reference = c.click_reference_client
+        if c.click_point and reference is not None and tuple(reference[2:]) == tuple(client[2:]):
+            out["nut"] = c.click_point[0] - reference[0], c.click_point[1] - reference[1]
+        if c.weapon_hover_point and tuple(c.weapon_hover_client_size or ()) == tuple(client[2:]):
+            out["o"] = tuple(c.weapon_hover_point)
+        return out
+
+    def _may_start(self, log, *, remind: bool = True) -> bool:
+        """Đang đo máy thì không cho chạy. Ngoài ra luôn cho chạy; chưa đo hoặc cấu hình đã đổi thì chỉ nhắc."""
+        if self._measuring:
+            log("Đang đo máy: chờ xong hoặc bấm ESC để dừng đo rồi mới chạy.")
+            return False
+        if remind:
+            threading.Thread(target=self._remind_measure, args=(log,), daemon=True).start()
+        return True
+
+    def _remind_measure(self, log) -> None:
+        try:
+            enable_thread_dpi_awareness()
+            hwnd = self.game_target.resolve_hwnd()
+            if hwnd and (text := do_may.reminder(hwnd)):
+                self.root.after(0, self._show_reminder, log, text)
+        except Exception:
+            pass  # Chỉ là lời nhắc: không được ảnh hưởng lượt chạy.
+
+    def _show_reminder(self, log, text: str) -> None:
+        log(f"[Đo máy] {text}")
+        self.btn_measure.configure(text="⚠ Đo máy này", bg="#b45309")
+        self._fit_banner()
 
     def _refresh_game_target_button(self) -> None:
         target = self.game_target
@@ -2191,6 +2303,9 @@ class AutoTayLuyenApp:
     def _on_close(self) -> None:
         self._stop_event.set()
         self._weapon_test_stop.set()
+        if self._measuring:
+            self._measure.stop.set()
+            self._measure.thread.join(3)  # Cho luồng đo gỡ hook khỏi game.
         self._running = False
         for tab in (self.bag_tab, self.tulinh_tab):
             try:

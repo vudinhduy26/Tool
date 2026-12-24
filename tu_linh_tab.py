@@ -1642,12 +1642,17 @@ class TuLinhTab(ttk.Frame):
             self.root.after(0, lambda nm=self._active_item_name(): self.lbl_status.configure(text=f"ĐANG TẨY {nm.upper()}... (F6/ESC dừng)", foreground="#15803d"))
         return True
 
+    @staticmethod
+    def may_start() -> bool:
+        """App thay bằng hàm của mình: đang đo máy thì False."""
+        return True
+
     def start_auto(self) -> None:
         if SCAN_ONLY_FORCED:
             self._log("Bản QUÉT THỬ: không chạy Rèn lại (chỉ đọc). Chọn món rồi bấm 'Test đọc' để đọc bằng Frida "
                       "và xem kết luận dự kiến.")
             return
-        if self._running:
+        if self._running or not self.may_start():
             return
         self.sync_ui_to_config()
         c = self.config

@@ -31,7 +31,7 @@ class PackageTests(unittest.TestCase):
             (folder / "bag_config.json").write_bytes(z.read("TNGH-Tool/bag_config.json"))
         for word in ("TNGH-Thu", "66B", "Nhen", "--thu", "de len thu muc cu"):
             self.assertNotIn(word, text)
-        for word in ("--kiem-tra-doc", "--self-test", "thu muc MOI"):
+        for word in ("--kiem-tra-doc", "--self-test", "thu muc MOI", "Do may nay", "Tao file gui ve"):
             self.assertIn(word, text)
         c = BagFilterConfig.load(folder / "bag_config.json")
         self.assertEqual((c.auto_buy_enabled, c.scan_only, c.frida_layout_mode, c.auto_arrange_windows), (False, True, True, False))

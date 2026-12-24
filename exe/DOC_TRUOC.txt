@@ -3,7 +3,7 @@ TNGH-Tool ban EXE (Windows 10/11 64-bit, khong can cai Python)
 1. Giai nen ca thu muc TNGH-Tool ra mot cho ghi duoc (vi du D:\TNGH-Tool). Khong chay truc tiep trong file ZIP.
 2. Mo TNGH-Tool.exe. Tool tu xin quyen Admin giong ChayTool.bat de Frida gan duoc vao game.
    Neu khong muon Admin: chay "TNGH-Tool.exe --no-admin" (che do chuot ngam co the khong gan duoc game).
-3. config.json, bag_config.json, tu_linh_config.json, game_target.json, window_layout.json,
+3. config.json, bag_config.json, tu_linh_config.json, game_target.json, window_layout.json, thong_so_may.json,
    thu muc logs, matches, templates va crash.log duoc tao canh TNGH-Tool.exe.
 4. Cap nhat ban moi: thoat tool, giai nen ban moi de len thu muc cu. Goi ZIP khong chua file cau hinh
    nen cau hinh va anh mau cua ban duoc giu nguyen.
@@ -14,6 +14,9 @@ TNGH-Tool ban EXE (Windows 10/11 64-bit, khong can cai Python)
    khoang mot phut): tat tool, mo bang Duc lai Than Khi co vu khi trong o va mo tui, dua chuot ra ngoai game, roi mo
    PowerShell bang quyen Admin va chay:  .\TNGH-Tool.exe --kiem-tra-doc <PID cua xajh.exe>
    Ket qua: logs\KiemTraDoc\<gio chay>\ketqua.txt. Lenh nay khong tu xin quyen Admin.
+   Cach de hon: bam nut 'Do may nay' tren dau tool. Tool do man hinh, DPI, khung game, anh chup, moi nut va o dang mo (chi
+   doc va re ao, khong click, khong go phim, khoang mot phut), bao DAT, KHONG DAT hoac CHUA MO BANG kem cach xu ly.
+   Bam 'Tao file gui ve' de co file zip gom ket qua do va logs, khong kem cau hinh bo loc.
 8. Chay thu THAT co gioi han tab Vu Khi (chi nhan vat Nhen, toi da 3 lan bam Duc lai, khong mua/huy/chuyen mon):
    tat tool, mo bang Duc lai Than Khi co vu khi trong o, dua chuot ra ngoai game, mo PowerShell bang quyen Admin:
    .\TNGH-Thu.exe --thu vu-khi --pid <PID> --nhan-vat '<ten>' --cau-hinh '<thu muc tool chinh>'

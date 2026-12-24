@@ -115,7 +115,7 @@ def _usable_frame(timestamp: int, newer_than: int, now: int) -> bool:
 
 class WgcWindowCapture:
     def __init__(self, hwnd, geometry, closed, pool, software_bitmap, buffer_type, async_started,
-                 resize_pool=None, pool_size=None):
+                 resize_pool=None, pool_size=None, offset=(0, 0)):
         self.hwnd = hwnd
         self.geometry = geometry
         self._closed = closed
@@ -126,6 +126,7 @@ class WgcWindowCapture:
         self._last_timestamp = 0
         self._resize_pool = resize_pool
         self._pool_size = pool_size
+        self._offset = offset  # Ảnh lệch bao nhiêu px so với vị trí thật, theo lần đo máy này.
         self._noted = False
         self._content = self._surface = None
 
@@ -217,7 +218,9 @@ class WgcWindowCapture:
                 content = frame.content_size
                 size = self._content = content.width, content.height
                 try:
-                    box = _crop_box(self.geometry, size, bounds)
+                    left, top, right, bottom = _crop_box(self.geometry, size, bounds)
+                    dx, dy = self._offset
+                    box = left + dx, top + dy, right + dx, bottom + dy
                     image = self._read_bitmap(frame, size, box, stop, deadline)
                 except _FrameSizeChanged as exc:
                     # Khung cửa sổ vẫn đúng (_crop_box vừa kiểm) nhưng cửa sổ đã lớn hơn lúc tạo bộ đệm.
@@ -250,8 +253,11 @@ class WgcWindowCapture:
 
 
 @contextmanager
-def open_wgc_window(hwnd: int, client: Rect | None = None):
-    """Capture a single HWND on the calling worker thread using physical pixels."""
+def open_wgc_window(hwnd: int, client: Rect | None = None, *, offset: tuple[int, int] | None = None):
+    """Capture a single HWND on the calling worker thread using physical pixels.
+
+    offset=None: dùng độ lệch ảnh đã đo của máy này (do_may.py), chỉ khi cấu hình còn khớp; không có thì 0.
+    """
     if sys.version_info < (3, 11) or sys.getwindowsversion().build < 19041:
         raise WgcCaptureError("WGC cần Python 3.11 trở lên và Windows 10 phiên bản 2004 trở lên.")
     try:
@@ -278,6 +284,11 @@ def open_wgc_window(hwnd: int, client: Rect | None = None):
         geometry = _geometry(hwnd)
         if client is not None and not _matches_client(hwnd, client, geometry.client):
             raise WgcCaptureError("WGC: khung client đã đổi hoặc tọa độ OCR không cùng tỷ lệ DPI.")
+        if offset is None:
+            from do_may import params
+            offset = params(hwnd).offset
+            if offset != (0, 0):
+                write_log("wgc", f"Bù độ lệch ảnh {offset} px theo lần đo máy này.")
         init_apartment(ApartmentType.MULTI_THREADED)
         resources.callback(uninit_apartment)
         if not GraphicsCaptureSession.is_supported():
@@ -301,7 +312,7 @@ def open_wgc_window(hwnd: int, client: Rect | None = None):
         resources.callback(session.close)
         session.is_cursor_capture_enabled = False
         capture = WgcWindowCapture(hwnd, geometry, closed, pool, SoftwareBitmap, Buffer, AsyncStatus.STARTED,
-                                   resize_pool, (item.size.width, item.size.height))
+                                   resize_pool, (item.size.width, item.size.height), offset)
         capture.verify()
         session.start_capture()
         yield capture

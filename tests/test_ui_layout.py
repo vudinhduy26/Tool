@@ -1,11 +1,15 @@
 """Real Tk widgets, no OCR threads, game, hotkeys, input or configuration writes."""
+import threading
+import time
 import tkinter as tk
 import unittest
 from contextlib import ExitStack
+from pathlib import Path
 from tkinter import ttk
 from unittest.mock import patch
 
 import app
+import do_may
 from bag_config import BagFilterConfig
 from tu_linh_tab import TuLinhConfig
 
@@ -36,14 +40,22 @@ class InterfaceTests(unittest.TestCase):
         self.notebook = self.bag.master
         self.root.update()
 
+    def resize(self, size):
+        """Đổi cỡ rồi chờ Windows báo xong: máy đang chạy nhiều test thì một lần update() chưa chắc đủ."""
+        self.root.geometry(size)
+        width, end, same, before = int(size.split("x")[0]), time.monotonic() + 5, 0, None
+        while same < 2 and time.monotonic() < end:
+            self.root.update()
+            now = [(w.winfo_width(), w.winfo_height(), w.winfo_ismapped()) for w in (self.root, *descendants(self.root))]
+            same, before = same + 1 if self.root.winfo_width() == width and now == before else 0, now
+
     def test_resize_and_scroll_all_pages(self):
         for index, owner in enumerate((self.bag, self.tool.tulinh_tab, self.tool)):
             self.notebook.select(index)
             layout = owner.workspace
             for geometry, wide in (("760x600", False), ("1366x768", True), ("560x520", False)):
                 with self.subTest(index=index, geometry=geometry):
-                    self.root.geometry(geometry)
-                    self.root.update()
+                    self.resize(geometry)
                     self.assertEqual(layout.wide, wide)
                     self.assertGreater(layout.canvas.winfo_height(), 60)
                     self.assertGreaterEqual(owner.btn_stop.winfo_width(), owner.btn_stop.winfo_reqwidth())
@@ -70,8 +82,7 @@ class InterfaceTests(unittest.TestCase):
                            and str(w.cget("text")).startswith("+    ")]:
                 button.invoke()
             for size in ("1180x668", "900x668"):
-                self.root.geometry(size)
-                self.root.update()
+                self.resize(size)
                 view, body = space.canvas, space.body
                 self.assertGreater(view.winfo_height(), 150)
                 for fixed in (owner.btn_start, owner.btn_stop, owner.lbl_status):
@@ -96,6 +107,80 @@ class InterfaceTests(unittest.TestCase):
                 view.yview_moveto(0)
                 view.xview_moveto(0)
 
+    def test_measure_button_and_window_fit_every_screen(self):
+        """Nút 'Đo máy này' và các nút đầu trang thấy đủ ở mọi bề ngang; cửa sổ đo dùng được ở 1366x768."""
+        tool = self.tool
+        buttons = tool.btn_measure, tool.btn_game_target, tool.btn_save_game_pos, tool.btn_snap_game
+        for text in ("Đo máy này", "⚠ Đo máy này"):
+            tool.btn_measure.configure(text=text)
+            for size in ("1180x668", "900x668", "560x520"):
+                self.resize(size)
+                tool._fit_banner()
+                self.root.update()
+                for button in buttons:
+                    with self.subTest(size=size, button=button.cget("text")):
+                        self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                        self.assertGreaterEqual(button.winfo_rootx(), self.root.winfo_rootx())
+                        self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                             self.root.winfo_rootx() + self.root.winfo_width())
+        release, seen = threading.Event(), {}
+
+        class Measure:
+            def __init__(self, hwnd, pid, folder, stop, *, manual, log, progress):
+                seen.update(hwnd=hwnd, pid=pid, manual=manual, stop=stop)
+                self.progress = progress
+
+            def run(self):
+                rows = [{"muc": title, "ket_qua": verdict, "chi_tiet": "chi tiết dài " * 12, "cach_xu_ly": "làm thế này"}
+                        for title, verdict in zip(do_may.TITLES.values(), (do_may.PASS, do_may.FAIL, do_may.CLOSED) * 9)]
+                self.progress(rows[:3])
+                release.wait(10)
+                return {"nhan_dang": {"dpi": 96}, "ma": "abc", "giay": 3, "do_dang": "", "muc": rows}
+
+        def pump(ready):
+            end = time.monotonic() + 10
+            while not ready() and time.monotonic() < end:
+                self.root.after(20, self.root.quit)
+                self.root.mainloop()  # Luồng đo chỉ gửi việc về được khi vòng lặp chính đang chạy.
+            self.assertTrue(ready())
+        with patch.object(do_may, "Measure", Measure), patch.object(do_may, "save_profile") as save, \
+                patch.object(tool, "_measure_target", return_value=(5, 6)), patch.object(tool, "_log"), \
+                patch.object(app, "get_client_screen_rect", return_value=None):
+            tool.btn_measure.invoke()
+            window = tool._measure
+            pump(lambda: "chi tiết" in window.text.get("1.0", "end"))
+            self.assertTrue(tool._any_tab_busy())
+            with patch.object(self.bag, "_log") as log, patch.object(tool.tulinh_tab, "_log") as other:
+                self.bag.start_auto()   # F7, F5 và F9 trong lúc đo: không chạy.
+                tool.tulinh_tab.start_auto()
+                tool.start_auto()
+                self.assertIn("Đang đo máy", log.call_args.args[0] + other.call_args.args[0])
+            self.assertFalse(self.bag.is_running or tool._running or tool.tulinh_tab.is_running)
+            for size in ("980x640", "560x380"):
+                window.win.geometry(size)
+                self.root.update()
+                for button in (window.btn_again, window.btn_stop, window.btn_zip, window.btn_close):
+                    self.assertLessEqual(button.winfo_rooty() + button.winfo_height(),
+                                         window.win.winfo_rooty() + window.win.winfo_height())
+                    self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                         window.win.winfo_rootx() + window.win.winfo_width())
+                self.assertGreater(window.text.winfo_height(), 100)
+            window.btn_stop.invoke()
+            self.assertTrue(seen["stop"].is_set())
+            release.set()
+            pump(lambda: not window.running and "Đã lưu" in window.status.cget("text"))
+            save.assert_called_once()
+            self.assertEqual((seen["hwnd"], seen["pid"], seen["manual"]), (5, 6, {"loi": []}))
+            self.assertFalse(tool._any_tab_busy())
+            with patch.object(do_may, "make_package", return_value=Path("C:/x/TNGH-GuiVe-1.zip")), \
+                    patch.object(type(window), "reveal") as reveal:
+                window.btn_zip.invoke()
+                reveal.assert_called_once()
+            window.close()
+            tool.btn_measure.invoke()  # Mở lại được sau khi đóng.
+            pump(lambda: not tool._measure.running)
+            tool._measure.close()
+
     def test_run_mode_is_shown_next_to_the_start_button(self):
         bag = self.bag
         bag.var_scan_only.set(True)
@@ -108,13 +193,11 @@ class InterfaceTests(unittest.TestCase):
         self.assertNotEqual(bag.lbl_mode.cget("bg"), scan_colour)
         bag.var_auto_buy.set(False)
         self.assertNotIn("MUA", bag.lbl_mode.cget("text"))
-        self.root.geometry("560x520")
-        self.root.update()
+        self.resize("560x520")
         self.assertTrue(bag.lbl_mode.winfo_viewable())
 
     def test_wheel_over_quantity_does_not_change_order(self):
-        self.root.geometry("760x600")
-        self.root.update()
+        self.resize("760x600")
         qty = self.bag.var_buy_qty
         field = next(w for w in descendants(self.bag) if isinstance(w, ttk.Spinbox)
                      and str(w.cget("textvariable")) == str(qty))
