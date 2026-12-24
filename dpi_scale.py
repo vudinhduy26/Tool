@@ -124,6 +124,26 @@ def measure_game_dpi(hwnd: int) -> GameDpi | None:
         return None
 
 
+def logical_size(hwnd: int | None, size) -> tuple[int, int]:
+    """Cỡ khung theo cách game thấy: chuyển game sang màn có DPI khác thì cỡ này không đổi."""
+    dpi = measure_game_dpi(hwnd) if hwnd else None
+    ratio = dpi.monitor_dpi / dpi.window_dpi if dpi is not None and dpi.awareness != 2 and dpi.window_dpi else 1.0
+    return round(size[0] / ratio), round(size[1] / ratio)
+
+
+# Cỡ giao diện khi đo mọi ngưỡng pixel: khung 1067x600 theo game (tỷ lệ 600/768), màn 150%.
+REFERENCE_UNIT = 600 / 768 * 1.5
+
+
+def interface_scale(unit: float) -> float:
+    """Hệ số chuẩn hóa ảnh theo cỡ giao diện thật (`unit`: px cho một đơn vị giao diện, hỏi từ game).
+
+    Chữ và ô của game co theo cỡ cửa sổ, nên chỉ nhìn DPI thì máy có màn hình khác vẫn sai cỡ.
+    """
+    scale = REFERENCE_UNIT / unit
+    return 1.0 if abs(scale - 1.0) < 0.02 else min(MAX_SCALE, max(MIN_SCALE, scale))
+
+
 def tooltip_scale(hwnd: int | None) -> float:
     dpi = measure_game_dpi(hwnd) if hwnd else None
     return dpi.tooltip_scale if dpi is not None else 1.0

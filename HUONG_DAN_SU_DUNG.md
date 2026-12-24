@@ -96,8 +96,14 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 ## 5. Hướng dẫn Tab 3: Tẩy Luyện Vũ Khí (`F9` / `F10`)
 
 1. Bấm **`Làm mới`** ở ô **`Cửa sổ game:`** và chọn đúng cửa sổ `LouLx Game - VN - ...`.
-2. Bấm **`Chọn điểm`** cho **`Nút Tẩy Luyện`** và **`Chọn vùng`** kéo bọc vùng hiển thị dòng thuộc tính vũ khí.
+2. Bấm **`Chọn điểm`** cho **`Nút Tẩy Luyện`** và **`Chọn điểm rê`** ở giữa biểu tượng vũ khí. Không bắt buộc vẽ vùng OPT.
+   - Với bản game đã hỗ trợ, tool hỏi thẳng game khung bảng thuộc tính mỗi lần đọc. Bản game khác thì tool tự tìm khối OPT trên ảnh. Log ghi SHA-256 của bản game đang chạy.
+   - Khi game hiện thêm bảng so sánh với đồ đang mặc, tool chỉ lấy bảng của món đang rê. Bản game chưa hỗ trợ thì không phân biệt được hai bảng: tab Vũ Khí dừng và báo rõ, không đoán.
+   - Chỉ khi hai cách trên không được mới cần **`Vẽ vùng`**: tool rê cho bảng hiện ra, chụp khung game, bạn kéo khung quanh bảng, xem phần cắt và các dòng OPT rồi mới lưu. Vùng cắt mất chữ thì không lưu được.
+   - Khi bảng **Nâng cấp trang bị > Thần Khí > Đúc lại** đang mở, tool lấy nút Đúc lại và ô vũ khí từ game nên không cần chọn điểm và không phụ thuộc cỡ cửa sổ. Trước mỗi lần bấm tool hỏi lại game: bảng đóng, đổi chỗ hoặc nút bị che thì dừng, không bấm. Nếu bạn đã chọn một nút khác ở đúng cỡ cửa sổ này thì tool cũng dừng để hỏi lại.
+   - Đổi kích thước cửa sổ game thì phải chọn lại nút, điểm rê và vùng đã vẽ. Tool dừng và báo, không tự đoán. Chỉ dời cửa sổ thì không cần.
 3. Bấm **`Test đọc`** để kiểm tra độ chính xác.
+   - Máy mới: tool hỏi có bật **Rê ảo** không. Nên chọn **Yes** nếu chấp nhận rủi ro gắn Frida. Chọn **No** (Rê ngầm) thì khi chạy phải để chuột thật **ngoài** cửa sổ game.
 4. Cài điều kiện dòng mong muốn ở Mục 2 → bấm **`BẮT ĐẦU (F9)`** (`F10` hoặc `ESC` để dừng).
 
 ---

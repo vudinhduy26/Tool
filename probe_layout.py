@@ -26,9 +26,12 @@ COLORS = {"bag": "#22c55e", "keep": "#c084fc", "popup": "#facc15", "shop": "#fb9
           "Btn_Destroy": "#ef4444", "Btn_Arrange": "#38bdf8"}
 
 
-def choose(pid):
-    print("Trong game tự mở Túi B, Shop J và (nếu dùng) Túi Đế Vương. Muốn kiểm nút Mua thì tự mở hộp Mua.")
-    print("Bản dò KHÔNG click, KHÔNG gõ phím, KHÔNG mua, KHÔNG hủy.")
+INTRO = """Trong game tự mở Túi B, Shop J và (nếu dùng) Túi Đế Vương. Muốn kiểm nút Mua thì tự mở hộp Mua.
+Bản dò KHÔNG click, KHÔNG gõ phím, KHÔNG mua, KHÔNG hủy."""
+
+
+def choose(pid, intro=INTRO):
+    print(intro)
     windows = game_windows(pid)
     if not windows:
         raise StopProbe("Không thấy cửa sổ game đang hiện. Chưa gắn Frida.")

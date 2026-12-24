@@ -12,7 +12,7 @@ import layout_source as layout
 import probe_layout as probe
 from bag_config import BagFilterConfig, ShopItemTarget
 from bag_filter_tab import BagFilterTab, layout_grid
-from layout_fakes import BUILD, WINDOWS, FakeLayoutGame, Scene
+from layout_fakes import BUILD, WINDOWS, FakeLayoutGame, Scene, assigned, rescaled
 from quantity_source import Geometry, StopProbe
 
 KEEP2 = "Win_InventoryExtra2"
@@ -73,6 +73,61 @@ class FrameTests(ReaderCase):
             for target in probe.wanted(snap):
                 snap.frame(target)
             layout.check_grid([snap.frame(layout.bag_cell(i)) for i in range(35)], 7, 5)
+
+    def sized(self, kind, size, base, scale):
+        """Kết quả nhận cỡ của một hộp, không phụ thuộc vị trí trên màn hình."""
+        return all(map(layout._box_size, size, base, layout.LAYOUT[kind][1], [scale] * 2))
+
+    def test_keep_bag_of_the_1366x768_machine(self):
+        # Máy bạn của chủ, 23/12: Win_InventoryExtra1 gốc [240, 230], hiện [220, 211], tỷ lệ 0.9180 (vùng vẽ cao 705).
+        for size, base, scale in (((220, 211), [240, 230], 705 / 768), ((187, 179), [240, 229], 0.78125),
+                                  ((227, 217), [240, 229], 0.94921875)):
+            self.assertTrue(self.sized("keep", size, base, scale), (size, base, scale))
+        self.assertEqual(assigned((240, 230), 705 / 768)[0][1], 211)
+        self.assertEqual(assigned((240, 230), 0.78125)[1][1], 229)
+
+    def test_every_box_from_scale_06_to_20_with_the_exact_rounding_of_the_game(self):
+        for kind, (_names, real, _controls) in layout.LAYOUT.items():
+            if kind in layout.HOSTS:
+                continue  # Lấy cỡ từ hộp chứa: test_shop_list_after_a_window_resize.
+            for step in range(600, 2001):
+                scale = step / 1000
+                size, base = assigned(real, scale)
+                self.assertTrue(self.sized(kind, size, base, scale), (kind, scale, "đặt cỡ"))
+                self.assertTrue(self.sized(kind, rescaled(real, scale), list(real), scale), (kind, scale, "XML"))
+                # Đặt cỡ lúc khác rồi mới đổi cửa sổ sang tỷ lệ này.
+                for before in (0.6, 0.78125, 705 / 768, 1.0, 1.40625, 2.0):
+                    old = assigned(real, before)[1]
+                    self.assertTrue(self.sized(kind, rescaled(old, scale), old, scale), (kind, scale, before))
+                # Không nới: cỡ hiện lệch 1 px, gốc lớn hơn thật hay hụt quá mức làm tròn đều bị từ chối.
+                for i in (0, 1):
+                    for d_size, d_base in ((1, 0), (0, 3), (0, -4), (-3, 0)):
+                        s, b = list(size), list(base)
+                        s[i], b[i] = s[i] + d_size, b[i] + d_base
+                        if d_size > 0 and s[i] <= b[i] * scale + 0.11:
+                            continue  # Phần lẻ từ 0,9: phép đổi tỷ lệ của game cũng ra đúng số này.
+                        self.assertFalse(self.sized(kind, s, b, scale), (kind, scale, i, d_size, d_base))
+
+    def test_shop_list_after_a_window_resize(self):
+        # Gốc 355 đặt ở 0,78125 rồi cửa sổ đổi sang tỷ lệ khác: gốc giữ nguyên, cỡ tính lại từ gốc.
+        for step in range(600, 2001, 7):
+            scale = step / 1000
+            scene = Scene(Geometry((3000, 2000), 96, 96, (0, 0), 0), scale)
+            scene.snapshot().dialog("shop_list")
+            scene.shop_list.update(base=[500, 355], size=rescaled([500, 355], scale))
+            scene.snapshot().dialog("shop_list")
+            scene.shop_list["size"][1] += 2
+            with self.assertRaisesRegex(StopProbe, "kích thước đã biết"):
+                scene.snapshot().dialog("shop_list")
+
+    def test_control_base_inverted_from_its_frame(self):
+        scene = Scene(scale=0.78125)
+        cell = scene.bag["controls"][0]
+        cell["base"] = [v / 0.78125 for v in cell["rect"]]  # Lệch tới 1,28 đơn vị so với XML.
+        scene.snapshot().frame(layout.bag_cell(0))
+        cell["base"][0] += 2
+        with self.assertRaisesRegex(StopProbe, "bố cục đã biết"):
+            scene.snapshot().frame(layout.bag_cell(0))
 
     def test_scale_formula(self):
         self.assertEqual(layout.expected_scale(1054, 600), (0.78125, 0.78125))
@@ -228,7 +283,7 @@ class RealLogTests(unittest.TestCase):
             self.assertEqual(d["base"], base)
             size = d["size"]
             for change in (dict(base=[base[0], base[1] + 1]), dict(base=[base[0] - 1, base[1]]),
-                           dict(size=[size[0], size[1] + 1]), dict(size=[size[0] - 1, size[1]])):
+                           dict(size=[size[0], size[1] + 1]), dict(size=[size[0] - 2, size[1]])):
                 with self.subTest(name=name, change=change):
                     old = dict(d)
                     d.update(change)
@@ -492,7 +547,7 @@ class F7Tests(ReaderCase):
     def test_mapping_is_saved_only_after_the_owner_agrees(self):
         for answer in (False, True):
             tab, _, _ = self.tab(keep_layout_bag="", shop_items=[ShopItemTarget("A", (.1, .1))])
-            tab._running, tab.root = False, None
+            tab._running, tab.root, tab.var_keep_bag = False, None, Mock()
             tab._log = tab._refresh_shop_items_list = tab.sync_ui_to_config = Mock()
             with patch("bag_filter_tab.messagebox.askyesno", return_value=answer):
                 tab._confirm_layout([(.1, .1)], [4], KEEP2)
@@ -554,9 +609,16 @@ class AgentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         scene = Scene(popup=True)
+        scene.add("forge", "Win_EquipServ_Main", (0, 0))  # Agent nhận loại hộp này bằng tên.
+        scene.add("artifact", "Win_EquipServ_ArtifactRebuild", (10, 10))
         scene.add(None, "Win_Top", (5, 5), size=(20, 20), top=True)
         for i, dialog in enumerate(d for d in scene.dialogs if not d["kind"]):
             dialog["controls"] = [scene.control(dialog, i, "Btn_Khac", (1, 1, 8, 8))]
+        scene.dialogs.insert(1, {**scene.add(None, "DragDrop", (7, 7), size=(32, 32)), "kind": "drag",
+                                 "held": {"dialog": "Win_Inventory", "control": "Item_03"}, "controls": []})
+        scene.dialogs[:] = [d for d in scene.dialogs if d["name"] != "DragDrop" or d["kind"]]
+        scene.panel("^00ff00Lực Đạo + 120", (30, 40, 200, 300))
+        scene.panel("Đang mặc", (232, 40, 200, 280), control=None, dialog=None, compare=True)
         cls.scene = scene.data()
         members = {k: {n: s.offset for n, s in v[2].items() if s.offset is not None} for k, v in layout.LAYOUT.items()}
         with tempfile.TemporaryDirectory() as tmp:
@@ -576,7 +638,20 @@ class AgentTests(unittest.TestCase):
             data = self.out[name]["data"]
             self.assertEqual(data["viewport"], self.scene["viewport"])
             self.assertEqual(data["dialogs"], self.scene["dialogs"])
+            self.assertEqual(data["panels"], self.scene["panels"])
         layout.Snapshot(self.out["scene"]["data"], Scene().pos).frame(layout.DESTROY)
+
+    def test_item_stuck_to_the_cursor_names_the_cell_it_came_from(self):
+        held = {name: layout.Snapshot(self.out[name]["data"], Scene().pos).held() for name in ("scene", "dragEmpty", "dragBad")}
+        self.assertEqual(held, {"scene": ("Win_Inventory", "Item_03"), "dragEmpty": ("", ""), "dragBad": ("", "")})
+        self.assertEqual(held["scene"], layout.cell_key(layout.bag_cell(3)))
+        self.assertEqual(layout.held_title(held["scene"]), "ô #4 Túi B")
+        self.assertIsNone(Scene().snapshot().held())
+
+    def test_bad_material_text_does_not_break_the_snapshot(self):
+        dialog = next(d for d in self.out["badMaterial"]["data"]["dialogs"] if d["kind"] == "artifact")
+        item = next(c for c in dialog["controls"] if c["name"] == "Img_Item")
+        self.assertIn("lạ", item["material"]["error"])
 
     def test_hidden_dialog_is_left_out_and_bad_name_is_not_fatal(self):
         self.assertEqual(self.out["hidden"]["data"]["dialogs"], self.scene["dialogs"][:-1])
@@ -586,14 +661,25 @@ class AgentTests(unittest.TestCase):
         self.assertEqual({k: self.out[k]["data"]["error"] for k in ("unreadable", "loop", "idle", "noGame")},
                          {"unreadable": "read", "loop": "read", "idle": "idle", "noGame": "nogame"})
 
+    def test_bad_panel_does_not_break_finding_buttons(self):
+        snap = layout.Snapshot(self.out["badPanel"]["data"], Scene().pos)
+        snap.frame(layout.DESTROY)
+        with self.assertRaisesRegex(StopProbe, "bảng thuộc tính"):
+            snap.panels()
+
+    def test_board_that_is_not_drawn_is_not_reported(self):
+        """Hộp luôn nằm trong danh sách với cờ hiện = 1; chỉ lần vẽ có đủ chữ mới được tính."""
+        for name in ("unbuilt", "otherClass"):
+            self.assertEqual((self.out[name]["data"]["panels"], self.out[name]["data"]["panel_error"]), ([], None))
+
     def test_wrong_signature_never_hooks(self):
-        self.assertEqual([self.out[k] for k in ("wrongBytes", "wrongSlot", "wrongClass", "unknown")],
-                         ["Sai bản Render", "Sai bản Render", "Sai lớp bag", "Unknown build"])
+        self.assertEqual([self.out[k] for k in ("wrongBytes", "wrongPanel", "wrongSlot", "wrongClass", "unknown")],
+                         ["Sai bản Render"] * 3 + ["Sai lớp bag", "Unknown build"])
 
     def test_hook_only_lives_while_needed(self):
         self.assertFalse(self.out["lazy"])
         self.assertEqual(self.out["lifecycle"], {"during": True, "idle": False, "again": True, "stopped": "stopped",
-                                                 "hooked": False, "detached": 2})
+                                                 "hooked": False, "detached": 4})
 
 
 if __name__ == "__main__":

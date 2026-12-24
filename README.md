@@ -21,7 +21,7 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 - Game không hỗ trợ DPI cao nên Windows phóng to cả cửa sổ game theo mức **Scale** (Display settings) của màn hình đang chứa game. Ví dụ màn chính 150%, màn phụ 100%: cùng một game nhưng trên màn phụ chữ tooltip nhỏ hơn 1,5 lần.
 - Tool đưa ảnh tooltip của cả 3 tab về đúng cỡ như khi game nằm trên **màn chính** trước khi tách dòng và OCR (hệ số = DPI màn chính / DPI màn chứa game). Tab Túi B đổi luôn **Rộng/Cao tooltip** và các lề cố định theo hệ số đó. Trên màn chính hệ số luôn là ×1.00, không đổi gì.
 - Nhật ký có dòng `[DPI] màn chứa game=… DPI=… | màn chính DPI=… | game không hỗ trợ DPI, DPI cửa sổ=96 | client=… | hệ số chuẩn hóa tooltip=×…` và `ảnh tooltip W×H px → chuẩn hóa … px`. Nếu vẫn đọc sai, gửi lại các dòng này cùng mức Scale và độ phân giải của từng màn hình.
-- Tab Vũ Khí (F9): kéo game sang màn khác khi đang chạy thì tool không bấm theo tọa độ cũ, chờ game đứng yên 0,6 giây rồi đo lại vùng quét, điểm rê, điểm bấm và đọc lại từ đầu. Tab Túi B và Tứ Linh: khi chạy với chế độ Không chiếm chuột (WGC) hoặc khi Túi B đã khóa vị trí game, tool dừng và báo đổi vị trí; bấm chạy lại sau khi kéo xong.
+- Tab Vũ Khí (F9): kéo game sang màn khác khi đang chạy thì tool không bấm theo tọa độ cũ, chờ game đứng yên 0,6 giây rồi đo lại và đọc lại từ đầu. Nếu khung game đổi kích thước (kể cả do màn kia khác DPI) thì tool dừng và báo chọn lại. Tab Túi B và Tứ Linh: khi chạy với chế độ Không chiếm chuột (WGC) hoặc khi Túi B đã khóa vị trí game, tool dừng và báo đổi vị trí; bấm chạy lại sau khi kéo xong.
 - Nên chọn vùng và điểm (Test đọc, lưới Túi B…) khi game đang ở **màn chính**.
 
 ## 1. Cài đặt lần đầu (cho máy mới)
@@ -166,18 +166,31 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 ## 5. Hướng dẫn Tab 3: Tẩy Luyện Vũ Khí (`F9` / `F10`)
 
 1. Bấm **`Làm mới`** ở ô **`Cửa sổ game:`** và chọn đúng cửa sổ `LouLx Game - VN - ...`.
-2. Bấm **`Chọn điểm`** cho **`Nút Tẩy Luyện`** và **`Chọn vùng`** kéo bọc vùng hiển thị dòng thuộc tính vũ khí.
+2. Bấm **`Chọn điểm`** cho **`Nút Tẩy Luyện`** và **`Chọn điểm rê`** ở giữa biểu tượng vũ khí. Không bắt buộc vẽ vùng OPT.
+   - Với bản game đã hỗ trợ, tool hỏi thẳng game khung bảng thuộc tính mỗi lần đọc. Bản game khác thì tool tự tìm khối OPT trên ảnh. Log ghi SHA-256 của bản game đang chạy.
+   - Khi game hiện thêm bảng so sánh với đồ đang mặc, tool chỉ lấy bảng của món đang rê. Bản game chưa hỗ trợ thì không phân biệt được hai bảng: tab Vũ Khí dừng và báo rõ, không đoán.
+   - Chỉ khi hai cách trên không được mới cần **`Vẽ vùng`**: tool rê cho bảng hiện ra, chụp khung game, bạn kéo khung quanh bảng, xem phần cắt và các dòng OPT rồi mới lưu. Vùng cắt mất chữ thì không lưu được.
+   - Khi bảng **Nâng cấp trang bị > Thần Khí > Đúc lại** đang mở, tool lấy nút Đúc lại và ô vũ khí từ game nên không cần chọn điểm và không phụ thuộc cỡ cửa sổ. Trước mỗi lần bấm tool hỏi lại game: bảng đóng, đổi chỗ hoặc nút bị che thì dừng, không bấm. Nếu bạn đã chọn một nút khác ở đúng cỡ cửa sổ này thì tool cũng dừng để hỏi lại.
+   - Đổi kích thước cửa sổ game thì phải chọn lại nút, điểm rê và vùng đã vẽ. Tool dừng và báo, không tự đoán. Chỉ dời cửa sổ thì không cần.
 3. Bấm **`Test đọc`** để kiểm tra độ chính xác.
 4. Cài điều kiện dòng mong muốn ở Mục 2 → bấm **`BẮT ĐẦU (F9)`** (`F10` hoặc `ESC` để dừng).
 
 ### Chụp ảnh xác nhận khi game bị che
 
 - WGC cần Python 3.11 trở lên, Windows 10 phiên bản 2004 trở lên hoặc Windows 11, và GPU hỗ trợ WGC. Cài thêm `python -m pip install -r requirements-wgc.txt` bằng Python dùng để chạy tool.
-- Trong tab **Vũ Khí**, bấm **Làm mới**, chọn đúng cửa sổ game có `[ID:…]`, rồi chọn **Windows Graphics Capture (HWND)** ở **Chụp ảnh xác nhận**. Tuỳ chọn này được lưu cho **Test đọc** và **F9**. Chọn **Màn hình (tiền cảnh)** để về cách chụp mặc định.
+- Trong tab **Vũ Khí**, bấm **Làm mới**, chọn đúng cửa sổ game có `[ID:…]`, rồi chọn **Windows Graphics Capture (HWND)** ở **Chụp ảnh xác nhận** (máy mới đã chọn sẵn). Tuỳ chọn này được lưu cho **Test đọc** và **F9**. Chọn **Màn hình (tiền cảnh)** nếu máy không chụp được bằng WGC.
 - Để thử khi game bị che, giữ game ở chế độ cửa sổ, chọn **Rê ngầm**, che vùng quét bằng cửa sổ khác rồi bấm **Test đọc**. Mở **Xem ảnh gốc và khung quét** và kiểm tra ảnh thuộc đúng cửa sổ, đủ 5 OPT và dòng kỹ năng. Game cần tiếp tục dựng ảnh và nhận rê ngầm để hiện tooltip. Test đọc chỉ thử rê và đọc bằng Frida.
 - Trước khi thử, mở đúng mục **Tẩy Luyện**, chọn điểm rê ở tâm biểu tượng vũ khí, chọn vùng chứa đủ 5 OPT và dòng kỹ năng, rồi để tooltip đóng. Với **WGC + Rê ngầm**, tool chụp trước khi gửi và kiểm tra tooltip ở hai frame mới sau khi gửi. Nhật ký báo riêng việc gửi thông điệp và việc xác nhận tooltip. Nếu báo **Win32 5 (Access denied)**, kiểm tra tool và game đang chạy ở mức quyền nào. Tool dừng ở lỗi gửi và giữ nguyên quyền đang chạy.
 - Để đối chiếu khi game ở tiền cảnh, mở lại tool bằng `run_tool_admin.bat` nếu cần, chọn đúng cửa sổ game, rồi bấm **Test đọc rê ngầm (tiền cảnh)** một lần. Tool yêu cầu Windows đưa game lên trước, dùng WGC và chạy cùng đường rê sáu bước bằng thông điệp cửa sổ. Để con trỏ thật cách xa biểu tượng và giữ game ở tiền cảnh trong lúc thử. Xem các dòng `[Test đọc tiền cảnh]` trong nhật ký để biết số bước gửi và kết quả tooltip.
 - Với WGC, rê hoặc click bằng chuột thật vẫn cần game ở tiền cảnh và điểm thao tác phải nhìn thấy. Khi dùng F9, tool kiểm tra lại tooltip từ frame mới trước mỗi lần bấm. Nếu ảnh đen, frame không cập nhật, cửa sổ bị thu nhỏ, mất hoặc đổi khung, hay tooltip thiếu hoặc đổi, hãy xem thông báo dừng và chạy lại Test đọc.
+
+### Chọn Kiểu rê nào (máy mới)
+
+- Máy chưa có `config.json` dùng sẵn **Windows Graphics Capture**. Lần đầu bấm **Test đọc** hoặc **F9**, tool hỏi có bật **Rê ảo** không và nêu rủi ro gắn Frida. Bấm **No** thì dùng **Rê ngầm**. Tool không bao giờ tự bật Rê ảo.
+- **Rê ngầm** chỉ gửi `WM_MOUSEMOVE`, còn game hỏi vị trí chuột thật mỗi khung hình. Chuột thật nằm trong cửa sổ game thì tooltip không mở/tắt theo tool. Vì vậy tool chờ chuột thật ra ngoài cửa sổ game tối đa 10 giây rồi dừng, không bấm tẩy.
+- **Rê ảo** cho phép để yên chuột thật trong game. Chuột thật di chuyển trong game lúc đang đọc thì lần đọc đó bị bỏ và rê lại.
+- Tool tự tìm khối OPT xanh trong cả cửa sổ game để biết tooltip đang hiện hay đã tắt, nên không cần vẽ vùng OPT. Ở kiểu chụp **Màn hình**, nếu có cửa sổ khác che game thì tool chỉ nhìn vùng đã vẽ.
+- Khi đọc thiếu, nhật ký ghi thiếu phần nào (ví dụ `OPT xanh mới có 4/5`, `thiếu dòng kỹ năng`), vài chuỗi tooltip gần nhất và chuột thật ở đâu. Chữ chat không được ghi, chỉ đếm số chuỗi.
 
 ### Rê ảo (hook, thử nghiệm)
 

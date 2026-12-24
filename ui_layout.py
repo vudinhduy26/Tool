@@ -72,7 +72,7 @@ class Workspace:
         body.columnconfigure(0, weight=1)
         self.wide = False
         self.shortcuts = ttk.Frame(self.controls)
-        self.shortcuts.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        self.shortcuts.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(5, 0))
         for title, section in (("Thiết lập", self.main), ("Hiệu chỉnh & thử", self.tools),
                                ("OCR & nhật ký", self.monitor)):
             ttk.Button(self.shortcuts, text=title, command=lambda s=section: self.jump(s)).pack(

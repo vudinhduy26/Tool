@@ -275,6 +275,7 @@ def run(bag, *, keep_mode="leave", reads=None, max_batches=1, agent=None, guard=
         return bag.visible_empty().count(False)
 
     tab._scan_only_empty_map.side_effect = snapshot
+    tab._being_destroyed_cells = Mock(return_value=[])  # Không có ô tạm 'Đang tiêu hủy'.
     tab._is_slot_empty_fast.side_effect = lambda x, y: bag.visible_empty()[slots.index((x, y))]
     tab._frida_read_slot.side_effect = read
     tab._perform_destroy_slot.side_effect = destroy

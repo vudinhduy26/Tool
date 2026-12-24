@@ -55,6 +55,35 @@ class SharedCase(unittest.TestCase):
         self.hover.detach("Xong")
 
 
+class LowMemoryTests(SharedCase):
+    def test_space_is_logged_before_and_after_the_only_attach(self):
+        self.run_once()
+        self.run_once()
+        lines = [line for line in self.log if "2 GB thấp" in line]
+        self.assertEqual(len(lines), 2)
+        self.assertIn("trước khi gắn vào PID=77", lines[0])
+        self.assertIn("sau khi gắn", lines[1])
+        self.assertFalse([line for line in self.log if "khởi động lại" in line])
+
+    def test_space_is_logged_even_when_the_attach_fails(self):
+        self.frida.attach.side_effect = RuntimeError("unable to allocate target memory")
+        with self.assertRaises(vh.VirtualHoverError):
+            self.hover.attach(5)
+        self.assertTrue(any("trước khi gắn vào PID=77" in line for line in self.log))
+
+    def test_warns_early_when_the_low_part_is_nearly_full(self):
+        for space, warned in (((7.9, 900.0), True), ((300.0, 99.0), True), ((8.0, 100.0), False), (None, False)):
+            with self.subTest(space), patch("frida_session.free_space_mb", return_value=space):
+                self.assertEqual(bool(fs.low_space_warning(77)), warned)
+
+    def test_only_the_low_part_is_counted(self):
+        import os
+        self.doCleanups()
+        whole, low = fs.free_space_mb(os.getpid()), fs.free_space_mb(os.getpid(), fs.LOW_END)
+        self.assertLessEqual(low[1], 2048)
+        self.assertLessEqual(low[1], whole[1])
+
+
 class SharedSessionTests(SharedCase):
     def test_many_runs_attach_once_and_leave_no_script(self):
         for _ in range(5):

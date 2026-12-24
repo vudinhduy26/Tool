@@ -20,7 +20,9 @@ FRIDA_TIMEOUT_S = 2.0     # Tối đa chờ một tooltip đủ 4 OPT + kỹ nă
 FRIDA_STABLE_S = 0.04     # Kết quả phải giữ nguyên chừng này (chống chuỗi dở dang/đang dựng).
 SCREEN_CONFIRM_S = 0.4    # Sau khi Frida đủ, chờ tối đa chừng này để thấy tooltip mới trên màn hình.
 EMPTY_PROBE_S = 0.6       # Ô trông như trống: rê thử chừng này, không có tooltip thì là trống thật.
+BOARD_WAIT_S = 0.6        # Chờ tối đa chừng này để thấy game vẽ bảng của đúng ô.
 NEUTRAL_WAIT_S = 0.25     # Rê ra dòng 'Dùng' chờ tooltip cũ tắt trước lần thử lại.
+CLOSE_TIMEOUT_S = 1.0     # Rồi chờ tối đa chừng này để thấy tooltip cũ tắt trên ảnh.
 MAX_ATTEMPTS = 3          # Một lần rê + tối đa 2 lần thử lại.
 
 
@@ -70,11 +72,13 @@ def scan_only_decision(frida_lines: Optional[list[str]], ocr_lines: Optional[lis
 
 
 def frida_only_decision(lines: Optional[list[str]], *, confirmed: bool, attempts: int,
-                        evaluate: Callable[[list[str]], object]) -> dict:
+                        evaluate: Callable[[list[str]], object], conflict: str = "") -> dict:
     """Kết luận chỉ từ Frida. Thiếu hoặc không chắc là của ô này thì dự kiến GIỮ."""
     ev = evaluate(lines) if lines else None
     decision = None if ev is None else KEEP if ev.is_match else DISCARD
-    if lines is None:
+    if conflict:
+        action, reason = KEEP, f"không chắc: {conflict}"
+    elif lines is None:
         action, reason = KEEP, f"thiếu dữ liệu: Frida không bắt được tooltip đủ 4 OPT + kỹ năng sau {attempts} lần rê"
     elif not confirmed:
         action, reason = KEEP, (f"không chắc: tooltip trên màn hình không đổi sau {attempts} lần rê "
@@ -89,9 +93,11 @@ def frida_only_decision(lines: Optional[list[str]], *, confirmed: bool, attempts
 def frida_read_problem(read: dict) -> Optional[str]:
     """Vì sao KHÔNG được hủy/chuyển ô này theo kết quả đọc Frida; None nếu đủ và chắc là của đúng ô."""
     attempts = len(read.get("attempts") or []) or 1
+    if read.get("conflict"):
+        return (f"{read['conflict']} (sau {attempts} lần rê). Hãy cởi món đang mặc cùng loại rồi chạy lại")
     if read.get("lines") is None:
         return (f"Frida không bắt được tooltip đủ 4 OPT + kỹ năng sau {attempts} lần rê "
-                "(thiếu dòng, chuỗi dở dang hoặc game không hiện tooltip)")
+                f"({read.get('missing') or 'thiếu dòng, chuỗi dở dang hoặc game không hiện tooltip'})")
     if not read.get("confirmed"):
         return (f"không chắc tooltip là của ô này: màn hình không đổi sau {attempts} lần rê "
                 "(có thể chuỗi trễ của ô trước / lẫn ô)")

@@ -19,8 +19,15 @@ class _Region(ctypes.Structure):
                 ("protect", wintypes.DWORD), ("type", wintypes.DWORD), ("pad2", wintypes.DWORD)]
 
 
-def free_space_mb(pid):
-    """(khoảng liền lớn nhất, tổng) địa chỉ trống dưới 4 GB, tính bằng MB. Chỉ hỏi bản đồ vùng nhớ, không đọc nội dung.
+# Frida chỉ gắn được khi 2 GB địa chỉ thấp còn một khoảng liền chừng 1 MB. Hết phần thấp thì báo "unable to allocate target
+# memory" dù 2 GB trên còn trống nguyên (dựng lại 23/12/2026 trên tiến trình 32-bit phụ). Một lần gắn chiếm khoảng 80 MB.
+LOW_END = 0x7FFE0000
+LOW_HOLE_MB, LOW_TOTAL_MB = 8, 100
+SPACE_REPORT_S = 600
+
+
+def free_space_mb(pid, end_at=0xFFFF0000):
+    """(khoảng liền lớn nhất, tổng) địa chỉ trống dưới `end_at`, tính bằng MB. Chỉ hỏi bản đồ vùng nhớ, không đọc nội dung.
 
     None nếu Windows không cho hỏi.
     """
@@ -33,8 +40,8 @@ def free_space_mb(pid):
         return None
     try:
         address, best, total, region = 0x10000, 0, 0, _Region()
-        while address < 0xFFFF0000 and query(int(handle), address, ctypes.byref(region), ctypes.sizeof(region)):
-            end = min(region.base + region.size, 0xFFFF0000)
+        while address < end_at and query(int(handle), address, ctypes.byref(region), ctypes.sizeof(region)):
+            end = min(region.base + region.size, end_at)
             if region.state == 0x10000:  # MEM_FREE, cấp phát theo bội số 64 KB
                 best = max(best, end - (address + 0xFFFF & ~0xFFFF))
                 total += end - address
@@ -44,6 +51,19 @@ def free_space_mb(pid):
         return (round(best / 2**20, 1), round(total / 2**20, 1)) if total else None
     finally:
         handle.Close()
+
+
+def low_space_note(pid) -> str:
+    """'phần thấp còn …' để ghi log quanh mỗi lần gắn; rỗng nếu Windows không cho hỏi."""
+    space = free_space_mb(pid, LOW_END)
+    return f"2 GB thấp của game còn trống {space[1]:.0f} MB, khoảng liền lớn nhất {space[0]:.1f} MB" if space else ""
+
+
+def low_space_warning(pid) -> str:
+    space = free_space_mb(pid, LOW_END)
+    if space is None or space[0] >= LOW_HOLE_MB and space[1] >= LOW_TOTAL_MB:
+        return ""
+    return "⚠ Game sắp hết vùng nhớ thấp: lần gắn Frida sau có thể thất bại. Nên khởi động lại game khi tiện."
 
 
 def attach_hint(exc: BaseException) -> str:
@@ -70,7 +90,7 @@ class OwnSession:
 
 class _Entry:
     def __init__(self, session):
-        self.session, self.users, self.watchers = session, 0, []
+        self.session, self.users, self.watchers, self.closed = session, 0, [], threading.Event()
 
 
 class SharedSessions:
@@ -93,6 +113,9 @@ class SharedSessions:
             for stale in old:  # Đổi cửa sổ game: không để phiên thừa ở game cũ.
                 self._close(stale)
             space = free_space_mb(pid)
+            before = low_space_note(pid)
+            if before:
+                log(f"Frida: trước khi gắn vào PID={pid}, {before}.")  # Ghi trước: gắn lỗi thì vẫn biết vì sao.
             session = frida.attach(pid)
             entry = _Entry(session)
             try:
@@ -105,7 +128,25 @@ class SharedSessions:
                 self._entries[pid] = entry
         room = f"; game còn trống {space[1]:.0f} MB, khoảng liền lớn nhất {space[0]:.0f} MB" if space else ""
         log(f"Frida: mở phiên dùng chung cho PID={pid}, giữ tới khi đóng tool hoặc đóng game{room}.")
+        if before:
+            log(f"Frida: sau khi gắn, {low_space_note(pid)}.")
+            if warning := low_space_warning(pid):
+                log(warning)
+            threading.Thread(target=self._report_space, args=(entry, pid, log), daemon=True).start()
         return session
+
+    @staticmethod
+    def _report_space(entry, pid, log):
+        """Lượt F7/F9 dài: định kỳ ghi chỗ trống của game, để thấy game cạn dần trước khi nó lỗi."""
+        warned = ""
+        while not entry.closed.wait(SPACE_REPORT_S):
+            if entry.session.is_detached or not (note := low_space_note(pid)):
+                return
+            log(f"Frida: PID={pid} đang mở phiên, {note}.")
+            warning = low_space_warning(pid)
+            if warning and not warned:
+                log(warning)
+            warned = warning
 
     def watch(self, session, handler):
         with self._lock:
@@ -139,6 +180,7 @@ class SharedSessions:
         return next((e for e in self._entries.values() if e.session is session), None)
 
     def _close(self, entry, *, quiet=True):
+        entry.closed.set()
         try:
             entry.session.detach()
         except Exception:

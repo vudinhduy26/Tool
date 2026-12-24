@@ -35,6 +35,17 @@ REGION_LABELS = {
 }
 
 
+# Khi tự tìm nút bằng Frida, các chỗ này lấy từ giao diện game nên không cần chọn tay và không kiểm vị trí đã lưu.
+LOCATED_FIELDS = {"bag_grid_region", "sort_btn_point", "destroy_btn_point", "keep_grid_region", "buy_qty_point",
+                  "buy_confirm_point"}
+
+
+def placed(config, field_name: str) -> bool:
+    """Tool biết chỗ này ở đâu: đã chọn tay, hoặc sẽ lấy từ game."""
+    return (getattr(config, field_name) is not None
+            or getattr(config, "frida_layout_mode", False) is True and field_name in LOCATED_FIELDS)
+
+
 def to_client_coordinates(target, client):
     """Store physical selections as fractions of the measured client rectangle."""
     x, y, width, height = client
@@ -116,11 +127,16 @@ def default_hoa_son_bag_rules() -> List[StatRule]:
     ]
 
 
+def _size(value) -> Optional[Tuple[int, int]]:
+    return (int(value[0]), int(value[1])) if isinstance(value, list) and len(value) == 2 else None
+
+
 @dataclass
 class ShopItemTarget:
     name: str
     point: Tuple[float, float]
     slot: Optional[int] = None  # Nút Mua 1..10 của Shop J, chỉ dùng khi tự tìm khung bằng Frida
+    picked: Optional[Tuple[int, int]] = None  # Như BagFilterConfig.picked_sizes.
 
     @classmethod
     def from_dict(cls, data: dict) -> Optional["ShopItemTarget"]:
@@ -128,7 +144,7 @@ class ShopItemTarget:
         if isinstance(pt, list) and len(pt) == 2:
             slot = data.get("slot")
             return cls(name=str(data.get("name", "Món đồ")).strip() or "Món đồ", point=(float(pt[0]), float(pt[1])),
-                       slot=slot if type(slot) is int and 1 <= slot <= 10 else None)
+                       slot=slot if type(slot) is int and 1 <= slot <= 10 else None, picked=_size(data.get("picked")))
         return None
 
 
@@ -157,6 +173,7 @@ class BagFilterConfig:
     tooltip_width: int = 240
     tooltip_height: int = 460
     tooltip_fixed_region: Optional[Tuple[float, float, float, float]] = None
+    tooltip_fixed_client: Optional[Tuple[int, int]] = None  # Kích thước khung game lúc vẽ vùng cố định.
 
     # Hủy đồ rác
     destroy_btn_point: Optional[Tuple[float, float]] = None
@@ -213,6 +230,8 @@ class BagFilterConfig:
     # Thử nghiệm, mặc định tắt: lấy vị trí nút Mua, ô Túi B, nút Hủy, Sắp xếp từ giao diện game thay cho vị trí đã lưu.
     # Khi bật, không xác minh được là dừng, KHÔNG quay về vị trí đã lưu.
     frida_layout_mode: bool = False
+    # Cỡ khung game (theo game, không phụ thuộc DPI) lúc chọn từng chỗ. Cấu hình cũ không có thì không kiểm được.
+    picked_sizes: dict = field(default_factory=dict)
     keep_layout_bag: str = ""  # Túi Đế Vương để cất đồ: Win_InventoryExtra1 hoặc Win_InventoryExtra2
     # 1: lựa chọn Frida/OCR do người dùng lưu. Cấu hình cũ (không có số này) được chuyển sang Frida.
     tooltip_reader_version: int = 1
@@ -314,6 +333,8 @@ class BagFilterConfig:
             tooltip_width=max(120, int(raw.get("tooltip_width", 240))),
             tooltip_height=max(120, int(raw.get("tooltip_height", 460))),
             tooltip_fixed_region=_reg("tooltip_fixed_region"),
+            tooltip_fixed_client=(tuple(int(v) for v in drawn) if isinstance(drawn := raw.get("tooltip_fixed_client"), list)
+                                  and len(drawn) == 2 else None),
             destroy_btn_point=_pt("destroy_btn_point"),
             destroy_order=str(raw.get("destroy_order", "btn_then_item")),
             destroy_confirm_point=_pt("destroy_confirm_point"),
@@ -350,6 +371,7 @@ class BagFilterConfig:
             frida_text_mode=(bool(raw.get("frida_text_mode", True)) if raw.get("tooltip_reader_version") == 1
                              else True),
             frida_layout_mode=raw.get("frida_layout_mode") is True,
+            picked_sizes={k: size for k, v in (raw.get("picked_sizes") or {}).items() if (size := _size(v))},
             keep_layout_bag=str(raw.get("keep_layout_bag", "")),
             frida_text_compare=bool(raw.get("frida_text_compare", True)),
             frida_usage_counter=bool(raw.get("frida_usage_counter", True)),

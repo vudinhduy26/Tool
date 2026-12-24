@@ -42,15 +42,29 @@ for dist in md.distributions():
             shutil.copy(dist.locate_file(file), stage / "licenses" / (dist.name + "-" + file.name))
 
 shutil.rmtree(DIST, ignore_errors=True)
-subprocess.run([sys.executable, "-I", "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
-                "--name", NAME, "--paths", str(ROOT),
-                "--workpath", str(WORK / "work"), "--distpath", str(WORK / "dist"), "--specpath", str(WORK),
+for name in ("TNGH-Tool", "TNGH-Thu"):
+    shutil.rmtree(WORK / f"work-{name}", ignore_errors=True)
+    (WORK / f"work-{name}").mkdir()
+# TNGH-Thu là cùng chương trình nhưng có cửa sổ lệnh, để chạy thử có giới hạn (thu_that.py) và dừng được bằng Ctrl+C.
+TRIAL = "TNGH-Thu"
+shutil.rmtree(WORK / "dist" / TRIAL, ignore_errors=True)
+builds = [subprocess.Popen([sys.executable, "-I", "-m", "PyInstaller", "--noconfirm", window,
+                "--name", name, "--paths", str(ROOT),
+                "--workpath", str(WORK / f"work-{name}"), "--distpath", str(WORK / "dist"),
+                "--specpath", str(WORK / f"work-{name}"),
                 "--collect-all", "frida", "--collect-all", "rapidocr", "--collect-submodules", "winrt",
                 "--hidden-import", "pynput.keyboard._win32", "--hidden-import", "pynput.mouse._win32",
                 "--exclude-module", "tests",
                 "--add-data", f"{ROOT / 'weapon_skills.json'};.",
                 "--add-data", f"{stage / 'defaults'};defaults", "--add-data", f"{stage / 'licenses'};licenses",
-                str(ROOT / "exe" / "launch.py")], check=True)
+                str(ROOT / "exe" / "launch.py")]) for name, window in ((NAME, "--windowed"), (TRIAL, "--console"))]
+if any([build.wait() for build in builds]):
+    raise SystemExit("PyInstaller báo lỗi")
+other = WORK / "dist" / TRIAL
+files = [{p.relative_to(d) for p in d.rglob("*")} for d in (INTERNAL, other / "_internal")]
+if files[0] != files[1]:
+    raise SystemExit(f"Hai bản dựng khác nhau: {files[0] ^ files[1]}")
+shutil.copy(other / f"{TRIAL}.exe", DIST)
 
 # Máy đích có thể thiếu Visual C++ Redistributable mà ONNX Runtime/OpenCV cần.
 crt = sorted(Path("C:/Program Files (x86)/Microsoft Visual Studio/2022").glob("*/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT"))

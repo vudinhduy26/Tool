@@ -56,6 +56,7 @@ def simulate(bag, *, reads=None, guard=None, frida_active=True, keep_mode="leave
     tab._read_tooltip_text.side_effect = AssertionError("F7 Frida không được dùng đường Frida+OCR")
     empty = lambda idx: bag[idx] is None
     tab._scan_only_empty_map.side_effect = lambda reg, cells: [empty(i) for i in range(len(cells))]
+    tab._being_destroyed_cells = Mock(return_value=[])  # Không có ô tạm 'Đang tiêu hủy'.
     tab._is_slot_empty_fast.side_effect = lambda x, y: empty(slots.index((x, y)))
     tab._random_opt_indices = BagFilterTab._random_opt_indices
     tab._check_sect_skill_match.side_effect = lambda lines: BagFilterTab._check_sect_skill_match(tab, lines)

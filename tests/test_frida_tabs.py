@@ -318,6 +318,7 @@ class TuLinhTests(unittest.TestCase):
         prof.slot_point = (100, 100)
         with patch.object(ft, "STABLE_S", 0.0), patch.object(ft, "POLL_S", 0.0), \
                 patch.object(ft, "NEUTRAL_WAIT_S", 0.0), patch.object(ft, "TIMEOUT_S", 0.05), \
+                patch.object(ft, "CLOSE_TIMEOUT_S", 0.05), patch("cursor_guard.get_physical_cursor_pos", return_value=(100, 100)), \
                 patch("tu_linh_tab.FRIDA_CHANGE_TIMEOUT_S", 0.0), patch("tu_linh_tab.time.sleep"), \
                 patch("app_logger.LOGS_DIR", Path(tempfile.gettempdir())):
             return tab._scan_item_tooltip(prof, do_hover=True, previous_key=previous_key)

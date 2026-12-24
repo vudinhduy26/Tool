@@ -60,6 +60,58 @@ class InterfaceTests(unittest.TestCase):
             self.assertIn("Xem chi tiết", owner.lbl_status.cget("text"))
             self.assertGreater(layout.canvas.winfo_height(), 40)
 
+    def test_every_control_can_be_reached_on_a_1366x768_screen(self):
+        """Màn 768 px, còn 705 px dưới thanh tiêu đề: cửa sổ mở 1180x668. Mở hết các mục rồi cuộn tới từng nút."""
+        kinds = (ttk.Button, tk.Button, ttk.Checkbutton, ttk.Combobox, ttk.Spinbox, ttk.Entry)
+        for index, owner in enumerate((self.bag, self.tool.tulinh_tab, self.tool)):
+            self.notebook.select(index)
+            space = owner.workspace
+            for button in [w for w in descendants(space.body) if isinstance(w, ttk.Button)
+                           and str(w.cget("text")).startswith("+    ")]:
+                button.invoke()
+            for size in ("1180x668", "900x668"):
+                self.root.geometry(size)
+                self.root.update()
+                view, body = space.canvas, space.body
+                self.assertGreater(view.winfo_height(), 150)
+                for fixed in (owner.btn_start, owner.btn_stop, owner.lbl_status):
+                    self.assertLessEqual(fixed.winfo_rooty() + fixed.winfo_height(), self.root.winfo_rooty() + 668)
+                controls = [w for w in descendants(body) if isinstance(w, kinds) and w.winfo_ismapped()]
+                self.assertGreater(len(controls), 10)
+                for widget in controls:
+                    with self.subTest(index=index, size=size, widget=str(widget)):
+                        top = widget.winfo_rooty() - body.winfo_rooty()
+                        left = widget.winfo_rootx() - body.winfo_rootx()
+                        view.yview_moveto(max(0, top - 5) / body.winfo_height())
+                        view.xview_moveto(max(0, left + widget.winfo_width() - view.winfo_width()) / body.winfo_width())
+                        view.update_idletasks()
+                        x, y = widget.winfo_rootx() - view.winfo_rootx(), widget.winfo_rooty() - view.winfo_rooty()
+                        self.assertGreaterEqual(y, 0)
+                        if widget.winfo_width() <= view.winfo_width():  # Nút kéo hết bề ngang thì cuộn ngang mới thấy đủ.
+                            self.assertGreaterEqual(x, 0)
+                        self.assertLessEqual(x + widget.winfo_width(), view.winfo_width() + 1)
+                        self.assertLessEqual(y + widget.winfo_height(), view.winfo_height() + 1)
+                        inside = widget.master
+                        self.assertLessEqual(widget.winfo_x() + widget.winfo_width(), inside.winfo_width() + 1)
+                view.yview_moveto(0)
+                view.xview_moveto(0)
+
+    def test_run_mode_is_shown_next_to_the_start_button(self):
+        bag = self.bag
+        bag.var_scan_only.set(True)
+        self.assertIn("CHỈ QUÉT THỬ", bag.lbl_mode.cget("text"))
+        scan_colour = bag.lbl_mode.cget("bg")
+        bag.var_scan_only.set(False)
+        bag.var_auto_buy.set(True)
+        self.assertIn("CHẠY THẬT", bag.lbl_mode.cget("text"))
+        self.assertIn("MUA", bag.lbl_mode.cget("text"))
+        self.assertNotEqual(bag.lbl_mode.cget("bg"), scan_colour)
+        bag.var_auto_buy.set(False)
+        self.assertNotIn("MUA", bag.lbl_mode.cget("text"))
+        self.root.geometry("560x520")
+        self.root.update()
+        self.assertTrue(bag.lbl_mode.winfo_viewable())
+
     def test_wheel_over_quantity_does_not_change_order(self):
         self.root.geometry("760x600")
         self.root.update()

@@ -17,6 +17,17 @@ WINDOWS = {
 }
 
 
+def rescaled(base, scale):
+    """Cỡ hộp sau khi cửa sổ đổi tỷ lệ, đúng mã game 0xe8f9d0 (cộng 0,1 rồi bỏ phần lẻ)."""
+    return [int(v * scale + 0.1 + 1e-6) for v in base]
+
+
+def assigned(real, scale):
+    """(cỡ hiện, cỡ gốc) sau khi game đặt cỡ, đúng mã game 0xe977a0: bỏ phần lẻ rồi suy ngược cỡ gốc."""
+    size = [int(v * scale + 1e-6) for v in real]
+    return size, [int(v / scale + 0.5) for v in size]
+
+
 def logical(pos):
     k = 1 if pos.awareness == 2 else pos.monitor_dpi / pos.window_dpi
     return round(pos.size[0] / k), round(pos.size[1] / k)
@@ -30,18 +41,22 @@ class Scene:
         self.pos, self.scale = pos or default[0], scale or default[1]
         self.width, self.height = logical(self.pos)
         self.count = 0
+        self.panels = []
         self.dialogs = []
         s = self.scale
         # Túi B sát góc dưới phải, hai Túi Đế Vương sát bên trái, Shop J góc trên trái.
-        bag_x, bag_y = self.width - round(280 * s), self.height - round(490 * s)
+        bag_w, bag_h = rescaled((280, 490), s)
+        bag_x, bag_y = self.width - bag_w, self.height - bag_h
         if popup:
             self.popup = self.add("popup", "Win_QshopCheckSingle", (round(300 * s), round(200 * s)))
         self.bag = self.add("bag", "Win_Inventory", (bag_x, bag_y))
         if keep:
             # Như log 23/12 14:26: bên trái Túi B, Extra1 sát đáy, Extra2 ngay trên.
-            x, y, h = bag_x - round(240 * s), self.height, round(229 * s)
+            x, y, h = bag_x - round(240 * s), self.height, int(230 * s + 1e-6)
             self.keep2 = self.add("keep", "Win_InventoryExtra2", (x, y - 2 * h))
             self.keep1 = self.add("keep", "Win_InventoryExtra1", (x, y - h))
+            for d in (self.keep1, self.keep2):  # Chiều cao do ảnh nền đặt, chiều rộng lấy từ XML.
+                (_w, d["size"][1]), (_b, d["base"][1]) = assigned((240, 230), s)
         if shop:
             self.shop_list = self.add("shop_list", "Win_QshopSubItem", (round(333 * s), round(34 * s)))
             self.shop = self.add("shop", "Win_QShop", (0, 0))
@@ -60,7 +75,7 @@ class Scene:
         dialog = {
             "id": hex(0x5000000 + self.count * 0x10000), "kind": kind, "name": name, "hit": True, "layer": True,
             "image": image, "owner": True, "parent": None, "host": None, "scale": s, "pos": list(at),
-            "size": [int(v * s + 0.5) for v in base] if kind else list(size), "base": base,
+            "size": rescaled(base, s) if kind else list(size), "base": base,
         }
         dialog["controls"] = [self.control(dialog, i, n, spec.rect) for i, (n, spec) in enumerate(specs.items())]
         if any(spec.offset is not None for spec in specs.values()):
@@ -68,6 +83,8 @@ class Scene:
                                  if spec.offset is not None}
         elif kind:
             dialog["members"] = {}
+        if kind == "artifact":
+            self.material(dialog, 229173, 10)
         self.dialogs.insert(0, dialog) if top else self.dialogs.append(dialog)
         return dialog
 
@@ -75,11 +92,25 @@ class Scene:
         return {"id": hex(int(dialog["id"], 16) + 0x1000 + index * 0x100), "name": name, "mine": True, "shown": True,
                 "through": False, "rect": [int(v * self.scale) for v in rect], "base": list(rect)}
 
+    @staticmethod
+    def material(dialog, have, need):
+        """Chữ 'đang có/cần' game ghi vào control nguyên liệu của bảng Đúc lại."""
+        item = next(c for c in dialog["controls"] if c["name"] == "Img_Item")
+        item["material"] = {"text": f"{have}/{need}", "item": 41234, "need": need}
+        return item
+
     def move(self, dialog, dx, dy):
         dialog["pos"] = [dialog["pos"][0] + dx, dialog["pos"][1] + dy]
 
+    def panel(self, text, rect, control="Img_Equip", dialog="Win_EquipServ_LegendRebuild", compare=False):
+        """Bảng thuộc tính game vừa vẽ, khung theo tọa độ trong game."""
+        self.panels.append({"board": layout.COMPARE_BOARD if compare else layout.HINT_BOARD, "rect": list(rect),
+                            "parts": [[0, "Tên món"], [11, text]], "body": [4, 134, rect[2] - 5, 60],
+                            "control": control, "dialog": dialog})
+
     def data(self):
-        return copy.deepcopy({"viewport": [0, 0, self.width, self.height], "dialogs": self.dialogs, "calls": 1})
+        return copy.deepcopy({"viewport": [0, 0, self.width, self.height], "dialogs": self.dialogs, "calls": 1,
+                              "panels": self.panels, "panel_error": None})
 
     def snapshot(self):
         return layout.Snapshot(self.data(), self.pos)
@@ -111,7 +142,7 @@ class FakeLayoutGame:
     def stop(self):
         self.stopped += 1
 
-    def snapshot(self, _timeout):
+    def snapshot(self, _timeout, _full=False):
         self.shots += 1
         step = self.steps.get(self.shots)
         if isinstance(step, BaseException):

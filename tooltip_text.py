@@ -260,21 +260,139 @@ def bag_tooltip_lines(lines: list[str], opt_count: int = RANDOM_OPT_COUNT) -> Op
     return stats[-opt_count:] + [lines[skill_idx]]
 
 
-def parse_bag_tooltip(records: list[dict]) -> Optional[list[str]]:
-    """Dòng OPT + kỹ năng của tooltip dựng SAU CÙNG trong lần rê.
+# Dòng chỉ gồm 'Tên chỉ số + số' (không phải câu mô tả có số bên trong) và bảng thuộc tính bộ trang phục.
+_PLAIN_STAT_RE = re.compile(r"^[^\d+:%\[\]]{2,40}\+\s*\d+\s*[%％]?$")
+_SET_TABLE_RE = re.compile(r"^(thuộc tính trang phục|trang bị\s*\d+\s*món\s*:)", re.IGNORECASE)
 
-    Ưu tiên một chuỗi duy nhất chứa đủ tooltip (Lua ghép cả mô tả bằng '..'), xét từ chuỗi mới nhất về trước;
-    không có thì ghép các mảnh của mọi chuỗi theo thứ tự (dòng tạo riêng lẻ).
+
+def distinct_items(records: Iterable[dict], key: Callable[[str], Optional[tuple]]) -> list[tuple]:
+    """Khóa của các món KHÁC NHAU mà game đã dựng mô tả trong các chuỗi này, theo thứ tự dựng.
+
+    key(chuỗi): khóa của món nếu chuỗi là một mô tả, None nếu không phải. Bản dựng dở và mảnh nằm trọn trong một mô
+    tả khác thì không tính là món riêng; dựng lại cùng một món cũng chỉ tính một lần.
     """
+    found: dict[str, tuple] = {}
+    for record in records:
+        raw = record.get("out") or ""
+        if "+" not in raw:
+            continue
+        text = "\n".join(clean_text(raw))
+        if text in found:
+            continue
+        value = key(raw)
+        if value is not None:
+            found[text] = value
+    whole = [value for text, value in found.items() if not any(text != other and text in other for other in found)]
+    return list(dict.fromkeys(whole))
+
+
+def bag_item_lines(raw: str) -> Optional[list[str]]:
+    """4 OPT + kỹ năng khi MỘT chuỗi là mô tả đủ dòng của một món Túi B."""
+    return bag_tooltip_lines([line for line in clean_text(raw) if _is_text_line(line)])
+
+
+def _bag_item_key(raw: str) -> Optional[tuple]:
+    lines = [line for line in clean_text(raw) if _is_text_line(line)]
+    if any(_SET_TABLE_RE.match(line) for line in lines):
+        return None
+    found = bag_tooltip_lines(lines)
+    if found:
+        return tuple(found)
+    # Món thiếu OPT hoặc không có kỹ năng vẫn là một món: nếu bỏ qua nó thì chuỗi đủ dòng duy nhất còn lại có thể là
+    # của món đang mặc.
+    stats = [line for line in lines if _PLAIN_STAT_RE.match(line)]
+    return tuple(stats) if len(stats) >= 2 else None
+
+
+def bag_conflict(records: list[dict]) -> str:
+    """Khác rỗng khi một lần rê có mô tả của HAI món khác nhau: không biết chắc chuỗi nào của ô đang rê.
+
+    Game dựng bảng của món đang rê trước rồi mới dựng bảng so sánh với món đang mặc, nên chuỗi mới nhất là của món
+    ĐANG MẶC. Chuỗi trễ của ô trước cũng rơi vào đây; rê lại từ chỗ trống sẽ hết.
+    """
+    items = distinct_items(records, _bag_item_key)
+    if len(items) < 2:
+        if any(bag_item_lines(record.get("out") or "") for record in records):
+            return ""
+        # Không chuỗi nào đủ một mình, phải ghép mảnh: hai dòng kỹ năng khác nhau là mảnh của hai món.
+        items = [(line,) for line in tooltip_lines(records) if SKILL_LINE_RE.match(line)]
+        if len(items) < 2:
+            return ""
+    return conflict_text(items)
+
+
+def conflict_text(items: Iterable[Iterable[str]]) -> str:
+    return ("game dựng mô tả của hai món khác nhau trong một lần rê (thường là bảng so sánh với món đang mặc), không "
+            "chắc bảng nào là của món đang rê: " + " || ".join(" ; ".join(item) for item in items))
+
+
+def parse_bag_tooltip(records: list[dict]) -> Optional[list[str]]:
+    """Dòng OPT + kỹ năng của món DUY NHẤT game dựng trong lần rê; None nếu thiếu dòng hoặc có hai món khác nhau.
+
+    Ưu tiên một chuỗi duy nhất chứa đủ tooltip (Lua ghép cả mô tả bằng '..'); không có thì ghép các mảnh của mọi
+    chuỗi theo thứ tự (dòng tạo riêng lẻ).
+    """
+    if bag_conflict(records):
+        return None
     for record in reversed(records):
-        lines = [line for line in clean_text(record.get("out") or "") if _is_text_line(line)]
-        found = bag_tooltip_lines(lines)
+        found = bag_item_lines(record.get("out") or "")
         if found:
             return found
     return bag_tooltip_lines(tooltip_lines(records))
 
 
-_DESTROY_MARKERS = ("tieuhuy", "hoiphuc")
+# ---------------- Ghi log an toàn: chỉ dòng của tooltip, không bao giờ ghi chữ chat ----------------
+
+_OPT_ONLY_RE = re.compile(r"^[^\W\d_][^\d:+\[\]]{0,30}\+\s*\d+(?:[.,]\d+)?\s*[%％]?$")
+_COLOR_CODE_RE = re.compile(r"\^#?[0-9A-Fa-f]{6}")
+
+
+def _is_tooltip_line(line: str) -> bool:
+    """Dòng chỉ gồm 'Tên + số' hoặc '[Phái có thật]Tên+cấp'. Dòng chat có tên người, dấu ':' hoặc lời nói nên không khớp."""
+    if _OPT_ONLY_RE.match(line):
+        return True
+    skill = SKILL_LINE_RE.match(line)
+    if skill is None or ":" in line:
+        return False
+    from matcher import recognize_skill_sect
+    return recognize_skill_sect(skill.group(1)) is not None
+
+
+def _mask(line: str) -> str:
+    """Giữ hình dạng của dòng (dấu câu, số chữ số) nhưng bỏ nội dung."""
+    return "".join("x" if ch.isalpha() else "0" if ch.isdigit() else ch for ch in line[:60])
+
+
+def tooltip_log_lines(text: str) -> Optional[list[str]]:
+    """Các dòng được phép ghi log của một chuỗi; None nếu chuỗi không giống tooltip món (chat, giao diện, thông báo).
+
+    Dòng lạ nằm trong mô tả món chỉ ghi hình dạng ('xxx: 00%'), để biết định dạng game đổi mà không lộ nội dung.
+    """
+    lines = clean_text(text)
+    # Dòng đơn không có mã màu có thể là người chơi tự gõ 'Lực Đạo + 200' trong khung chat.
+    if len(lines) < 2 and not _COLOR_CODE_RE.search(text or ""):
+        return None
+    allowed = [_is_tooltip_line(line) for line in lines]
+    if not any(allowed):
+        return None
+    return [line if ok else _mask(line) for line, ok in zip(lines, allowed)]
+
+
+def records_for_log(records: Iterable[dict], limit: int = 40) -> dict:
+    """Bản ghi chẩn đoán của một lần đọc: vài chuỗi tooltip cuối, còn chuỗi khác chỉ đếm theo chỗ gọi trong game."""
+    tooltip, others = [], {}
+    for record in records:
+        lines = tooltip_log_lines(record.get("out") or "")
+        if lines is None:
+            source = record.get("ra") or "?"
+            others[source] = others.get(source, 0) + 1
+        else:
+            colors = _COLOR_CODE_RE.findall(record.get("out") or "")
+            tooltip.append({"lines": lines, "colors": colors, "ra": record.get("ra"), "t": record.get("t")})
+    return {"tooltip": tooltip[-limit:], "other_count": sum(others.values()), "other_sources": others}
+
+
+_DESTROY_MARKERS = ("tieuhuy", "hoiphuc", "khoiphucdaocu")
 
 
 def destroy_marker_lines(records: Iterable[dict]) -> list[str]:
@@ -286,6 +404,14 @@ def destroy_marker_lines(records: Iterable[dict]) -> list[str]:
             if any(marker in _norm(line) for marker in _DESTROY_MARKERS) and line not in found:
                 found.append(line)
     return found
+
+
+def being_destroyed(records: Iterable[dict]) -> bool:
+    """Món đang rê có phải ô tạm 'Đang tiêu hủy' (game giữ vài giây sau khi Hủy) không.
+
+    Log 22/12 20:15:40: chỉ tooltip của ô tạm có dòng 'Nhấn phím trái ~ nhấn khôi phục đạo cụ'. Chữ 'Đang tiêu hủy' một
+    mình là chữ chung của game, có cả khi rê món thường (hơn 1100 lần trong cùng log) nên không dùng để kết luận."""
+    return any("khoiphucdaocu" in _norm(line) for line in destroy_marker_lines(records))
 
 
 def _norm(line: str) -> str:
@@ -480,7 +606,7 @@ class TooltipTextReader:
 
 def dump_line(slot: str, capture: dict, frida_lines: Optional[list[str]], ocr_lines: Optional[list[str]]) -> str:
     """Một dòng JSONL để chẩn đoán: chuỗi thô (kèm hàm, format, địa chỉ gọi) + kết quả phân tích + OCR."""
-    # 80 chuỗi cuối là đủ thấy tooltip dựng sau cùng; giữ file log nhỏ.
+    # Chỉ chuỗi tooltip; chat và chuỗi giao diện khác chỉ được đếm.
     return json.dumps({"slot": slot, "dropped": capture.get("dropped", 0), "error": capture.get("error"),
-                       "records": (capture.get("records") or [])[-80:], "frida": frida_lines, "ocr": ocr_lines},
+                       "records": records_for_log(capture.get("records") or []), "frida": frida_lines, "ocr": ocr_lines},
                       ensure_ascii=False)

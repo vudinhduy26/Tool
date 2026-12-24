@@ -1,6 +1,8 @@
 """Khung nút Mua, lưới Túi B, nút Hủy, Sắp xếp... lấy thẳng từ giao diện game qua Frida, chỉ đọc.
 
-Không click, không gõ phím, không ghi bộ nhớ game, không đọc chữ hay vật phẩm. Bản dò và Túi B dùng chung.
+Không click, không gõ phím, không ghi bộ nhớ game. Chữ được đọc: bảng thuộc tính món game đang vẽ, và số
+nguyên liệu trên bảng Đúc lại Thần Khí.
+Bản dò, Túi B, Vũ Khí và Tứ Linh dùng chung.
 Mỗi LayoutReader thuộc một PID và một cửa sổ; module không giữ trạng thái nào.
 Không xác minh được thì ném StopProbe; không bao giờ trả vị trí đoán hay vị trí đã lưu.
 """
@@ -8,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -23,6 +26,12 @@ BUILDS = {
         "label": "TNGH_FREE",
         "render": 0xaa1cc0,  # AUIManager::Render, ô 0x24 của vtable AUIManager
         "bytes": "515355568bf18b4e0c57e8d1e40a008ad884db74",
+        # Hàm vẽ bảng thuộc tính món (ecx = hộp Win_HintBoard hoặc Win_HintCompare). CECGameUIMan chỉ gọi hàm này
+        # (0x482893, 0x4828a7) trong khung hình có bảng: cờ +0x3d8 do ô đang được rê bật lên mỗi khung hình.
+        # Hộp này luôn có trong danh sách hộp với cờ hiện = 1 và Render rỗng, nên có tên trong danh sách KHÔNG có
+        # nghĩa là đang hiện. Gợi ý chữ ngắn đi đường khác (AUIManager::RenderHint) và không bao giờ tới đây.
+        "panel": 0x5b1170,
+        "panel_bytes": "80b9da03000000c681d8030000007405e9bbc9530032c0c3",
         "classes": {
             "game": [0xe69b9c, ".?AVCECGameUIMan@@"],    # chứa Túi B, Shop J, hộp Mua
             "top": [0xe739cc, ".?AVCECUIManager@@"],     # vẽ sau cùng nên nằm trên
@@ -32,9 +41,17 @@ BUILDS = {
             "popup": [0xe8752c, ".?AVCDlgQshopCheckSingle@@"],
             "shop": [0xe86fac, ".?AVCDlgQShop@@"],
             "shop_list": [0xe86c7c, ".?AVCDlgQshopSubItem@@"],
+            "hint": [0xe6a51c, ".?AVCDlgCursorHint@@"],  # Bảng thuộc tính món và bảng so sánh.
+            # Hộp 'DragDrop': hình món dính trên chuột. +0x28c là ô vừa nhấc (hàm xử lý bấm 0x9a46d0 của game so ô thả
+            # với nó: trùng thì đặt món về chỗ cũ), thả xong thì xóa về 0 và ẩn hộp (0x9a3ed0).
+            "drag": [0xe8b51c, ".?AVCDlgDragDrop@@"],
         },
     },
 }
+
+
+# Hộp chưa tra được lớp RTTI nên nhận bằng tên, rồi vẫn phải đúng kích thước, đúng hộp chứa và đúng chỗ control.
+NAMED = {"Win_EquipServ_Main": "forge", "Win_EquipServ_ArtifactRebuild": "artifact"}
 
 
 class Spec(NamedTuple):
@@ -53,28 +70,40 @@ LAYOUT = {
         "Btn_Arrange": Spec(0x370, (234, 379, 20, 20)),
         "Btn_Destroy": Spec(None, (234, 402, 20, 20)),
     }),
-    # XML ghi cao 225, nhưng game (0xa97812) lấy số lớn hơn giữa XML và ảnh nền của hộp: 229, khớp log 23/12 14:26.
-    "keep": (KEEP_BAGS, (240, 229), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
+    # XML ghi cao 225, nhưng game (RVA 0xa97812) lấy số lớn hơn giữa XML và ảnh nền của hộp. Ảnh nền cao 230: số nguyên
+    # duy nhất cho ra cả 179 ở tỷ lệ 0,78125 (log chủ 23/12) lẫn 211 ở 0,918 (máy 1366x768), xem _box_size.
+    "keep": (KEEP_BAGS, (240, 230), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
     "popup": (("Win_QshopCheckSingle",), (350, 200), {"Btn_Buy": Spec(0x2a4, (130, 155, 100, 30)),
                                                           "Edt_InputNum": Spec(0x294, (95, 97, 56, 24))}),
     "shop": (("Win_QShop",), (836, 576), {}),
     "shop_list": (("Win_QshopSubItem",), (500, 354), {
         f"Btn_Buy{i + 1}": Spec(None, ((215, 465)[i % 2], 45 + 71 * (i // 2), 28, 18)) for i in range(10)}),
+    # Khớp log dò của chủ 23/12 21:59 (1600x900, tỷ lệ 0,78125).
+    "forge": (("Win_EquipServ_Main",), (490, 500), {}),
+    "artifact": (("Win_EquipServ_ArtifactRebuild",), (364, 352), {
+        "Btn_Confirm": Spec(None, (187, 203, 97, 32)), "Img_Equip": Spec(None, (204, 116, 64, 64)),
+        "Img_Item": Spec(None, (218, 40, 36, 36))}),
 }
-TITLES = {"bag": "Túi B", "keep": "Túi Đế Vương", "popup": "hộp Mua", "shop": "Shop J", "shop_list": "danh sách món Shop J"}
+TITLES = {"bag": "Túi B", "keep": "Túi Đế Vương", "popup": "hộp Mua", "shop": "Shop J", "shop_list": "danh sách món Shop J",
+          "forge": "Nâng cấp trang bị", "artifact": "bảng Đúc lại Thần Khí"}
 CELL_NAMES = [f"Item_{i:02d}" for i in range(BAG_ROWS * BAG_COLS)]
 # Hộp con của Shop J lấy cỡ từ control chứa nó, không lấy cỡ trong XML riêng (500x354).
 SHOP_HOST = ("Sub_Item", (333, 34, 501, 354))
+# Hộp con -> (hộp chứa, control chứa nó, khung gốc của control đó).
+HOSTS = {"shop_list": ("shop", *SHOP_HOST), "artifact": ("forge", "Sub_Content", (118, 139, 364, 352))}
 # Game bỏ phần lẻ khi nhân tỷ lệ nên số nguyên lệch dưới 1 đơn vị; 0.01 là sai số float.
 ROUNDING = 1.01
+# Tỷ lệ nhỏ nhất tính tới khi suy ngược cỡ gốc: 0,5 là vùng vẽ 512x384.
+MIN_SCALE = 0.5
 # Bản sao ẩn của ô đang kéo, nằm trên lưới nhưng không phải vật cản.
 DRAG_COPY = "Item_X"
 
 SOURCE = r"""
 'use strict';
 const main = Process.enumerateModules()[0];
-const builds = __BUILDS__, members = __MEMBERS__;
+const builds = __BUILDS__, members = __MEMBERS__, named = __NAMED__;
 let profile = null, listener = null, idle = null, pending = null, lower = null;
+let panelProbe = null, panels = [], panelError = null;
 let calls = 0;
 const kinds = new Map();
 function detach() {
@@ -82,11 +111,14 @@ function detach() {
   idle = null;
   if (listener) listener.detach();
   listener = null;
+  if (panelProbe) panelProbe.detach();
+  panelProbe = null;
 }
 function finish(value) {
   const p = pending;
   pending = null;
   lower = null;
+  panels = [];
   if (p) { clearTimeout(p.timer); p.resolve(value); }
 }
 const ints = (p, offs) => offs.map(o => p.add(o).readS32());
@@ -109,8 +141,13 @@ function describe(dlg, manager) {
   const host = dlg.add(0x38).readPointer();
   const parent = host.isNull() ? null : host.add(0x10).readPointer();
   const layers = (parent || dlg).add(0x80).readU32() & manager.add(0x1c).readU32();
+  const name = text(dlg.add(0x4c).readPointer()), kind = kindOf(dlg) || named[name] || null;
   return {
-    id: dlg.toString(), ptr: dlg, kind: kindOf(dlg), name: text(dlg.add(0x4c).readPointer()),
+    // Cờ của hộp bảng thuộc tính, để bản dò đối chiếu lúc không rê, đang rê và sau khi thả.
+    ...(kind === 'hint' ? {hint: [...[0x94, 0x3b6, 0x3d8, 0x3d9, 0x3da].map(o => dlg.add(o).readU8()),
+                                  dlg.add(0x39c).readS32()]} : {}),
+    ...(kind === 'drag' ? {held: source(dlg)} : {}),
+    id: dlg.toString(), ptr: dlg, kind, name,
     hit: dlg.add(0x10).readU8() !== 0, layer: layers !== 0, image: !dlg.add(0x1c4).readPointer().isNull(),
     owner: dlg.add(0x34).readPointer().equals(manager),
     parent: parent && parent.toString(), host: host.isNull() ? null : ints(host, [0x84, 0x88]),
@@ -118,14 +155,60 @@ function describe(dlg, manager) {
     pos: ints(dlg, [0x9c, 0xa0]), size: ints(dlg, [0xa4, 0xa8]), base: ints(dlg, [0xac, 0xb0])
   };
 }
+// Ô mà món đang dính trên chuột được nhấc lên; null: game chưa ghi ô nào.
+function source(dlg) {
+  try {
+    const c = dlg.add(0x28c).readPointer();
+    return c.isNull() ? null : {dialog: text(c.add(0x10).readPointer().add(0x4c).readPointer()),
+                                control: text(c.add(0x18).readPointer())};
+  } catch (e) { return {error: e.message}; }
+}
+// Số nguyên liệu 'đang có/cần' của bảng Đúc lại Thần Khí. Game (0xa9bda0) đếm túi rồi ghi '%d/%d' vào chữ của chính
+// control hình nguyên liệu (AUIObject::SetText, +0xb8); số cần còn nằm riêng ở +0x138 nên dùng để đối chiếu.
+// Txt_Item2 KHÔNG phải số này: đó là Hồi Tố Lệnh của dòng 'Yêu cầu Quay lại'.
+function material(c) {
+  try { return {text: wide(c.add(0xb8).readPointer()), item: c.add(0x12c).readS32(), need: c.add(0x138).readS32()}; }
+  catch (e) { return {error: e.message}; }
+}
 // Từ trên xuống dưới, đúng thứ tự game thử chuột: đuôi danh sách control nằm trên.
 function controls(d) {
+  const counted = c => d.kind === 'artifact' && text(c.add(0x18).readPointer()) === 'Img_Item';
   const out = walk(d.ptr.add(0x24c).readPointer(), 8, 4, 2000).map(c => ({
+    ...(counted(c) ? {material: material(c)} : {}),
     id: c.toString(), name: text(c.add(0x18).readPointer()), mine: c.add(0x10).readPointer().equals(d.ptr),
     shown: c.add(0x78).readU8() !== 0, through: c.add(0x7b).readU8() !== 0,
     rect: ints(c, [0x84, 0x88, 0x8c, 0x90]), base: [0x94, 0x98, 0x9c, 0xa0].map(o => c.add(o).readFloat())
   }));
   return out.reverse();
+}
+// Chuỗi của game: UTF-16, số ký tự nằm ngay trước con trỏ 8 byte.
+function wide(p) {
+  if (p.isNull()) return '';
+  const n = p.sub(8).readS32();
+  if (n < 0 || n > 16000) throw Error('Độ dài chữ bảng thuộc tính lạ: ' + n);
+  return n ? p.readUtf16String(n) : '';
+}
+// Đầu hàm vẽ bảng thuộc tính. Chữ của món nằm ở mảng 30 chuỗi +0x390 (số phần tử +0x39c) mà game vừa đổ ra các control:
+// 0 tên, 3-5 thông tin cạnh hình, 11 Txt_EquipStrengthen, 13 mô tả, 14 ghi chú...
+function onPanel(dlg) {
+  if (!pending || !lower || kindOf(dlg) !== 'hint') return;
+  if (dlg.add(0x3da).readU8() === 0 || dlg.add(0x94).readU8() !== 1) return;  // Chưa dựng được chữ: game không vẽ.
+  const manager = dlg.add(0x34).readPointer(), count = dlg.add(0x39c).readS32();
+  if (kindOf(manager) !== 'game') throw Error('Bảng thuộc tính thuộc giao diện lạ');
+  if (count !== 30) throw Error('Số phần của bảng thuộc tính lạ: ' + count);
+  const list = dlg.add(0x390).readPointer(), parts = [];
+  for (let i = 0; i < count; i++) {
+    const part = wide(list.add(4 * i).readPointer());
+    if (part) parts.push([i, part]);
+  }
+  const control = manager.add(0x2c4).readPointer();
+  const owner = control.isNull() ? null : control.add(0x10).readPointer();
+  const body = dlg.add(0x2d8).readPointer();
+  panels.push({
+    board: text(dlg.add(0x4c).readPointer()), rect: [...ints(dlg, [0x9c, 0xa0]), ...ints(dlg, [0xa4, 0xa8])], parts,
+    body: body.isNull() || body.add(0x78).readU8() === 0 ? null : ints(body, [0x84, 0x88, 0x8c, 0x90]),
+    control: owner && text(control.add(0x18).readPointer()), dialog: owner && text(owner.add(0x4c).readPointer())
+  });
 }
 const hits = (a, b) => a.pos[0] < b.pos[0] + b.size[0] && b.pos[0] < a.pos[0] + a.size[0] &&
                        a.pos[1] < b.pos[1] + b.size[1] && b.pos[1] < a.pos[1] + a.size[1];
@@ -140,19 +223,19 @@ function onRender(manager) {
   calls++;
   if (!pending) return;
   const kind = kindOf(manager);
-  if (kind === 'game') { lower = gather(manager); return; }
+  if (kind === 'game') { lower = gather(manager); panels = []; panelError = null; return; }
   if (kind !== 'top' || !lower) return;
   const upper = gather(manager);
   const dialogs = [...upper.dialogs, ...lower.dialogs];
   const targets = dialogs.filter(d => d.kind && members[d.kind]);
   for (const d of dialogs) {
     const target = targets.includes(d);
-    if (target || targets.some(t => hits(t, d))) d.controls = controls(d);
+    if (target || pending.full || targets.some(t => hits(t, d))) d.controls = controls(d);
     if (target) d.members = Object.fromEntries(Object.entries(members[d.kind]).map(
       ([name, off]) => [name, d.ptr.add(off).readPointer().toString()]));
   }
   for (const d of dialogs) delete d.ptr;
-  finish({viewport: lower.viewport, dialogs, calls});
+  finish({viewport: lower.viewport, dialogs, calls, panels, panel_error: panelError});
 }
 rpc.exports = {
   info() { return {pid: Process.id, path: main.path}; },
@@ -162,7 +245,9 @@ rpc.exports = {
     const render = main.base.add(p.render);
     const bytes = p.bytes.match(/../g).map(h => parseInt(h, 16));
     if (Process.arch !== 'ia32' || !bytes.every((b, i) => render.add(i).readU8() === b)
-        || !main.base.add(p.classes.base[0] + 0x24).readPointer().equals(render)) throw Error('Sai bản Render');
+        || !main.base.add(p.classes.base[0] + 0x24).readPointer().equals(render)
+        || !p.panel_bytes.match(/../g).every((h, i) => main.base.add(p.panel + i).readU8() === parseInt(h, 16)))
+      throw Error('Sai bản Render');
     for (const [kind, [rva, rtti]] of Object.entries(p.classes)) {
       // vtable[-1] -> Complete Object Locator -> TypeDescriptor -> tên lớp.
       const type = main.base.add(rva - 4).readPointer().add(12).readPointer();
@@ -172,13 +257,18 @@ rpc.exports = {
     profile = p;
   },
   // Chụp trong lúc game vẽ một khung hình: mọi hộp cùng thời điểm, không đọc giữa lúc game đang sửa danh sách.
-  snapshot(timeout) {
+  // full (chỉ bản dò dùng): kèm tên và khung control của mọi hộp đang hiện, không kèm chữ.
+  snapshot(timeout, full) {
     if (!profile || pending) throw Error('Bản chụp trước chưa xong');
     if (idle) clearTimeout(idle);
     idle = setTimeout(detach, 5000);  // Không ai hỏi nữa thì tự gỡ hook.
     return new Promise(resolve => {
       const before = calls;
-      pending = {resolve, timer: setTimeout(() => finish({error: calls === before ? 'idle' : 'nogame'}), timeout)};
+      pending = {resolve, full: !!full, timer: setTimeout(() => finish({error: calls === before ? 'idle' : 'nogame'}), timeout)};
+      // Truyền hàm thay cho {onEnter}: Frida chỉ dò tại điểm này, không đụng địa chỉ trả về trên ngăn xếp.
+      if (!panelProbe) panelProbe = Interceptor.attach(main.base.add(profile.panel), function () {
+        try { onPanel(this.context.ecx); } catch (e) { panelError = e.message; }  // Không làm hỏng việc tìm nút.
+      });
       if (!listener) listener = Interceptor.attach(main.base.add(profile.render), { onEnter() {
         try { onRender(this.context.ecx); } catch (e) { finish({error: 'read', detail: e.message}); }
       }});
@@ -187,7 +277,7 @@ rpc.exports = {
   hooked() { return listener !== null; },
   stop() { finish({error: 'stopped'}); detach(); }
 };
-""".replace("__BUILDS__", json.dumps(BUILDS, ensure_ascii=False)).replace("__MEMBERS__", json.dumps(
+""".replace("__BUILDS__", json.dumps(BUILDS, ensure_ascii=False)).replace("__NAMED__", json.dumps(NAMED)).replace("__MEMBERS__", json.dumps(
     {kind: {name: spec.offset for name, spec in controls.items() if spec.offset is not None}
      for kind, (_names, _size, controls) in LAYOUT.items()}))
 
@@ -197,6 +287,9 @@ ERRORS = {
     "read": "Không đọc được danh sách hộp thoại",
     "stopped": "Bộ dò khung đã bị gỡ",
 }
+
+
+ARTIFACT_NAMES = {"Btn_Confirm": "nút Đúc lại", "Img_Equip": "ô vũ khí", "Img_Item": "ô nguyên liệu"}
 
 
 class Target(NamedTuple):
@@ -209,6 +302,8 @@ class Target(NamedTuple):
         title = TITLES[self.kind] + (f" {self.bag}" if self.bag else "")
         if self.control.startswith("Item_"):
             return f"ô #{int(self.control[5:]) + 1} {title}"
+        if self.kind == "artifact":
+            return f"{ARTIFACT_NAMES[self.control]} của {title}"
         return f"{'ô SL' if self.control == 'Edt_InputNum' else 'nút'} {self.control} của {title}"
 
 
@@ -222,6 +317,17 @@ def keep_cell(bag, index):
     return Target("keep", CELL_NAMES[index], bag)
 
 
+def cell_key(target):
+    """Ô túi theo cách Snapshot.held() gọi tên."""
+    return target.bag or LAYOUT[target.kind][0][0], target.control
+
+
+def held_title(held):
+    dialog, control = held
+    kind = "Túi B" if dialog in LAYOUT["bag"][0] else f"Túi Đế Vương {dialog}" if dialog in KEEP_BAGS else dialog
+    return f"ô #{CELL_NAMES.index(control) + 1} {kind}" if control in CELL_NAMES else f"{control or 'ô không rõ'} {kind}".strip()
+
+
 def shop_buy(slot):
     if not 1 <= slot <= 10:
         raise StopProbe("Món Shop J chưa được gán nút Mua 1..10.")
@@ -232,6 +338,9 @@ SORT = Target("bag", "Btn_Arrange")
 DESTROY = Target("bag", "Btn_Destroy")
 CONFIRM = Target("popup", "Btn_Buy")
 QUANTITY = Target("popup", "Edt_InputNum")
+ARTIFACT_CONFIRM = Target("artifact", "Btn_Confirm")
+ARTIFACT_ITEM = Target("artifact", "Img_Equip")
+ARTIFACT_MATERIAL = Target("artifact", "Img_Item")
 
 
 class Frame(NamedTuple):
@@ -249,12 +358,58 @@ class Frame(NamedTuple):
         return self.left <= point[0] < self.left + self.width and self.top <= point[1] < self.top + self.height
 
 
+HINT_BOARD, COMPARE_BOARD = "Win_HintBoard", "Win_HintCompare"
+
+
+class Panel(NamedTuple):
+    """Một bảng thuộc tính game vẽ trong khung hình vừa rồi."""
+    frame: Frame
+    parts: tuple         # ((số thứ tự, chữ còn mã màu), ...) đúng thứ tự trong hộp của game, bỏ phần rỗng.
+    control: str | None  # Control đang được rê và hộp chứa nó, theo chính game.
+    dialog: str | None
+    compare: bool = False      # Bảng của món đang MẶC, game vẽ cạnh bảng món đang rê để so sánh.
+    body: Frame | None = None  # Phần chữ thuộc tính (Txt_EquipStrengthen) trong bảng.
+
+    def crop(self, origin, size):
+        """Khung nguyên pixel trong client (x, y, w, h), đã cắt phần nằm ngoài cửa sổ."""
+        left, top = max(0, round(self.frame.left - origin[0])), max(0, round(self.frame.top - origin[1]))
+        right = min(size[0], round(self.frame.left - origin[0] + self.frame.width))
+        bottom = min(size[1], round(self.frame.top - origin[1] + self.frame.height))
+        return left, top, right - left, bottom - top
+
+
 def _near(values, expected, tolerance):
     return all(abs(a - b) <= tolerance for a, b in zip(values, expected, strict=True))
 
 
+def _floors(size, value):
+    """size có phải phần nguyên của value không; 0.01 là sai số float32 của tỷ lệ."""
+    return value - 1 - 0.01 < size <= value + 0.01
+
+
+def _box_size(size, base, known, scale):
+    """Một chiều của hộp có đúng là `known` (cỡ thật trong XML hoặc ảnh nền) sau phép làm tròn của game không.
+
+    Game có đúng hai phép tính (đọc trong xajh.exe):
+      đổi tỷ lệ (0xe8f9d0): hiện = int(gốc x tỷ lệ + 0,1), gốc giữ nguyên;
+      đặt cỡ (0xe977a0):    hiện = int(cỡ thật x tỷ lệ), gốc = int(hiện / tỷ lệ + 0,5).
+    Phép sau làm gốc hụt dưới 1 / tỷ lệ đơn vị, rồi số hụt đó được giữ khi cửa sổ đổi cỡ: Túi Đế Vương cao 230 thành
+    229 ở 0,78125 và 230 ở 0,918. Hụt tính theo tỷ lệ lúc đặt, không biết được nên lấy MIN_SCALE.
+    """
+    if _floors(size, base * scale + 0.1):
+        return 0 <= known - base < 1 / MIN_SCALE + 0.5
+    return _floors(size, known * scale) and base == int(size / scale + 0.5)
+
+
 def _inside(rect, x, y):
     return rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]
+
+
+def _control_base(c, known, scale):
+    """Cỡ gốc của ô con: đúng XML, hoặc game vừa đặt cỡ rồi suy ngược bằng khung / tỷ lệ (0xebe25d, không làm tròn)."""
+    return _near(c["base"], known, 0.6) or scale > 0 and all(
+        abs(b - k) <= 0.6 or abs(b - v / scale) <= 0.01 and abs(v - k * scale) <= ROUNDING
+        for b, k, v in zip(c["base"], known, c["rect"], strict=True))
 
 
 class Snapshot:
@@ -262,6 +417,7 @@ class Snapshot:
 
     def __init__(self, data, pos):
         self.dialogs, self.pos = data["dialogs"], pos
+        self._panels, self._panel_error = data.get("panels") or [], data.get("panel_error")
         self.viewport = left, top, right, bottom = data["viewport"]
         # Game không khai báo DPI: tọa độ trong game x DPI màn hình / DPI cửa sổ = pixel thật.
         self.factor = 1 if pos.awareness == 2 else pos.monitor_dpi / pos.window_dpi
@@ -284,29 +440,53 @@ class Snapshot:
         d, (names, base, _controls) = found[0], LAYOUT[kind]
         if d["name"] not in names or not d["owner"]:
             raise StopProbe(f"{title} có tên lạ {d['name']!r}.")
-        if kind == "shop_list":
-            sized = self._fills_shop(d)
+        if kind in HOSTS:
+            sized = self._fills_host(kind, d)
         else:
-            sized = d["base"] == list(base) and _near(d["size"], [v * d["scale"] for v in base], ROUNDING)
+            sized = d["scale"] > 0 and all(map(_box_size, d["size"], d["base"], base, [d["scale"]] * 2))
         if not sized or not 0.25 <= d["scale"] <= 4:
             raise StopProbe(f"{title} không đúng kích thước đã biết: gốc {d['base']}, đang hiện {d['size']}, "
                             f"tỷ lệ {d['scale']:.4f}.")
         return d
 
-    def _fills_shop(self, d):
-        """Hộp con phải nằm khít control chứa nó trong Shop J đang mở.
+    def unit(self):
+        """Số px màn hình cho một đơn vị giao diện game; None khi không có hộp nào đã biết đang mở."""
+        found = [d["scale"] for d in self.dialogs if d["kind"] in LAYOUT and d["layer"]]
+        found = found or [d["scale"] for d in self.dialogs if d["layer"] and str(d["name"]).startswith("Win_EquipServ")]
+        return found[0] * self.factor if found and 0.25 <= found[0] <= 4 else None
+
+    def held(self):
+        """(tên hộp, tên control) của ô mà món đang dính trên chuột được nhấc lên. None: chuột không cầm món.
+
+        Đang cầm mà không rõ ô nào thì trả ("", "").
+        """
+        drag = self.shown("drag")
+        if not drag:
+            return None
+        found = [d.get("held") or {} for d in drag]
+        return (found[0].get("dialog") or "", found[0].get("control") or "") if len(found) == 1 else ("", "")
+
+    def _fills_host(self, kind, d):
+        """Hộp con phải nằm khít control chứa nó trong hộp chính đang mở (Shop J, Nâng cấp trang bị).
 
         Game làm tròn cỡ control rồi suy ngược cỡ gốc (277 / 0,78125 = 354,56 -> 355), nên cỡ gốc của hộp con đổi
         theo tỷ lệ: so đúng phép tính đó thay vì so với XML.
         """
-        shop, (name, base) = self.dialog("shop"), SHOP_HOST
+        parent, name, base = HOSTS[kind]
+        shop = self.dialog(parent)
         hosts = [c for c in shop["controls"] if c["name"] == name and c["shown"]]
-        if (d["parent"] != shop["id"] or len(hosts) != 1 or not _near(hosts[0]["base"], base, 0.6)
+        if (d["parent"] != shop["id"] or len(hosts) != 1 or not _control_base(hosts[0], base, shop["scale"])
                 or d["host"] != hosts[0]["rect"][:2]
                 or d["pos"] != [a + b for a, b in zip(shop["pos"], d["host"])]):
-            raise StopProbe(f"{TITLES['shop_list']} không khớp vị trí Shop J đang mở.")
-        return (d["size"] == hosts[0]["rect"][2:] and _near(d["size"], [v * d["scale"] for v in base[2:]], ROUNDING)
-                and d["base"] == [int(v / d["scale"] + 0.5) for v in d["size"]])
+            raise StopProbe(f"{TITLES[kind]} không khớp vị trí {TITLES[parent]} đang mở.")
+        size, scale, known, host = d["size"], d["scale"], base[2:], hosts[0]["rect"][2:]
+        if scale <= 0:
+            return False
+        if size == host and d["base"] == [int(v / scale + 0.5) for v in size]:  # Vừa đặt theo control chứa nó.
+            return _near(size, [v * scale for v in known], ROUNDING)
+        # Cửa sổ đã đổi tỷ lệ sau lúc đặt: gốc giữ nguyên, cỡ tính lại từ gốc nên lệch control đúng phần gốc đã lệch.
+        return all(_floors(v, b * scale + 0.1) and abs(b - k) <= 1 / MIN_SCALE and abs(v - h) <= abs(b - k) * scale + 1
+                   for v, b, k, h in zip(size, d["base"], known, host, strict=True))
 
     def control(self, target):
         if target.kind == "keep" and target.bag not in KEEP_BAGS:
@@ -321,7 +501,7 @@ class Snapshot:
             raise StopProbe(f"{target} không phải control mà hộp đang dùng.")
         if not c["shown"]:
             raise StopProbe(f"{target} đang ẩn.")
-        if not _near(c["base"], spec.rect, 0.6) or not _near(c["rect"], [v * d["scale"] for v in spec.rect], ROUNDING):
+        if not _control_base(c, spec.rect, d["scale"]) or not _near(c["rect"], [v * d["scale"] for v in spec.rect], ROUNDING):
             raise StopProbe(f"{target} không đúng bố cục đã biết: gốc {c['base']}, đang hiện {c['rect']}.")
         return d, c
 
@@ -329,18 +509,64 @@ class Snapshot:
         k, (ox, oy) = self.factor, self.pos.origin
         return Frame((self.viewport[0] + x) * k + ox, (self.viewport[1] + y) * k + oy, w * k, h * k)
 
+    def panels(self):
+        """Các bảng thuộc tính game vừa vẽ, theo px màn hình; rỗng nếu lúc này không có bảng nào hiện.
+
+        Khi so sánh với đồ đang mặc, game vẽ thêm một bảng riêng: phần tử đó có compare=True.
+        """
+        if self._panel_error:
+            raise StopProbe(f"Không đọc được bảng thuộc tính: {self._panel_error}.")
+        found = []
+        for p in self._panels:
+            frame = self._screen(*p["rect"])
+            ox, oy = self.pos.origin
+            if (min(frame.width, frame.height) < 8 or frame.left >= ox + self.pos.size[0]
+                    or frame.top >= oy + self.pos.size[1] or frame.left + frame.width <= ox
+                    or frame.top + frame.height <= oy):
+                raise StopProbe(f"Khung bảng thuộc tính không hợp lệ: {p['rect']}.")
+            if p["board"] not in (HINT_BOARD, COMPARE_BOARD):
+                raise StopProbe(f"Bảng thuộc tính có tên lạ {p['board']!r}.")
+            x, y = p["rect"][:2]
+            body = self._screen(x + p["body"][0], y + p["body"][1], *p["body"][2:]) if p["body"] else None
+            found.append(Panel(frame, tuple((i, t) for i, t in p["parts"]), p["control"], p["dialog"],
+                               p["board"] == COMPARE_BOARD, body))
+        if sum(not p.compare for p in found) > 1:
+            raise StopProbe("Game vẽ hai bảng thuộc tính cùng lúc, không biết bảng nào là món đang rê.")
+        return found
+
+    def control_frame(self, d, c):
+        """Khung px màn hình của một control; không nằm trọn trong cửa sổ thì dừng."""
+        x, y, w, h = c["rect"]
+        frame = self._screen(d["pos"][0] + x, d["pos"][1] + y, w, h)
+        (ox, oy), (width, height) = self.pos.origin, self.pos.size
+        if not (ox <= frame.left and oy <= frame.top and frame.left + frame.width <= ox + width + 1
+                and frame.top + frame.height <= oy + height + 1):
+            raise StopProbe(f"{c['name']} nằm ngoài vùng game đang hiện.")
+        return frame
+
+    def board_at(self, point):
+        """Bảng chính game đang vẽ cho đúng ô túi chứa `point` (px màn hình), kèm có bảng so sánh không.
+
+        None: chưa vẽ bảng nào, hoặc bảng là của control khác.
+        """
+        panels = self.panels()
+        main = next((p for p in panels if not p.compare), None)
+        for d in self.dialogs if main is not None else ():
+            if d["kind"] in ("bag", "keep") and d["layer"] and d["name"] == main.dialog:
+                for c in d["controls"]:
+                    if c["name"] == main.control and c["shown"] and self.control_frame(d, c).contains(point):
+                        return main, len(panels) > 1
+        return None
+
     def dialog_frame(self, d):
         return self._screen(*d["pos"], *d["size"])
 
     def frame(self, target):
         d, c = self.control(target)
-        x, y, w, h = c["rect"]
-        frame = self._screen(d["pos"][0] + x, d["pos"][1] + y, w, h)
-        ox, oy = self.pos.origin
-        if not (ox <= frame.left and oy <= frame.top and frame.left + w * self.factor <= ox + self.pos.size[0] + 1
-                and frame.top + h * self.factor <= oy + self.pos.size[1] + 1):
-            raise StopProbe(f"{target} nằm ngoài vùng game đang hiện.")
-        return frame
+        try:
+            return self.control_frame(d, c)
+        except StopProbe:
+            raise StopProbe(f"{target} nằm ngoài vùng game đang hiện.") from None
 
     def cover(self, target):
         """Tên thứ sẽ nhận cú click thay cho control này, hoặc None. Tooltip không nằm trong danh sách hộp."""
@@ -393,6 +619,10 @@ class LayoutReader:
         self._script = self._api = None
         self._grids = {}  # (loại, tên túi) -> khung các ô lúc bắt đầu, chỉ để biết điểm đã quét là ô số mấy.
 
+    @property
+    def digest(self):
+        return self._digest
+
     def __enter__(self):
         try:
             self._open()
@@ -443,17 +673,31 @@ class LayoutReader:
                 if name == "unload":
                     self._unload_failed()
 
-    def snapshot(self):
+    def snapshot(self, full=False):
         if self._api is None:
             raise StopProbe("Bộ dò khung chưa mở hoặc đã đóng.")
         verify(self.pid, self.hwnd, self._pos)
         self._trace({"step": "rpc snapshot"})
-        data = self._api.snapshot(self.TIMEOUT_MS)
+        data = self._api.snapshot(self.TIMEOUT_MS, True) if full else self._api.snapshot(self.TIMEOUT_MS)
         self._record(data)
         if error := data.get("error"):
             raise StopProbe(ERRORS.get(error, error) + ". Đã dừng.")
         verify(self.pid, self.hwnd, self._pos)
         return Snapshot(data, self._pos)
+
+    def panels(self):
+        """Bảng thuộc tính đang hiện lúc này. Đo lại cửa sổ mỗi lần: đổi cỡ hay dời cửa sổ thì khung mới vẫn đúng."""
+        self._pos = geometry(self.hwnd)
+        return self.snapshot().panels()
+
+    def unit(self):
+        self._pos = geometry(self.hwnd)
+        return self.snapshot().unit()
+
+    def artifact_open(self):
+        """Bảng Đúc lại Thần Khí có đang mở không. Đo lại cửa sổ mỗi lần hỏi."""
+        self._pos = geometry(self.hwnd)
+        return bool(self.snapshot().shown("artifact"))
 
     def frames(self, targets, wait, *, cover=False, timeout=2.0):
         """Khung của các target, giống hệt nhau qua hai bản chụp liên tiếp. Hết giờ thì dừng kèm lý do cuối."""
@@ -554,6 +798,16 @@ def reference_problem(snap, kind):
         return None
     corner = "trên trái" if kind == "shop" else "dưới phải"
     return f"{TITLES[kind]} cách góc {corner} {gaps[0]:.0f}, {gaps[1]:.0f} đơn vị giao diện, khác cách bày chuẩn"
+
+
+def artifact_material(snap):
+    """(đang có, cần) của nguyên liệu Đúc lại, đọc từ chính chuỗi game đang vẽ. Không chắc thì dừng."""
+    _d, c = snap.control(ARTIFACT_MATERIAL)
+    data = c.get("material") or {}
+    match = re.fullmatch(r"([0-9]{1,9})/([0-9]{1,6})", data.get("text") or "")
+    if not match or not (data.get("item") or 0) > 0 or int(match[2]) != data.get("need") or int(match[2]) <= 0:
+        raise StopProbe(f"Số nguyên liệu trong game không hợp lệ: {data}.")
+    return int(match[1]), int(match[2])
 
 
 def match_saved(snap, targets, point):

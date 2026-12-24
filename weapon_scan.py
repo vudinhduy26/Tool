@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+import cv2
+import numpy as np
 from PIL import Image, ImageChops
 from config import AppConfig, WeaponSkillFilter
 from matcher import (
@@ -13,7 +15,7 @@ from weapon_skill_catalog import weapon_skill_catalog
 
 
 Rect = tuple[int, int, int, int]
-OPT_COUNT = 5
+OPT_COUNT = 5  # Tối thiểu; Xích Ma Luyện Hồn của chủ (log 23/12 22:36) có 7 OPT xanh.
 UNCLEAR_OPT = "Không đọc rõ tên hoặc giá trị của một dòng OPT. Mở ảnh gốc để kiểm tra."
 OPT_LINE = re.compile(r"([^\[\]]+?)([+\-])\s*(\d+(?:\s+\d+)*(?:[.,]\d+)?)\s*(%?)")
 
@@ -28,18 +30,19 @@ def contains_region(outer: Rect, inner: Rect) -> bool:
     return iw > 0 and ih > 0 and x <= ix and y <= iy and ix + iw <= x + w and iy + ih <= y + h
 
 
+def size_changed(what: str, old, new) -> str:
+    """Giao diện game không co giãn theo tỷ lệ cửa sổ, nên vị trí chọn ở cỡ khác không quy đổi chắc chắn được."""
+    return (f"{what} được chọn khi khung game {old[0]}x{old[1]}, giờ là {new[0]}x{new[1]}. "
+            "Hãy chọn lại, tool không tự đoán vị trí.")
+
+
 def resolve_weapon_region(region: Rect, reference: Rect | None, client: Rect) -> Rect:
     if reference is not None:
         if not contains_region(reference, region):
             raise ValueError("Vùng đã lưu nằm ngoài khung game cũ. Hãy chọn lại.")
-        rx, ry, rw, rh = reference
-        cx, cy, cw, ch = client
-        x, y, w, h = region
-        left = cx + round((x - rx) * cw / rw)
-        top = cy + round((y - ry) * ch / rh)
-        right = cx + round((x + w - rx) * cw / rw)
-        bottom = cy + round((y + h - ry) * ch / rh)
-        region = (left, top, right - left, bottom - top)
+        if tuple(reference[2:]) != tuple(client[2:]):
+            raise ValueError(size_changed("Vùng OPT", reference[2:], client[2:]))
+        region = (region[0] - reference[0] + client[0], region[1] - reference[1] + client[1], *region[2:])
     if min(region[2:]) < 10 or not contains_region(client, region):
         raise ValueError("Vùng OCR phải nằm trọn trong phần hiển thị game. Hãy chọn lại.")
     return region
@@ -90,6 +93,65 @@ def filter_green_text(raw: Image.Image) -> tuple[Image.Image, int, bool]:
     return ink, count, clipped
 
 
+MIN_TOOLTIP_LINES = 4
+
+
+def find_tooltips(image: Image.Image) -> list[Rect]:
+    """Các khung (x, y, w, h) có dạng khối OPT xanh trong ảnh cả cửa sổ game.
+
+    Tooltip là ít nhất 4 dòng chữ xanh thẳng lề trái, cách đều nhau. Cỏ cây, tên nhân vật, nhiệm vụ không có dạng này
+    nên không phụ thuộc người dùng chọn vùng quét trúng tooltip hay không. Khung chat hệ thống chữ xanh thì có
+    (ảnh thật 23/12): StaticGreen bỏ những khối vẫn còn khi tooltip đã tắt.
+    """
+    mask = np.asarray(green_ink(image)) > 0
+    # Nối chữ trong một dòng: khoảng trắng giữa hai từ nhỏ hơn khoảng cách hai dòng.
+    joined = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((1, 15), np.uint8))
+    count, _labels, stats, _centers = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    lines = sorted((int(y), int(x), int(w), int(h)) for x, y, w, h, area in stats[1:count]
+                   if 7 <= h <= 30 and w >= max(40, 3 * h) and area >= 0.3 * w * h)
+    found: list[Rect] = []
+    used: set[tuple[int, int, int, int]] = set()
+    for i, first in enumerate(lines):
+        if first in used:
+            continue
+        block = [first]
+        pitch = None
+        for line in lines[i + 1:]:
+            gap = (line[0] + line[3] / 2) - (block[-1][0] + block[-1][3] / 2)
+            if abs(line[1] - first[1]) > 5 or gap < 9:
+                continue
+            if gap > 45 or (pitch is not None and abs(gap - pitch) > max(4, 0.25 * pitch)):
+                break
+            pitch = gap if pitch is None else pitch
+            block.append(line)
+        if len(block) < MIN_TOOLTIP_LINES:
+            continue
+        used.update(block)
+        left, top = min(b[1] for b in block), block[0][0]
+        right, bottom = max(b[1] + b[2] for b in block), max(b[0] + b[3] for b in block)
+        x, y = max(0, left - 3), max(0, top - 3)
+        found.append((x, y, min(image.width, right + 3) - x, min(image.height, bottom + 3) - y))
+    return found
+
+
+class StaticGreen:
+    """Khối chữ xanh không phải tooltip (chat hệ thống, bảng thông tin): vẫn y nguyên sau khi rê chuột đi chỗ khác."""
+
+    def __init__(self) -> None:
+        self._blocks: list[tuple[Rect, Image.Image]] = []
+
+    def learn(self, image: Image.Image) -> None:
+        self._blocks = [(rect, green_ink(crop_rect(image, rect))) for rect in find_tooltips(image)]
+
+    def new_tooltip(self, image: Image.Image) -> Rect | None:
+        """Khối OPT không nằm trong các khối đã biết. Khớp cả vị trí lẫn nét chữ nên OPT mới ở cùng chỗ vẫn được nhận."""
+        for rect in find_tooltips(image):
+            if not any(rect == known and same_green_ink(ink, green_ink(crop_rect(image, rect)), 0.02)
+                       for known, ink in self._blocks):
+                return rect
+        return None
+
+
 @dataclass(frozen=True)
 class WeaponSkill:
     sect: str
@@ -108,11 +170,15 @@ class WeaponReading:
     scene: Image.Image | None = None
     selection: Rect | None = None
     detected: Rect | None = None
+    # Vùng màn hình mà `detected` tính theo, khi tooltip được tự tìm trong cả cửa sổ game.
+    search: Rect | None = None
     tooltip_missing: bool = False
     # Hệ số chuẩn hóa DPI đã áp cho raw/scene; detected và selection tính theo ảnh đã chuẩn hóa.
     scale: float = 1.0
     # Đọc bằng Frida: khóa nội dung (OPT + kỹ năng) để nhận ra kết quả cũ sau khi bấm; rỗng = OCR.
     text_key: str = ""
+    # OPT Frida đọc được kể cả khi không xác nhận được bảng đang hiện; chỉ để hiện lúc vẽ vùng, không dùng để quyết định.
+    opts_seen: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -140,7 +206,7 @@ def weapon_skill_rule_warning(cfg: AppConfig) -> str:
     )]
     if not overlap:
         return ""
-    return f"{', '.join(dict.fromkeys(overlap))} cũng là OPT bắt buộc. Kỹ năng cuối không tính vào 5 OPT; kiểm tra bảng OPT."
+    return f"{', '.join(dict.fromkeys(overlap))} cũng là OPT bắt buộc. Kỹ năng cuối không tính vào số OPT; kiểm tra bảng OPT."
 
 
 def recognize_weapon_sect(text: str) -> str | None:
@@ -160,7 +226,7 @@ def normalize_opt(line: str) -> str:
 
 
 def could_match_opts(cfg: AppConfig, lines: list[str]) -> bool:
-    # Each mask records occupied rows. Try all assignments (at most 32 masks)
+    # Each mask records occupied rows. Try all assignments (few rows, few masks)
     # so overlapping aliases cannot make a greedy match discard a possible hit.
     rules = [r for r in cfg.rules if r.enabled and r.name.strip()]
     if not rules:
@@ -179,8 +245,8 @@ def could_match_opts(cfg: AppConfig, lines: list[str]) -> bool:
 
 
 def evaluate_weapon_reading(cfg: AppConfig, reading: WeaponReading) -> WeaponEvaluation:
-    lines = [normalize_opt(line) for line in reading.lines[:OPT_COUNT]]
-    unclear = reading.issue == UNCLEAR_OPT and len(lines) == OPT_COUNT and reading.skill is not None
+    lines = [normalize_opt(line) for line in reading.lines]
+    unclear = reading.issue == UNCLEAR_OPT and len(lines) >= OPT_COUNT and reading.skill is not None
     opts = evaluate_ocr_lines(lines, cfg.rules if cfg.weapon_use_opts and not reading.issue else [],
                               cfg.min_matched_rules, ignore_diacritics=cfg.ignore_diacritics)
     rule = cfg.weapon_skill_filter
