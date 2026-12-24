@@ -185,6 +185,7 @@ def loop_tab(empty_map, usage=None):
     tab._reg.side_effect = lambda r: r
     tab._px.side_effect = round
     tab._scanned_count = tab._empty_count = 0
+    tab._being_destroyed_cells = Mock(return_value=[])  # Không có ô tạm 'Đang tiêu hủy'.
     tab._scan_only_empty_map.return_value = list(empty_map)
     tab._read_bag_usage.return_value = usage
     tab._scan_only_suspects.side_effect = lambda reg, emap, label: BagFilterTab._scan_only_suspects(tab, reg, emap, label)

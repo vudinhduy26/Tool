@@ -392,7 +392,7 @@ def records_for_log(records: Iterable[dict], limit: int = 40) -> dict:
     return {"tooltip": tooltip[-limit:], "other_count": sum(others.values()), "other_sources": others}
 
 
-_DESTROY_MARKERS = ("tieuhuy", "hoiphuc")
+_DESTROY_MARKERS = ("tieuhuy", "hoiphuc", "khoiphucdaocu")
 
 
 def destroy_marker_lines(records: Iterable[dict]) -> list[str]:
@@ -404,6 +404,14 @@ def destroy_marker_lines(records: Iterable[dict]) -> list[str]:
             if any(marker in _norm(line) for marker in _DESTROY_MARKERS) and line not in found:
                 found.append(line)
     return found
+
+
+def being_destroyed(records: Iterable[dict]) -> bool:
+    """Món đang rê có phải ô tạm 'Đang tiêu hủy' (game giữ vài giây sau khi Hủy) không.
+
+    Log 22/12 20:15:40: chỉ tooltip của ô tạm có dòng 'Nhấn phím trái ~ nhấn khôi phục đạo cụ'. Chữ 'Đang tiêu hủy' một
+    mình là chữ chung của game, có cả khi rê món thường (hơn 1100 lần trong cùng log) nên không dùng để kết luận."""
+    return any("khoiphucdaocu" in _norm(line) for line in destroy_marker_lines(records))
 
 
 def _norm(line: str) -> str:

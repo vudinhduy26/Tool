@@ -398,6 +398,7 @@ class ScanSafetyTests(unittest.TestCase):
         tab._px.side_effect = round
         tab._count_filled_visible_slots.side_effect = lambda *args: sum(1 for item in bag[:35] if item is not None)
         tab._read_bag_usage.side_effect = lambda reg: (sum(1 for item in bag if item is not None), 130)
+        tab._being_destroyed_cells = Mock(return_value=[])  # Không có ô tạm 'Đang tiêu hủy'.
         tab._is_slot_empty_fast.side_effect = lambda x, y: (slots.index((x, y)) >= len(bag)
                                                             or bag[slots.index((x, y))] is None)
         tab._read_bag_tooltip.return_value = (["Thuộc tính", "Không đạt yêu cầu"], "full")
@@ -439,6 +440,7 @@ class GoodItemTests(unittest.TestCase):
         tab._do_click = Mock()
         tab._exit_destroy_mode = Mock()
         tab._save_move_fail_snapshot = Mock()
+        tab._being_destroyed_cells = Mock(return_value=[])  # Không có ô tạm 'Đang tiêu hủy'.
         tab._is_slot_empty_fast = Mock(side_effect=lambda x, y: x >= 500)  # Nguồn còn đồ, đích trống.
         tab.stop_auto = Mock(side_effect=lambda reason: self.assertTrue(tab._stop_event.is_set()))
         keep_slots = compute_grid_centers((500, 0, 100, 100), 2, 2)

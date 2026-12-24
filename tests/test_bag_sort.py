@@ -55,6 +55,7 @@ class BagSortTest(unittest.TestCase):
         def compact(x, y):
             bag[:] = [item for item in bag if item is not None]
 
+        tab._being_destroyed_cells = Mock(return_value=[])  # Không có ô tạm 'Đang tiêu hủy'.
         tab._is_slot_empty_fast.side_effect = empty
         tab._read_bag_tooltip.side_effect = read
         tab._evaluate_tooltip_lines.return_value.is_match = False
