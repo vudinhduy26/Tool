@@ -64,7 +64,8 @@ from matcher import (
 )
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLEAR_KEYS, CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
-from fast_destroy import DROP_BOX, FastDestroy, Stopped, Unsure, leftover, question_boxes
+from fast_destroy import DROP_BOX, FastDestroy, Known, Stopped, Unsure, leftover, question_boxes
+from loc_loat import Batch
 from quantity_source import denied_error, supported_build
 import layout_source as layout
 from frida_session import SHARED
@@ -698,6 +699,11 @@ class BagFilterTab(ttk.Frame):
         self.var_fast_destroy = tk.BooleanVar(value=True)
         ttk.Checkbutton(s3f, text="Hủy nhanh theo tín hiệu game (bỏ tick = tốc độ cũ)",
                         variable=self.var_fast_destroy).pack(side=tk.LEFT)
+        s3g = ttk.Frame(spd)
+        s3g.pack(fill=tk.X, pady=(2, 0))
+        self.var_batch_filter = tk.BooleanVar(value=False)
+        ttk.Checkbutton(s3g, text="Lọc loạt: đọc cả lưới từ bộ nhớ (đang thử, bỏ tick = rê từng món)",
+                        variable=self.var_batch_filter).pack(side=tk.LEFT)
 
         # Chỉ có tác dụng khi bỏ tick Frida (đọc tooltip bằng OCR): tự mờ đi khi đọc bằng Frida.
         s3b = ttk.Frame(spd)
@@ -786,6 +792,7 @@ class BagFilterTab(ttk.Frame):
         self.var_hover_delay.set(c.hover_delay)
         self.var_action_delay.set(c.action_delay)
         self.var_fast_destroy.set(c.fast_destroy)
+        self.var_batch_filter.set(c.batch_filter)
         self.var_upscale.set(c.upscale_factor)
         self.var_invert.set(c.invert_image)
         self.var_fast_skill.set(c.fast_skill_first)
@@ -838,6 +845,7 @@ class BagFilterTab(ttk.Frame):
         c.hover_delay = max(0.08, float(self.var_hover_delay.get()))
         c.action_delay = max(0.08, float(self.var_action_delay.get()))
         c.fast_destroy = bool(self.var_fast_destroy.get())
+        c.batch_filter = bool(self.var_batch_filter.get())
         c.upscale_factor = min(4.0, max(1.0, float(self.var_upscale.get())))
         c.invert_image = bool(self.var_invert.get())
         c.fast_skill_first = bool(self.var_fast_skill.get())
@@ -3393,15 +3401,16 @@ class BagFilterTab(ttk.Frame):
         self._log_from_thread(f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lại đúng "
                               f"{qty} (2 lần).")
 
-    def _fast_destroy_slot(self, idx: int, sx: int, sy: int, lines: list[str]) -> bool:
-        """Hủy ô vừa đọc được `lines`, từng thao tác theo tín hiệu game. False: chưa hủy gì, cần rê đọc lại."""
+    def _fast_destroy_slot(self, idx: int, sx: int, sy: int, lines: list[str], known: Optional[Known] = None) -> bool:
+        """Hủy ô vừa đọc được `lines`, từng thao tác theo tín hiệu game. False: chưa hủy gì, cần đọc lại.
+        known: món đọc từ bộ nhớ (lọc loạt)."""
         self._guard_scan_only("hủy món")
         problem = self._frida_guard_problem()
         if problem:
             raise Unsure(problem)
         self._input_window((sx, sy))
         try:
-            return self._fast.destroy(idx, (sx, sy), lines)
+            return self._fast.destroy(idx, (sx, sy), lines, known)
         finally:
             self._last_hover_pt = self._cursorless.last_point or self._last_hover_pt
 
@@ -3469,6 +3478,24 @@ class BagFilterTab(ttk.Frame):
                               "hộp hỏi đóng). Muốn tốc độ cũ thì bỏ tick 'Hủy nhanh theo tín hiệu game'.")
         return FastDestroy(self._layout, self._cursorless, stopped=self._stop_event.wait,
                            mouse_away=self._wait_real_cursor_off_game, clock=time.perf_counter)
+
+    def _new_batch(self) -> Optional[Batch]:
+        """Đọc bộ nhớ cho lần chạy này; None thì F7 rê từng món. Chỉ mở game bằng quyền đọc."""
+        if not self.config.batch_filter:
+            self._log_from_thread("[Lọc loạt] Tắt (đã bỏ tick): rê đọc từng món.")
+            return None
+        if not isinstance(self._fast, FastDestroy) or self.config.page_mode != "sort" or not placed(self.config, "sort_btn_point"):
+            self._log_from_thread("[Lọc loạt] Không dùng: cần Hủy nhanh theo tín hiệu game và cách sang trang 'Bấm Sắp xếp dồn đồ'. "
+                                  "Rê đọc từng món.")
+            return None
+        try:
+            batch = Batch.open(self._layout.pid, self._layout.digest)
+        except Exception as exc:
+            self._log_from_thread(f"⚠ [Lọc loạt] Không đọc được bộ nhớ game ({exc}). Rê đọc từng món.")
+            return None
+        self._log_from_thread("[Lọc loạt] Đọc OPT cả lưới từ bộ nhớ (chỉ đọc), cất món đạt trước rồi hủy loạt món không đạt. Loại "
+                              "món gặp lần đầu, kỹ năng chưa biết tên và mọi món đạt đều được rê để so với bảng thật.")
+        return batch
 
     def _check_leftover(self) -> None:
         """Hộp hỏi hoặc món trên chuột còn sót từ trước: báo ngay, chưa rê gì. Hộp hỏi chặn rê chuột nên đọc sẽ hụt."""
@@ -4110,6 +4137,11 @@ class BagFilterTab(ttk.Frame):
             if isinstance(pid, int) and isinstance(self._pending_by_pid, dict):
                 self._pending_destroys = self._pending_by_pid.get(pid)  # Lệnh Hủy của game khác không liên quan.
             self._fast = self._new_fast()
+            batch = self._new_batch()
+            if isinstance(batch, Batch):
+                session.callback(batch.close)
+            else:
+                batch = None
 
             def log(msg: str) -> None:
                 self.root.after(0, lambda m=msg: self._log(m))
@@ -4568,6 +4600,198 @@ class BagFilterTab(ttk.Frame):
                                "đặt về chỗ cũ, rồi mới chạy lại.")
                         self.root.after(0, lambda: self.stop_auto(msg))
                         return None
+
+                def confirm_by_hover(idx: int, cell, previous) -> Optional[tuple[str, Optional[list[str]], object]]:
+                    """Rê ô `idx` rồi so món trong bộ nhớ với bảng thật: (lý do lệch hoặc rỗng, dòng trên bảng, ảnh bảng).
+                    None = đã dừng."""
+                    sx, sy = bag_slots[idx]
+                    if self._wait_real_cursor_off_game():
+                        return None
+                    if problem := self._frida_guard_problem():
+                        halt(idx + 1, problem)
+                        return None
+                    read = in_step(idx + 1, self._frida_read_slot, idx, sx, sy, bag_reg, previous=previous)
+                    if read is None:
+                        return None
+                    lines = read["lines"] if read.get("game_board") and read.get("confirmed") else None
+                    snap = self._layout.snapshot()
+                    board = snap.board_at((sx, sy))
+                    name = next((text for i, text in board[0].parts if i == 0), "") if board else ""
+                    why = batch.compare(cell, lines, name)
+                    if not why and not batch.same(snap, idx, cell):
+                        why = "dữ liệu trong bộ nhớ đổi sau khi rê"
+                    image = read["image"] if read["image"] is not None else self._grab_tooltip(self._compute_tooltip_region(sx, sy))
+                    return why, lines, image
+
+                def batch_page() -> Optional[int]:
+                    """Cả lưới một lượt bằng bộ nhớ: đọc, lọc, rê đối chiếu, cất mọi món đạt, rồi mới hủy loạt món không đạt.
+
+                    Trả số món đã xử lý như cách rê; None: thôi dùng bộ nhớ, CHƯA cất hay hủy gì ở lượt này."""
+                    nonlocal good_for_current, switch_to_next_item
+                    start = time.perf_counter()
+
+                    def give_up(why: str) -> None:
+                        batch.broken = why
+                        log(f"⚠ [Lọc loạt] [{page_label}] {why}. Thôi dùng bộ nhớ, rê đọc từng món cho phần còn lại của lần "
+                            "chạy này.")
+
+                    empty, suspects = page_empty_map(page_label, usage_hint)
+                    if empty is None:
+                        return 0
+                    mapped = time.perf_counter()
+                    # Ảnh lưới và bộ nhớ phải cùng cho biết ô nào có món; game vừa sắp xếp thì hai bên có thể lệch một lúc.
+                    for attempt in range(6):
+                        if attempt:
+                            if self._stop_event.wait(0.1):
+                                return 0
+                            empty = self._scan_only_empty_map(bag_reg, bag_slots)
+                            if empty is None:
+                                return 0
+                        temporary = set(self._being_destroyed_cells(bag_slots))
+                        read_start = time.perf_counter()
+                        try:
+                            cells = batch.read(self._layout.snapshot(), range(len(bag_slots)))
+                        except layout.StopProbe as exc:
+                            return give_up(f"không đọc được bộ nhớ: {exc}")
+                        read_ms = round((time.perf_counter() - read_start) * 1000)
+                        odd = [i for i, cell in enumerate(cells) if i not in temporary and bool(cell.address) == empty[i]
+                               and not (cell.address and i in suspects)]
+                        if not odd:
+                            break
+                    else:
+                        return give_up("bộ nhớ và ảnh lưới không khớp ở ô " + ", ".join(f"#{i + 1}" for i in odd))
+
+                    # 1. Lọc hết. Món không chắc thì để yên trong túi.
+                    good, junk, doubts = {}, {}, {}
+
+                    def sort_out(i: int) -> None:
+                        ev = self._evaluate_tooltip_lines(list(cells[i].item.lines))
+                        (good if ev.is_match else junk)[i] = ev
+
+                    unnamed = []
+                    for i, cell in enumerate(cells):
+                        if i in temporary or not cell.address:
+                            self._empty_count += 1
+                        elif why := batch.doubt(cell):
+                            doubts[i] = why
+                        elif batch.unknown_skill(cell):
+                            unnamed.append(i)
+                        else:
+                            sort_out(i)
+
+                    # 2. Đối chiếu với bảng thật trước khi cất hay hủy món nào.
+                    hover_start = time.perf_counter()
+                    previous, images, hovered = None, {}, 0
+                    new_kinds: dict = {}
+                    for i in sorted([*good, *junk, *unnamed]):
+                        if cells[i].item.kind not in batch.kinds:
+                            new_kinds.setdefault(cells[i].item.kind, i)
+                    wanted = [*new_kinds.values(), *(i for i in unnamed if i not in new_kinds.values()),
+                              *(i for i in good if batch.key(cells[i]) not in batch.confirmed)]
+                    while wanted:
+                        i = wanted.pop(0)
+                        if batch.key(cells[i]) in batch.confirmed:
+                            continue
+                        if i in unnamed and not batch.unknown_skill(cells[i]):
+                            # Món trước đã cho biết tên kỹ năng này: lọc luôn, chỉ rê nếu đạt hoặc là loại mới.
+                            cells[i] = batch.refresh(self._layout.snapshot(), i, cells[i])
+                            if cells[i] is None:
+                                return give_up(f"ô #{i + 1} đổi trong lúc đang đối chiếu")
+                            unnamed.remove(i)
+                            sort_out(i)
+                            if i in junk and cells[i].item.kind in batch.kinds:
+                                continue
+                        found = confirm_by_hover(i, cells[i], previous)
+                        if found is None or self._stop_event.is_set():
+                            return 0
+                        why, previous, images[i] = found
+                        hovered += 1
+                        if why:
+                            return give_up(f"ô #{i + 1} không khớp với bảng thật ({why})")
+                        log(f"[Lọc loạt] [{page_label}] Ô #{i + 1}: bộ nhớ khớp bảng thật: " + "; ".join(previous))
+                        if i in unnamed:
+                            # Vừa biết tên kỹ năng: đọc lại để có đủ dòng rồi lọc như món khác.
+                            cells[i] = batch.refresh(self._layout.snapshot(), i, cells[i])
+                            if cells[i] is None:
+                                return give_up(f"ô #{i + 1} đổi trong lúc đang đối chiếu")
+                            sort_out(i)
+                    checked = time.perf_counter()
+                    for i, why in doubts.items():
+                        log(f"[Lọc loạt] [{page_label}] Ô #{i + 1}: {why} → để yên trong túi, không hủy.")
+                    batch.doubted += len(doubts)
+                    log(f"[Lọc loạt] [{page_label}] Đọc {len(cells)} ô từ bộ nhớ {read_ms} ms: {len(good)} món đạt, {len(junk)} "
+                        f"không đạt, {len(doubts)} không chắc; đã rê đối chiếu {hovered} món.")
+
+                    # 3. Cất mọi món đạt trước khi hủy bất kỳ món nào.
+                    done = 0
+                    for i, ev in sorted(good.items()):
+                        if self._stop_event.is_set():
+                            return done
+                        if self._wait_real_cursor_off_game():
+                            return done
+                        if not batch.same(self._layout.snapshot(), i, cells[i]):
+                            log(f"[Lọc loạt] [{page_label}] Ô #{i + 1}: món vừa đổi, để yên trong túi.")
+                            continue
+                        done += 1
+                        self._scanned_count += 1
+                        self.root.after(0, lambda img=images.get(i), r=ev: self._update_preview(img, r))
+                        log(f"Ô #{i + 1}: Giữ | bộ nhớ: " + " ; ".join(cells[i].item.lines))
+                        self._exit_destroy_mode(force=c.keep_move_mode != "leave")
+                        self._kept_count += 1
+                        good_for_current += 1
+                        image = images.get(i) or self._grab_tooltip(self._compute_tooltip_region(*bag_slots[i]))
+                        self._handle_good_item(i, *bag_slots[i], image, ev, keep_slots)
+                    if self._stop_event.is_set():
+                        return done
+                    moved = time.perf_counter()
+                    if c.target_good_per_item > 0 and len(c.shop_items) > 0 and good_for_current >= c.target_good_per_item:
+                        switch_to_next_item = True
+                        return done
+
+                    # 4. Hủy loạt. Mỗi món đọc lại bộ nhớ của đúng ô đó ngay trước khi nhấc.
+                    destroyed = 0
+                    for i, ev in sorted(junk.items()):
+                        item, (sx, sy) = cells[i].item, bag_slots[i]
+                        if self._stop_event.is_set():
+                            return done
+                        for attempt in (1, 2):
+                            step_start, closed_ms = time.perf_counter(), self._fast.closed_ms
+                            sent = in_step(i + 1, self._fast_destroy_slot, i, sx, sy, list(item.lines), batch.known(i, cells[i]))
+                            if sent is None:
+                                return done
+                            if sent or not batch.same(self._layout.snapshot(), i, cells[i]):
+                                break
+                            log(f"[{page_label}] Ô #{i + 1}: game chưa cho nhấc món, chưa hủy gì (lần {attempt}).")
+                        if not sent:
+                            if batch.same(self._layout.snapshot(), i, cells[i]):
+                                halt(i + 1, "2 lần game không cho nhấc món")
+                                return done
+                            log(f"[Lọc loạt] [{page_label}] Ô #{i + 1}: món trong ô đã đổi sau khi lọc → không hủy, lượt sau đọc lại.")
+                            continue
+                        done += 1
+                        destroyed += 1
+                        self._scanned_count += 1
+                        self._destroyed_count += 1
+                        destroy_attempts.append((sx, sy))
+                        note_destroy(i, usage_hint[0] - len(destroy_attempts)
+                                     if usage_hint is not None and c.keep_move_mode == "leave" else None)
+                        rhythm = self._fast.describe() + (f", hộp trước đóng {self._fast.closed_ms} ms"
+                                                          if self._fast.closed_ms is not None and closed_ms is not None else "")
+                        log(f"[{page_label}] Ô #{i + 1}: Hủy ({ev.summary}) | {round((time.perf_counter() - step_start) * 1000)} ms | "
+                            f"{item.name} | bộ nhớ: {' ; '.join(item.lines)} | hủy: {rhythm}")
+                        self.root.after(0, self._update_stats_lbl)
+                    if in_step(len(bag_slots), lambda: self._fast.settle() or True) is None:
+                        return done
+                    end = time.perf_counter()
+                    log(f"[Lọc loạt] [{page_label}] Thời gian: chụp lưới {mapped - start:.1f} s, đọc bộ nhớ và lọc "
+                        f"{hover_start - mapped:.1f} s, rê đối chiếu {hovered} món {checked - hover_start:.1f} s, cất {len(good)} món "
+                        f"{moved - checked:.1f} s, hủy {destroyed} món {end - moved:.1f} s"
+                        + (f" ({(end - moved) / destroyed:.2f} s mỗi món)" if destroyed else "") + ".")
+                    return done
+
+                if batch is not None and not batch.broken and isinstance(self._fast, FastDestroy) and destroy_attempts is not None:
+                    if (handled := batch_page()) is not None:
+                        return handled
 
                 while idx < len(bag_slots):
                     if self._stop_event.is_set() or switch_to_next_item:
@@ -5120,6 +5344,9 @@ class BagFilterTab(ttk.Frame):
                         if not progress:
                             reason = (f"{label}: Túi B bị kẹt, số món không giảm hoặc không đọc được "
                                       "và không xác nhận được tiến triển. Dừng để bảo toàn đồ còn lại.")
+                            if batch is not None and batch.doubted and not scanned:
+                                reason = (f"{label}: các món còn lại trên lưới đều là món tool không chắc nên để yên trong túi "
+                                          "(lý do từng món ở trên). Đã DỪNG, không hủy.")
                             self.root.after(0, lambda msg=reason: self.stop_auto(msg))
                             return
                         before = after
@@ -5187,6 +5414,11 @@ class BagFilterTab(ttk.Frame):
                             f"➡ CHUYỂN SANG MÓN TIẾP THEO: {nm} ({idx}/{tot})"
                         ),
                     )
+                    if batch is not None and batch.doubted:
+                        # Hủy nhanh ở đây không đọc món nào, nên không được chạy khi túi còn món tool không chắc.
+                        stop_safely("Đã đủ đồ ngon món này nhưng trong túi còn món tool không chắc và đang để yên. Đã DỪNG: "
+                                    "KHÔNG hủy nhanh phần còn lại. Hãy xem túi rồi chạy lại.")
+                        return
                     fast_clear_remaining_bag()
                     if self._stop_event.is_set():
                         return

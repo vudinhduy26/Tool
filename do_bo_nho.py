@@ -5,17 +5,18 @@
 Trước khi chạy: mở Túi B, đưa chuột thật ra ngoài cửa sổ game, tắt tool chính.
 Phần bộ nhớ chỉ dùng ReadProcessMemory. Phần rê giống hệt F7 lúc đọc: rê ảo để game hiện bảng. Không click, không gõ phím,
 không gọi hàm của game, không gửi gói tin. Tự dừng trong khoảng hai phút rưỡi.
-Kết quả: logs/DoBoNho/<giờ chạy>/ketqua.txt và doichieu.txt. Kết quả này CHỈ để đối chiếu, F7 không dùng để hủy.
+Kết quả: logs/DoBoNho/<giờ chạy>/ketqua.txt và doichieu.txt. So 4 OPT, kỹ năng và tên món, không xét thứ tự; dòng gốc của món
+in riêng, không so. Kết quả chỉ để đối chiếu, F7 không đọc các tệp này.
 """
 from __future__ import annotations
 
-import ctypes
 import time
-import unicodedata
 from collections import Counter
 
-from bag_memory import BagMemory, ProcessReader, Unreadable
+from bag_memory import BagMemory, ProcessReader, game_base
+from fast_destroy import same_name
 from kiem_tra_doc import FAIL, NOTHING, PASS, Report, SLOT_S
+from loc_loat import plain
 
 FLAG = "--do-bo-nho"
 NAME = "Đối chiếu bộ nhớ Túi B"
@@ -23,55 +24,11 @@ TOTAL_S, HARD_S = 150.0, 165.0
 SAME, DIFFERENT, UNKNOWN = "KHỚP", "KHÁC", "KHÔNG SO"
 
 
-def plain(lines) -> Counter:
-    """Bỏ khoảng trắng và kiểu gõ dấu; chữ, số và số dòng phải giống hệt."""
-    return Counter("".join(unicodedata.normalize("NFC", line).split()) for line in lines)
-
-
-def judge(memory, hovered) -> str:
-    """memory: các dòng từ bộ nhớ hoặc None nếu không đọc được; hovered: các dòng từ bảng game hoặc None."""
-    if not memory and not hovered:
+def judge(item, hovered, title: str) -> str:
+    """item: món trong bộ nhớ hoặc None nếu không đọc được; hovered: 4 OPT + kỹ năng trên bảng game hoặc None."""
+    if item is None or hovered is None:
         return UNKNOWN
-    if memory is None or hovered is None:
-        return UNKNOWN
-    return SAME if plain(memory) == plain(hovered) else DIFFERENT
-
-
-def game_base(pid: int) -> int:
-    """Nền của xajh.exe (mô-đun đầu tiên của tiến trình 32-bit)."""
-    api = ctypes.WinDLL("kernel32", use_last_error=True)
-    api.OpenProcess.restype = ctypes.c_void_p
-    api.CloseHandle.argtypes = (ctypes.c_void_p,)
-    api.K32EnumProcessModulesEx.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
-                                            ctypes.POINTER(ctypes.c_ulong), ctypes.c_ulong)
-    handle = api.OpenProcess(0x0410, False, pid)  # Hỏi thông tin + đọc.
-    if not handle:
-        raise Unreadable(f"không hỏi được PID {pid} (lỗi Windows {ctypes.get_last_error()}), cần quyền Admin như game")
-    try:
-        first, needed = ctypes.c_void_p(), ctypes.c_ulong()
-        if not api.K32EnumProcessModulesEx(handle, ctypes.byref(first), ctypes.sizeof(first), ctypes.byref(needed), 1):
-            raise Unreadable(f"không lấy được nền của xajh.exe (lỗi Windows {ctypes.get_last_error()})")
-        return first.value
-    finally:
-        api.CloseHandle(handle)
-
-
-def read_cells(memory: BagMemory, dialog: dict, count: int) -> list[tuple]:
-    """[(số ô trong kho, địa chỉ món, món hoặc None, lỗi)] của mọi ô trên màn hình, theo thứ tự Item_00, Item_01..."""
-    controls = {c["name"]: int(c["id"], 16) for c in dialog["controls"] if c["mine"]}
-    slots = memory.slots(memory.open_pack(int(dialog["id"], 16)))
-    out = []
-    for index in range(count):
-        slot = memory.cell_slot(controls[f"Item_{index:02d}"])
-        if slot >= len(slots):
-            out.append((slot, 0, None, f"số ô {slot} ngoài kho {len(slots)} ô"))
-            continue
-        address = slots[slot]
-        try:
-            out.append((slot, address, memory.item(slot, address) if address else None, ""))
-        except Unreadable as exc:
-            out.append((slot, address, None, str(exc)))
-    return out
+    return SAME if plain(item.lines) == plain(hovered) and same_name(item.name, title) else DIFFERENT
 
 
 def check(tab, report: Report, stop, deadline: float, *, reader=ProcessReader, base_of=game_base) -> None:
@@ -80,7 +37,7 @@ def check(tab, report: Report, stop, deadline: float, *, reader=ProcessReader, b
     c.no_mouse_mode = c.frida_text_mode = c.frida_layout_mode = c.scan_only = True
     c.no_mouse_click_style, c.frida_text_compare = "plain", False
     tab._stop_event = stop
-    table, tally, changed, memory_ms, read = [], Counter(), 0, 0, None
+    table, tally, kinds, changed, memory_ms, read = [], Counter(), {}, 0, 0, None
     try:
         with tab._cursorless_session("[Đối chiếu]"), tab._frida_text_session("[Đối chiếu]"):
             while tab._real_cursor_on_game() and deadline - time.perf_counter() > SLOT_S:
@@ -93,12 +50,14 @@ def check(tab, report: Report, stop, deadline: float, *, reader=ProcessReader, b
             pid = tab._layout.pid
             read = reader(pid)
             memory = BagMemory(read, base_of(pid), tab._layout.digest)
+            every = range(len(points))
             start = time.perf_counter()
-            before = read_cells(memory, tab._layout.snapshot().dialog("bag"), len(points))
+            before = memory.cells(tab._layout.snapshot().dialog("bag"), every)
             memory_ms = round((time.perf_counter() - start) * 1000)
             report.note(f"Đọc bộ nhớ {len(points)} ô hết {memory_ms} ms, trước khi rê ô nào.")
             previous = None
-            for index, (slot, address, item, error) in enumerate(before):
+            for index, cell in enumerate(before):
+                slot, _pack, address, item, error = cell
                 if stop.is_set() or deadline - time.perf_counter() < SLOT_S:
                     report.note("Hết thời gian, chưa rê hết các ô.")
                     break
@@ -109,23 +68,32 @@ def check(tab, report: Report, stop, deadline: float, *, reader=ProcessReader, b
                     break
                 previous = found["lines"]
                 hovered = found["lines"] if found.get("game_board") else None
-                again = read_cells(memory, tab._layout.snapshot().dialog("bag"), len(points))[index]
-                moved = again[:2] != (slot, address)
-                same_after = not moved and again[2] == item
+                snap = tab._layout.snapshot()
+                board = snap.board_at(points[index])  # Nguyên bảng, để xem món không có đủ 4 OPT + kỹ năng.
+                parts = [list(part) for part in board[0].parts] if board else []
+                title = next((text for i, text in parts if i == 0), "")
+                again = memory.cells(snap.dialog("bag"), [index])[0]
+                moved = again[:3] != cell[:3]
+                same_after = again == cell
                 changed += not same_after
-                verdict = UNKNOWN if moved else judge(None if item is None else item.lines, hovered)
+                verdict = UNKNOWN if moved else judge(item, hovered, title)
                 tally[verdict] += 1
+                kinds.setdefault(item and item.template, Counter())[verdict] += 1
                 report.row(cell=index + 1, slot=slot, template=item and item.template, equip=item and item.equip, error=error,
-                           memory=item and item.lines, hover=hovered, verdict=verdict, same_after_hover=same_after,
-                           ms=found["slot_ms"], raw=item and item.raw)
-                table += [f"Ô #{index + 1} (kho {slot}): {verdict}"
+                           name=item and item.name, memory=item and item.lines, base=item and item.base, hover=hovered,
+                           board=parts, verdict=verdict, same_after_hover=same_after, ms=found["slot_ms"], raw=item and item.raw)
+                table += [f"Ô #{index + 1} (kho {slot}, {item.name or 'không rõ tên' if item else 'không đọc được'}): {verdict}"
                           + ("" if same_after else " | dữ liệu trong bộ nhớ ĐỔI sau khi rê"),
                           f"   bộ nhớ: {'; '.join(item.lines) or 'không có OPT' if item else error or 'không đọc được'}",
                           f"   rê    : {'; '.join(hovered) if hovered else 'không đủ 4 OPT + kỹ năng'}"]
+                if item and item.base:
+                    table.append(f"   dòng gốc (không so): {'; '.join(item.base)}")
                 (report.folder / "doichieu.txt").write_text("\n".join(table) + "\n", encoding="utf-8")
         compared = tally[SAME] + tally[DIFFERENT]
         text = (f"{tally[SAME]}/{compared} món khớp, {tally[DIFFERENT]} khác, {tally[UNKNOWN]} không so được. Đọc bộ nhớ cả "
                 f"túi hết {memory_ms} ms. {changed} món có dữ liệu đổi sau khi rê. Chi tiết: doichieu.txt.")
+        for template, votes in kinds.items():
+            report.note(f"Loại món {template}: " + ", ".join(f"{votes[v]} {v}" for v in (SAME, DIFFERENT, UNKNOWN) if votes[v]) + ".")
         report.result(NAME, NOTHING if not compared else FAIL if tally[DIFFERENT] or changed else PASS, text)
     except Exception as exc:
         report.result(NAME, FAIL, f"{type(exc).__name__}: {exc}")

@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = "TNGH-Tool/"
 SAFE = {"auto_buy_enabled": False, "scan_only": True, "frida_text_mode": True, "frida_layout_mode": True,
-        "no_mouse_mode": True, "auto_arrange_windows": False, "fast_destroy": True, "destroy_order": "item_then_btn",
+        "no_mouse_mode": True, "auto_arrange_windows": False, "fast_destroy": True, "batch_filter": True, "destroy_order": "item_then_btn",
         "destroy_press_enter": True, "keep_move_mode": "click"}
 HELP = """8. Goi nay danh cho may moi:
    - Giai nen ra mot thu muc MOI. Khong giai nen de len ban cu: goi co kem bag_config.json, de len se mat cau hinh Tui B cu.
@@ -20,6 +20,9 @@ HELP = """8. Goi nay danh cho may moi:
    - Muon chay that: chon mot trong hai Tui De Vuong o muc 'Cat vao'; neu tu mua thi bam '+ Them mon' chon tung mon trong
      Shop J roi bam 'Nhan mon Shop J + De Vuong'; sau do moi bo tick Chi quet thu.
    - Huy nhanh theo tin hieu game dang BAT (nut tich o muc Toc do). Muon toc do cu thi bo tick. Thu that voi 5 mon truoc.
+   - Loc loat (dang thu) dang BAT: doc OPT ca luoi tu bo nho game, cat mon dat truoc, roi huy loat mon khong dat. Loai mon
+     gap lan dau va moi mon dat deu duoc re de so voi bang that, lech thi tu ve cach re tung mon. Bo tick la tat.
+     Neu chep bag_config.json cu vao thi muc nay TAT, phai tick lai.
    - Vu Khi: mo bang Duc lai Than Khi co vu khi trong o thi khong can chon nut va diem re. Bang khac thi van phai chon tay.
    - Doi co cua so game sau khi chon tay thi tool bao chon lai, khong tu doan.
    - Co loi: gui ca thu muc logs va crash.log (neu co).

@@ -78,6 +78,16 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 - Game bỏ qua một lệnh Hủy trong lúc chạy nhanh thì phần còn lại của lần chạy đó tự về tốc độ cũ.
 - Log ghi thời gian từng bước của mỗi món và tổng thời gian mỗi lượt (dòng `Thời gian:`).
 
+### Lọc loạt (đang thử)
+
+- Ô tick **`Lọc loạt: đọc cả lưới từ bộ nhớ`** nằm dưới ô Hủy nhanh, mặc định tắt. Cần Hủy nhanh đang dùng được và cách sang trang `Bấm Sắp xếp dồn đồ`.
+- Mỗi lượt 35 ô: đọc OPT, kỹ năng và tên mọi món từ bộ nhớ game (chỉ đọc), lọc hết, cất mọi món đạt vào Túi Đế Vương trước, rồi mới hủy loạt món không đạt, chờ món biến mất, sắp xếp, sang lượt sau.
+- Dòng gốc của món (VD Sinh Lực, Nội Lực giống nhau ở mọi món cùng loại) không được tính là OPT khớp.
+- Mỗi lần chạy tool vẫn rê để so với bảng thật: món đầu tiên của mỗi loại, món có kỹ năng chưa biết tên, và mọi món đạt trước khi cất. Lệch ở bất kỳ món nào thì tool thôi dùng bộ nhớ, chưa đụng món nào ở lượt đó, và rê từng món như trước cho tới hết lần chạy (dòng `Thôi dùng bộ nhớ`).
+- Ngay trước khi nhấc từng món, tool đọc lại đúng ô đó: món đã đổi thì không hủy. Hộp hỏi hủy vẫn phải đúng ô, đúng túi, đúng tên mới Enter.
+- Món không đủ 4 OPT và 1 kỹ năng, không phải trang bị hoặc đọc không chắc thì để yên trong túi, log ghi lý do. Khi trên lưới chỉ còn các món này thì tool dừng.
+- So bộ nhớ với bảng thật mà không hủy gì: tắt tool, mở Túi B, bấm đúp `ChayDoOPT.bat` trong gói EXE.
+
 ---
 
 ## 4. Hướng dẫn Tab 2: Tẩy Luyện Tứ Linh (`F5` / `F6`)

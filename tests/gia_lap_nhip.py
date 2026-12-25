@@ -1,6 +1,6 @@
 """Game giả chạy theo đồng hồ ảo, đủ độ trễ, để chạy NGUYÊN vòng F7 (_auto_loop) và đo nhịp. Không đụng cửa sổ nào.
 
-    python tests/gia_lap_nhip.py          so tốc độ cũ và nhanh với 100 món
+    python tests/gia_lap_nhip.py          so tốc độ cũ, nhanh và lọc loạt với 100 món
 
 Mọi số thời gian là ƯỚC TÍNH theo mô hình: 22 khung hình/giây, 0,5 s mới hiện bảng món, mỗi lần hỏi khung thêm 20 ms,
 mỗi ảnh WGC thêm 90 ms (chỉnh cho tốc độ cũ khớp log chủ 25/12: 273 s cho 100 món), món hủy mất sau 5 s, hộp hỏi hiện và
@@ -20,11 +20,13 @@ import bag_cursorless
 import bag_filter_tab as bft
 import layout_source as layout
 from bag_config import BagFilterConfig
+from bag_memory import Cell, Item, Unreadable
 from config import StatRule
 from layout_fakes import Scene
 from test_o_tam import TEMP_ICON, TEMP_LINES
 from test_bag_frida_filter import desc
 from test_owner_log_2312 import LOG, SCALE
+from tooltip_text import bag_item_lines
 
 CLIENT = (*LOG.origin, *LOG.size)
 KEEP = "Win_InventoryExtra1"
@@ -91,6 +93,8 @@ class Game:
         self.numbers = {text: n for n, text in enumerate(items)}
         self.clock, self.d = Clock(), {**self.DELAYS, **(delays or {})}
         self.scene = Scene(LOG, SCALE, shop=False)
+        self.skills = []
+        self.memory = BagInMemory(self)
         self.bag = [("món", n, text, None) for n, text in enumerate(items)] + [None] * (130 - len(items))
         self.vault = [None] * 20
         self.faults = dict(faults)  # {(việc, lần thứ mấy): True}; việc: nhấc, hộp, enter, hủy.
@@ -286,6 +290,58 @@ class Game:
         return self.screen().crop((x, y, x + bounds[2], y + bounds[3]))
 
 
+class BagInMemory:
+    """Thay cho bag_memory.BagMemory: cùng cells/skill/learn, lấy thẳng từ túi của game giả."""
+
+    def __init__(self, game):
+        self.game, self.learned = game, {}
+        self.reads = 0
+        self.kinds, self.wrong, self.odd = {}, {}, {}  # {số món: mẫu}; {số món: chữ sai trong bộ nhớ}; {số món: đổi Item}.
+        self.nameless = set()                          # Tên kỹ năng mà dữ liệu game không cho biết.
+        self.on_read = lambda indexes: None
+
+    def skill(self, number):
+        name = self.game.skills[number]
+        return self.learned.get(number, "" if name in self.nameless else name)
+
+    def learn(self, number, name):
+        self.learned[number] = name
+
+    def cells(self, _dialog, indexes):
+        return [self.cell(i) for i in self.begin(list(indexes))]
+
+    def begin(self, indexes):
+        self.reads += 1
+        self.on_read(indexes)
+        self.game.clock.sleep(0.002 + 0.0023 * len(indexes))  # Game thật 25/12: 35 ô hết 82 ms.
+        return indexes
+
+    def cell(self, i):
+        found = self.game.bag[i]
+        if found is None:
+            return Cell(i, PACK, 0, None, "")
+        state, n, text, _gone = found
+        if state == "tạm":
+            return Cell(i, PACK, 0x9000 + n, Item(i, 5, False), "")
+        *opts, skill = bag_item_lines(self.wrong.get(n, text))
+        title, _plus, level = skill.rpartition("+")
+        skills = self.game.skills
+        if title not in skills:
+            skills.append(title)
+        number = skills.index(title)
+        raw = {"addons": [{"type": 1}] * 6, "skills": [[number, int(level)]], "group": 1, "flags": 7, "parts": 10,
+               "part": self.wrong.get(n, text)}
+        made = Item(i, self.kinds.get(n, 90271), True, tuple(reversed(opts)), (f"{self.skill(number) or '?'}+{level}",),
+                    ("Sinh Lực + 7876", "Nội Lực + 3873"), layout_name(self.game.named(n)[0]), raw)
+        if n in self.odd:
+            made = self.odd[n](made)
+        return Cell(i, PACK, 0x1000 + n * 16, made, "") if made else Cell(i, PACK, 0x1000 + n * 16, None, "bộ OPT sai dạng")
+
+
+def layout_name(title):
+    return title[7:] if title.startswith("^") else title
+
+
 class TextHook:
     """Phiên Frida đọc chữ và bộ đếm 'Dùng'."""
 
@@ -335,7 +391,7 @@ class Layout(layout.LayoutReader):
 
 
 def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", setup=lambda game, tab: None, limit=1500.0,
-         keep_held=False):
+         keep_held=False, batch=False):
     """Chạy một lần F7 tới khi tự dừng. Trả game (kết quả, log, thời gian ảo)."""
     game = Game(items, delays, {f: True for f in faults}, keep_held)
     game.stale = stale
@@ -345,7 +401,7 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
         coordinate_space="client-v1", auto_arrange_windows=False, bag_grid_region=(0.1, 0.1, 0.1, 0.1),
         keep_grid_region=(0.3, 0.1, 0.1, 0.1), destroy_btn_point=(0.5, 0.5), sort_btn_point=(0.5, 0.5),
         destroy_order="item_then_btn", keep_move_mode=keep, page_mode="sort", auto_buy_enabled=False,
-        frida_layout_mode=True, keep_layout_bag=KEEP, no_mouse_mode=True, action_delay=0.2, fast_destroy=fast,
+        frida_layout_mode=True, keep_layout_bag=KEEP, no_mouse_mode=True, action_delay=0.2, fast_destroy=fast, batch_filter=batch,
         sect_filter_enabled=True, selected_sects=["Hoa Sơn"], sect_skills={"Hoa Sơn": "Hữu Phong"}, sect_min_level=3,
         rules=[StatRule(name="Lực Đạo", min_value=400, required=True)], min_matched_rules=1, tooltip_mode="left",
         beep_on_match=False, save_match_screenshot=False)
@@ -393,6 +449,10 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
                              scan_code=lambda _vk: 0, message_point=lambda _h, p: p, **kw)
 
     wgc = SimpleNamespace(grab=game.grab, verify=lambda: None)
+    def open_batch(pid, _digest):
+        if pid != 777:
+            raise Unreadable("sai PID")
+        return bft.Batch(game.memory, lambda: setattr(game, "memory_closed", True))
     setup(game, tab)
     with contextlib.ExitStack() as stack:
         for module, names in ((bag_cursorless, {"CursorlessInput": Input}),
@@ -403,6 +463,7 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
                                      "get_monitor_rects": lambda: [(0, 0, 3000, 2000)]})):
             for name, value in names.items():
                 stack.enter_context(patch.object(module, name, value))
+        stack.enter_context(patch.object(bft.Batch, "open", staticmethod(open_batch)))
         stack.enter_context(patch.object(bft.win32gui, "IsWindow", lambda _h: True))
         stack.enter_context(patch.object(bft.win32gui, "IsIconic", lambda _h: False))
         tab._auto_loop()
@@ -412,10 +473,10 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    for speed in (False, True):
+    for speed, batch in ((False, False), (True, False), (True, True)):
         began = real_time.perf_counter()
-        run = play([item(n) for n in range(100)], fast=speed)
+        run = play([item(n) for n in range(100)], fast=speed, batch=batch)
         lines = [line for line in run.log if "Hủy (" in line]
-        print(f"== {'nhanh' if speed else 'cũ'}: {run.seconds:.1f} s ảo, hủy {len(run.destroyed)}, dừng: {run.reason}"
+        print(f"== {'lọc loạt' if batch else 'nhanh' if speed else 'cũ'}: {run.seconds:.1f} s ảo, hủy {len(run.destroyed)}, dừng: {run.reason}"
               f"  (chạy thật {real_time.perf_counter() - began:.1f} s)")
         print("\n".join([*lines[1:3], *(line for line in run.log if "Thời gian" in line or "⚠" in line)][:16]))

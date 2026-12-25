@@ -8,6 +8,9 @@
                    không có hộp hỏi nào khác, chuột không cầm món khác. Không đọc được tên thì dựa vào số ô, số túi
     ô kế tiếp    ← hộp hỏi đã đóng và chuột không còn cầm món
 
+Lọc loạt (loc_loat.py) không rê chờ bảng: điều kiện bấm món là đọc lại bộ nhớ của đúng ô đó vẫn ra đúng món, món nhấc lên
+phải ở đúng số ô đó, và tên trong hộp hỏi so với tên trong bộ nhớ. Các điều kiện còn lại giữ nguyên.
+
 Lúc mở hộp hỏi, game bỏ món khỏi chuột ngay trong cùng một lời gọi (xajh.exe 0x9ac5bc), nên KHÔNG được đòi chuột còn cầm
 món khi hộp đang hiện: bản 4510c81 đòi vậy và dừng ở món đầu (25/12 10:07). Món được hỏi nằm trong chính hộp, và nút Xác
 nhận hủy đúng món đó, nên đối chiếu với dữ liệu trong hộp.
@@ -65,6 +68,12 @@ def _name_differs(name: str, question: str) -> bool:
     return bool(mine and theirs) and mine not in theirs and theirs not in _plain(" ".join(lines))
 
 
+def same_name(name: str, title: str) -> bool:
+    """Tên trong bộ nhớ và dòng tên trên bảng thuộc tính là cùng một món (bỏ mã màu, khoảng trắng, đuôi cấp cường hóa)."""
+    mine, shown = _plain(" ".join(clean_text(name))), _plain(" ".join(clean_text(title)))
+    return bool(mine) and mine in shown
+
+
 def question_boxes(snap) -> list[str]:
     return sorted({str(d["name"]) for d in snap.dialogs if d["layer"] and str(d["name"]).startswith(QUESTION_PREFIXES)})
 
@@ -88,6 +97,13 @@ class Item(NamedTuple):
     cell: tuple[str, str]        # Như Snapshot.held().
     place: tuple[int, int]       # (số ô, số túi) theo dữ liệu game lúc món nằm trên chuột.
     name: str                    # Tên trên bảng thuộc tính vừa đọc của chính ô này; rỗng nếu không đọc được.
+
+
+class Known(NamedTuple):
+    """Món đã đọc từ bộ nhớ, dùng thay cho bảng thuộc tính."""
+    name: str
+    slot: int                    # Số ô trong kho.
+    same: Callable[[object], bool]  # same(bản chụp): đọc lại đúng ô đó, vẫn còn đúng món.
 
 
 class FastDestroy:
@@ -180,9 +196,15 @@ class FastDestroy:
 
     # ---- các bước ----
 
-    def destroy(self, index: int, point, lines: list[str]) -> bool:
+    def destroy(self, index: int, point, lines: list[str], known: Optional[Known] = None) -> bool:
         """Hủy món ở ô `index` (tâm `point`) vừa đọc được `lines`. True: đã gửi Enter, phải gọi settle() trước khi
-        đọc hay bấm gì khác. False: chưa hủy gì và chuột không cầm món, hãy rê đọc lại ô này."""
+        đọc hay bấm gì khác. False: chưa hủy gì và chuột không cầm món, hãy rê đọc lại ô này.
+        known: món đọc từ bộ nhớ (lọc loạt), không cần bảng đang hiện."""
+        if known is not None:
+            if self._mouse_away():
+                raise Stopped
+            self._pause()
+            self._input.move(point)  # Rê sẵn trong lúc hộp hỏi của món trước đóng, như lúc đọc bằng cách rê.
         self.settle()
         self.steps = {}
         target = layout.bag_cell(index)
@@ -193,9 +215,14 @@ class FastDestroy:
         snap = self._snapshot()
         point = self._place(snap, target, point)
         button = self._place(snap, layout.DESTROY, self._button)
-        if shown_lines(snap, point) != lines:
-            return False
-        name = next((text for i, text in snap.board_at(point)[0].parts if i == 0), "")
+        if known is not None:
+            if not known.same(snap):
+                return False
+            name = known.name
+        else:
+            if shown_lines(snap, point) != lines:
+                return False
+            name = next((text for i, text in snap.board_at(point)[0].parts if i == 0), "")
         now = self._mark("kiểm lại", now)
 
         self._pause()
@@ -208,6 +235,8 @@ class FastDestroy:
             return False
         if (place := snap.held_item()) is None:
             raise Unsure(f"không đọc được số ô và số túi của món đang cầm ({target})")
+        if known is not None and place[0] != known.slot:
+            raise Unsure(f"món vừa nhấc ở {target} nằm ở ô kho {place[0]}, cần ô {known.slot}")
         item = Item(cell, place, name)
         seen = self._clock()
         now = self._mark("nhấc món", now)
