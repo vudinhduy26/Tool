@@ -10,6 +10,7 @@ from pathlib import Path
 SELF_TEST = "--self-test" in sys.argv[1:]
 COMPARE = "--do-bo-nho" in sys.argv[1:]  # Chỉ đọc: đối chiếu bộ nhớ với kết quả rê; xem do_bo_nho.py.
 CHECK_READ = COMPARE or "--kiem-tra-doc" in sys.argv[1:]  # Chỉ đọc, cho một PID; xem kiem_tra_doc.py.
+CHECK_SANDBOX = "--kiem-tra-sandbox" in sys.argv[1:]  # Chỉ đọc, xin quyền Admin như khi mở tool; xem kiem_tra_sandbox.py.
 # Chạy thử có giới hạn, bấm thật trên nhân vật của chủ (thu_that.py). Chỉ TNGH-Thu.exe làm được, và tệp đó không có trong
 # gói gửi máy khác.
 FROZEN = getattr(sys, "frozen", False)
@@ -87,6 +88,13 @@ def _self_test(app, root, ui, report) -> None:
         session.detach()
         print("frida attach", got, file=report)
         assert got and got[0].get("payload") == "ia32", got
+        import kiem_tra_sandbox
+        checked = exe_dir / "self_test_sandbox.txt"
+        kiem_tra_sandbox.Check(checked).run(ping.pid)  # Chỉ ping.exe, không đụng game đang mở.
+        text = checked.read_text(encoding="utf-8-sig")
+        checked.unlink()
+        print("kiem tra sandbox", "Gắn Frida: ĐƯỢC" in text, file=report)
+        assert "Gắn Frida: ĐƯỢC" in text and "XONG" in text, text
     finally:
         ping.kill()
 
@@ -119,8 +127,12 @@ def _self_test(app, root, ui, report) -> None:
 
 def main() -> None:
     _elevate()
-    if (CHECK_READ or TRIAL) and not getattr(sys, "frozen", False):
+    if (CHECK_READ or CHECK_SANDBOX or TRIAL) and not getattr(sys, "frozen", False):
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    if CHECK_SANDBOX:
+        import kiem_tra_sandbox
+        code = kiem_tra_sandbox.run(kiem_tra_sandbox.pid_argument(sys.argv[1:]))
+        os._exit(code)  # Một lần gắn Frida bị treo không được giữ tiến trình.
     if TRIAL and not SELF_TEST:
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding="utf-8", errors="replace")

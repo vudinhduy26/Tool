@@ -17,6 +17,8 @@ TNGH-Tool ban EXE (Windows 10/11 64-bit, khong can cai Python)
    So OPT doc tu bo nho voi bang that (chi doc, khong huy gi): mo Tui B, tat tool, bam dup ChayDoOPT.bat, dua chuot ra
    ngoai game va cho toi da 3 phut. Lenh tuong duong: .\TNGH-Tool.exe --do-bo-nho <PID>
    Ket qua: logs\DoBoNho\<gio chay>\ketqua.txt va doichieu.txt.
+   Game mo trong Sandboxie: mo tool BEN NGOAI hop. Tool nhan cua so trong hop, cot 'Hop Sandboxie' o nut PID cho biet hop.
+   Khong nhan duoc game thi bam dup KiemTraSandbox.bat (chi doc) roi gui file KetQua-Sandbox-....txt. Xem BAT_DAU_TAI_DAY.txt.
 8. Chay thu THAT co gioi han tab Vu Khi (chi nhan vat Nhen, toi da 3 lan bam Duc lai, khong mua/huy/chuyen mon):
    tat tool, mo bang Duc lai Than Khi co vu khi trong o, dua chuot ra ngoai game, mo PowerShell bang quyen Admin:
    .\TNGH-Thu.exe --thu vu-khi --pid <PID> --nhan-vat '<ten>' --cau-hinh '<thu muc tool chinh>'

@@ -72,6 +72,7 @@ from fast_destroy import DROP_BOX, FastDestroy, Known, Stopped, Unsure, leftover
 from loc_loat import Batch
 from mua_hang import MISSES, Purchase
 from quantity_source import denied_error, hidden_reason, supported_build
+from game_target import why_no_game
 import layout_source as layout
 from frida_session import SHARED
 from virtual_hover import VirtualHoverHook, describe_messages, format_trace, frida_problem, message_delta, window_pid
@@ -1688,7 +1689,9 @@ class BagFilterTab(ttk.Frame):
 
     @staticmethod
     def _check_game_window(hwnd) -> None:
-        if not hwnd or not win32gui.IsWindow(hwnd):
+        if not hwnd:
+            raise GameWindowError(f"Không thấy cửa sổ game. {why_no_game()}")
+        if not win32gui.IsWindow(hwnd):
             raise GameWindowError(f"Mất cửa sổ game (HWND={hwnd}). Đã dừng; hãy mở lại game rồi chạy lại.")
         if win32gui.IsIconic(hwnd):
             raise GameWindowError(

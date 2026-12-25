@@ -1,0 +1,19 @@
+﻿HƯỚNG DẪN NHANH CHO MÁY CHƠI GAME TRONG SANDBOXIE
+
+Việc cần làm: chạy một file kiểm tra rồi gửi lại một file kết quả. Khoảng 2 phút.
+
+1. Bấm chuột phải vào file ZIP, chọn "Extract All" (Giải nén tất cả), giải nén ra một thư mục mới, ví dụ D:\TNGH-Tool.
+   Đừng mở tool ngay trong file ZIP. Đừng giải nén hay mở tool bên trong Sandboxie: tool phải nằm NGOÀI hộp.
+2. Mở game trong Sandboxie như mọi ngày, vào hẳn nhân vật. Để cửa sổ game hiện trên màn hình, đừng thu nhỏ.
+3. Mở thư mục vừa giải nén, bấm đúp file  KiemTraSandbox.bat
+   Windows hỏi có cho phép chạy không thì bấm "Yes".
+4. Đợi cửa sổ nhỏ báo "Xong". Thư mục sẽ tự mở ra và chọn sẵn file  KetQua-Sandbox-....txt
+5. Gửi đúng file đó về. Vậy là xong.
+
+Trong lúc kiểm tra, tool chỉ đọc: không bấm, không gõ phím, không mua, không hủy món nào, không đổi gì trong Sandboxie.
+File kết quả không có tên nhân vật, tên tài khoản Windows hay đường dẫn thư mục của bạn.
+
+Nếu được nhờ làm thêm phần "Đo máy này" (khi trên đầu tool có nút này):
+   Bấm đúp TNGH-Tool.exe, bấm nút "Đo máy này" trên cùng, làm theo chữ trong cửa sổ hiện ra, rồi bấm "Tạo file gửi về".
+
+Có trục trặc: chụp màn hình gửi về, không cần tự sửa gì.

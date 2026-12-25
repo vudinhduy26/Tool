@@ -72,6 +72,9 @@ def attach_hint(exc: BaseException) -> str:
     if any(text in str(exc) for text in ("allocate target memory", "refused to load frida-agent")):
         return (" Có thể game 32-bit không còn đủ vùng nhớ trống để nạp Frida (thường sau nhiều giờ chơi và nhiều lần "
                 "gắn/gỡ hook). Hãy khởi động lại game rồi thử lại.")
+    if "sandboxed process" in str(exc):
+        return (" Game đang bị một chương trình như Sandboxie giới hạn quyền. Hãy chạy KiemTraSandbox.bat cạnh tool rồi gửi file "
+                "kết quả về.")
     return ""
 
 

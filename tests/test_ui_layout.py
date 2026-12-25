@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import app
 from bag_config import BagFilterConfig
+from game_target import GameProcess
 from tu_linh_tab import TuLinhConfig
 
 
@@ -35,6 +36,25 @@ class InterfaceTests(unittest.TestCase):
         self.bag = self.tool.bag_tab
         self.notebook = self.bag.master
         self.root.update()
+
+    def test_game_chooser_shows_box_and_reasons_without_hiding_buttons(self):
+        games = [GameProcess(n, "xajh.exe", n * 10, "LouLx Game", (1581, 900), box) for n, box in ((1, ""), (2, "Hop_1"))]
+        why = {n: f"PID {n} (hộp Sandboxie Hop_{n}): Windows không cho tool mở tiến trình này. Hãy đóng tool rồi mở lại bằng quyền "
+                  "Admin." for n in (3, 4)}
+        with patch.object(app, "list_game_processes", return_value=games), patch.object(app, "game_problems", return_value=why):
+            self.tool._open_game_chooser()
+            win = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
+            win.geometry("650x440")
+            self.root.update()
+            tree = next(w for w in descendants(win) if isinstance(w, ttk.Treeview))
+            self.assertEqual([tree.set(row, "box") for row in tree.get_children()], ["", "Hop_1"])
+            self.assertTrue(any("quyền Admin" in str(w.cget("text")) for w in descendants(win) if isinstance(w, tk.Label)))
+            for button in (w for w in descendants(win) if isinstance(w, ttk.Button)):
+                self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), win.winfo_rooty() + win.winfo_height(),
+                                     button.cget("text"))
+                self.assertGreater(button.winfo_height(), 10, button.cget("text"))
+            self.assertGreater(tree.winfo_height(), 60)
+            win.destroy()
 
     def test_resize_and_scroll_all_pages(self):
         for index, owner in enumerate((self.bag, self.tool.tulinh_tab, self.tool)):
