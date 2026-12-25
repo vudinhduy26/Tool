@@ -19,6 +19,10 @@ Món có thể rời chuột khi chưa bấm nút Hủy: hộp hình món trên 
 Người dùng bấm chuột phải trong game lúc tool đang chờ chuột thật rời cửa sổ là gặp (25/12 13:47, 13:56). Khi đó làm lại từ
 bước kiểm món, đủ mọi điều kiện trên, tối đa DROPS lần.
 
+Game khựng (không vẽ khung hình nào, 25/12 16:02) ở bất cứ bước nào: bộ tìm khung chờ game vẽ lại, không gửi gì, rồi trả
+trạng thái mới; các điều kiện trên được xét lại trên trạng thái đó. Trước khi bấm lại nút Hủy hay Enter, game phải đã lấy
+cú trước ra khỏi hàng đợi.
+
 Tín hiệu đến trễ thì chờ; quá SIGNAL_S thì làm lại một lần nếu chắc chắn vô hại, vẫn không có thì ném Unsure để vòng F7
 dừng. Trạng thái nằm trong đối tượng này, mỗi phiên F7 (một PID, một cửa sổ) một đối tượng.
 """
@@ -133,6 +137,7 @@ class FastDestroy:
         self._pressed: Optional[tuple[str, float]] = None  # Thao tác gửi gần nhất và lúc gửi.
         self._missed, self._counts = missed, counts
         self._holding = None  # (Target, Item, điểm đã bấm) khi đang cầm món mà chưa bấm gì khác: còn đặt lại được.
+        self.last_lift: Optional[tuple] = None  # (Target, tên) của món bấm nhấc gần nhất.
         self._before: dict = {}  # counts() ngay trước cú bấm nhấc món gần nhất.
         self.refused = ""     # destroy() trả False vì sao mà rê đọc lại cũng vô ích: game không cho nhấc, hoặc bị che.
         self._trail: deque = deque(maxlen=TRAIL)
@@ -185,32 +190,41 @@ class FastDestroy:
             raise Unsure(f"game đang hiện hộp hỏi {', '.join(strange)}")
         return snap
 
-    def _until(self, ready, holding=None, boxes=()):
-        """Chờ tới khi ready(bản chụp); None nếu quá SIGNAL_S."""
-        end, paused = self._clock() + SIGNAL_S, self._reader.paused
+    def _until(self, ready, holding=None, boxes=(), seconds=SIGNAL_S):
+        """Chờ tới khi ready(bản chụp); None nếu quá `seconds`."""
+        end, paused = self._clock() + seconds, self._reader.paused
         while True:
             snap = self._snapshot(holding, boxes)
             if ready(snap):
                 return snap
-            if self._clock() >= end + self._reader.paused - paused:  # Lúc cửa sổ game tạm ẩn không tính.
+            if self._clock() >= end + self._reader.paused - paused:  # Lúc cửa sổ ẩn hay game khựng không tính.
                 return None
             self._pause(POLL_S)
 
     def _press(self, point, seen) -> None:
-        """Nhấn giữ tại `point` tới khi seen(bản chụp) đúng. Cửa sổ game ẩn trong lúc giữ thì nhả ngay, không chờ khi đang giữ."""
+        """Nhấn giữ tại `point` tới khi seen(bản chụp) đúng. Cửa sổ game ẩn hoặc game khựng trong lúc giữ thì nhả ngay, không chờ khi đang giữ."""
         def done():
             try:
                 return seen(self._look())
             except layout.StopProbe:
                 return True
-        waiting, self._reader.on_hidden = self._reader.on_hidden, None
-        try:
+        with self._reader.no_waiting():
             self._input.press_until(point, done, self._hold)
-        finally:
-            self._reader.on_hidden = waiting
+
+    def _taken(self, what: str) -> bool:
+        """Chờ game lấy xong thao tác vừa gửi. Game vừa khựng thì thao tác còn nằm trong hàng đợi: chưa lấy thì chưa biết có
+        ăn không, nên không được làm lại. True: game lấy trễ, bản chụp có từ trước đã cũ."""
+        late, end, paused = False, self._clock() + SIGNAL_S, self._reader.paused
+        while not self._input.wait_released():
+            late = True
+            self._pause()
+            self._look()
+            if self._clock() >= end + self._reader.paused - paused:
+                raise Unsure(f"game chưa nhận {what} nên không biết đã ăn chưa; không làm lại")
+        return late
 
     def _hover(self, point, holding, boxes=()):
-        """Rê tới `point` rồi lấy một khung hình. Cửa sổ game vừa ẩn rồi hiện lại thì rê lại: vị trí giả có thể đã hết hạn."""
+        """Rê tới `point` rồi lấy một khung hình. Vừa phải chờ cửa sổ hiện lại hay game vẽ lại thì rê lại: vị trí giả có thể đã hết hạn."""
         while True:
             paused = self._reader.paused
             self._input.move(point)
@@ -322,8 +336,8 @@ class FastDestroy:
             if shown_lines(snap, point) != lines:
                 return False
             name = next((text for i, text in snap.board_at(point)[0].parts if i == 0), "")
-        if self._reader.paused != paused:
-            return False  # Cửa sổ game vừa ẩn rồi hiện lại: đọc lại từ đầu.
+        if self._reader.paused != paused:  # Cửa sổ game vừa ẩn rồi hiện lại, hoặc game vừa khựng: đọc lại từ đầu.
+            return known is not None and self._destroy(index, point, lines, known)
         if self._waited():  # Chờ ở đây thì chuột chưa cầm món; nhấc rồi mới chờ thì người dùng có thể làm rơi món.
             return self._destroy(index, point, lines, known)
         now = self._mark("kiểm lại", now)
@@ -338,18 +352,18 @@ class FastDestroy:
         now = self._mark("nhấc món", now)
 
         for attempt in (1, 2):
-            late = () if attempt == 1 else (DROP_BOX,)  # Lần hai: hộp hỏi hiện trễ lúc nào thì thôi bấm lúc đó.
+            asked = () if attempt == 1 else (DROP_BOX,)  # Lần hai: hộp hỏi hiện trễ lúc nào thì thôi bấm lúc đó.
             if attempt == 2:
-                self._hover(point, cell, late)  # Hình món đang cầm rời khỏi nút, để kiểm được nút có bị thứ khác che không.
-                snap, seen = self._snapshot(cell, late), self._clock()
-            snap = self._fresh(snap, seen, cell, late)
+                self._hover(point, cell, asked)  # Hình món đang cầm rời khỏi nút, để kiểm được nút có bị thứ khác che không.
+                snap, seen = self._snapshot(cell, asked), self._clock()
+            snap = self._fresh(snap, seen, cell, asked)
             if self._asking(snap):
                 seen = self._clock()
                 break
             self._still_held(snap, item, untouched=attempt == 1)
             self._place(snap, layout.DESTROY, button)  # Trước khi rê tới: hình món đang cầm sẽ nằm đè lên nút.
             # Game vẽ xong một khung hình với chuột ở nút, mọi thứ vẫn như cũ thì mới nhấn.
-            snap = self._hover(button, cell, late)
+            snap = self._hover(button, cell, asked)
             if self._asking(snap):
                 seen = self._clock()
                 break
@@ -360,9 +374,10 @@ class FastDestroy:
             self._did(f"bấm nút Hủy lần {attempt}")
             self._press(button, self._asking)
             snap = self._until(self._asking, cell, (DROP_BOX,))
-            self._input.wait_released()
+            late = self._taken("cú bấm nút Hủy")
             seen = self._clock()
             if snap is not None:
+                snap = None if late else snap
                 break
             self._hold = CLICK_HOLD
         else:
@@ -379,13 +394,14 @@ class FastDestroy:
 
         Game không cho nhấc thì rê ra `rest`, nghỉ, rê lại, kiểm same(bản chụp) rồi mới bấm lại. None nếu món đã đổi, hoặc bấm hết số
         lần mà vẫn không được (self.refused có lý do)."""
+        self.last_lift, late = (target, known.name if known is not None else ""), False
         for number, pause in enumerate((*LIFT_PAUSES, None), 1):
             self._pause()
             before = self._before = self._counts()
             self._did(f"bấm món {target}")
             self._press(point, lambda snap: snap.held() == cell)
             snap = self._until(lambda s: s.held() == cell, cell)
-            self._input.wait_released()
+            late = self._taken("cú bấm món")
             if snap is not None:
                 break
             self._hold = CLICK_HOLD
@@ -410,14 +426,28 @@ class FastDestroy:
             raise Unsure(f"không đọc được số ô và số túi của món đang cầm ({target})")
         if known is not None and place[0] != known.slot:
             raise Unsure(f"món vừa nhấc ở {target} nằm ở ô kho {place[0]}, cần ô {known.slot}")
-        return place, snap
+        return place, None if late else snap
 
     def put_back(self) -> str:
         """Dừng khi đang cầm món mà chưa bấm nút Hủy hay ô Đế Vương: đặt món về đúng ô cũ nếu chắc chắn. Rỗng: không làm gì."""
         if self._holding is None:
             return ""
         (target, item, point), self._holding = self._holding, None
-        waiting, self._reader.on_hidden = self._reader.on_hidden, None  # Cửa sổ đang ẩn thì không chờ nữa.
+        with self._reader.no_waiting():  # Cửa sổ đang ẩn hoặc game đang khựng thì không chờ nữa.
+            return self._put_back(target, item, point)
+
+    def put_back_left(self, target, item: Item) -> str:
+        """Đầu lần chạy: món `item` do chính lần chạy trước nhấc còn trên chuột thì đặt về đúng ô cũ, cùng các điều kiện của
+        put_back(). Rỗng: không làm gì."""
+        try:
+            snap = self._snapshot(item.cell)
+            self._still_held(snap, item)
+            self._holding = target, item, snap.frame(target).center
+        except (Unsure, layout.StopProbe):
+            return ""
+        return self.put_back()
+
+    def _put_back(self, target, item: Item, point) -> str:
         try:
             # Hình món đang cầm đi theo chuột và nằm đè lên ô: rê ra ngoài đã, để xem ô có bị thứ khác che không. Không bấm gì ở đó.
             self._input.move(self._snapshot(item.cell).frame(layout.DESTROY).center)
@@ -426,7 +456,7 @@ class FastDestroy:
                     return ""
                 snap = self._snapshot(item.cell)
                 self._still_held(snap, item)
-                self._place(snap, target, point, covered=not ready)  # Lần sau hình món đang cầm nằm đè lên ô.
+                point = self._place(snap, target, point, covered=not ready)  # Lần sau hình món đang cầm nằm đè lên ô.
                 if not ready:
                     self._input.move(point)
             self._did(f"đặt món về {target}")
@@ -435,8 +465,6 @@ class FastDestroy:
             self._input.wait_released()
         except (Unsure, Stopped, layout.StopProbe):
             return ""
-        finally:
-            self._reader.on_hidden = waiting
         return f"Tool đã đặt món đang cầm về đúng {target}, chưa hủy gì" if done else ""
 
     def store(self, index: int, point, known: Known, keep, keep_point, stored: Callable[[object], bool]) -> Optional[bool]:
@@ -463,9 +491,9 @@ class FastDestroy:
         except Covered as exc:
             self.refused = str(exc)
             return None
-        if not known.same(snap) or self._reader.paused != paused:
+        if not known.same(snap):
             return None
-        if self._waited():
+        if self._reader.paused != paused or self._waited():
             return self._store(index, point, known, keep, keep_point, stored)
         now = self._mark("kiểm lại", now)
         if (lifted := self._lift(target, point, cell, known, known.same, keep_point)) is None:
@@ -486,7 +514,7 @@ class FastDestroy:
             self._did(f"thả món vào {keep}")
             self._press(keep_point, lambda s: s.held() is None)
             snap = self._until(lambda s: s.held() is None, cell)
-            self._input.wait_released()
+            self._taken("cú bấm thả món")
             if snap is not None:
                 break
             self._hold = CLICK_HOLD
@@ -551,6 +579,11 @@ class FastDestroy:
                 return
             if attempt == 1:
                 # Enter trước chưa ăn. _enter() chụp lại và chỉ gửi khi hộp vẫn hỏi về đúng món đó.
+                self._taken("phím Enter")
+                if self._until(done, item.cell, (DROP_BOX,), seconds=0) is not None:
+                    self._open = None
+                    self.closed_ms = round((self._clock() - start) * 1000)
+                    return
                 self._enter(item)
         raise Unsure(f"đã bấm Enter 2 lần mà hộp hỏi hủy món của {layout.held_title(item.cell)} chưa đóng")
 

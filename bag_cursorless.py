@@ -201,7 +201,8 @@ class CursorlessInput:
         self.last_point: Optional[tuple[int, int]] = None
         self.reattached = 0
         self.max_reattach = MAX_REATTACH
-        self._released: Optional[int] = None  # Số lượt nhả game đã nhận trước lần press_until() gần nhất.
+        # (thông điệp cuối của press_until() hoặc key() gần nhất, số lượt loại đó game đã nhận trước khi gửi).
+        self._last: tuple[int, Optional[int]] = (WM_LBUTTONUP, None)
 
     def _aim(self, point) -> tuple[tuple[int, int], tuple[int, int], int]:
         """Đặt vị trí giả của hook đúng điểm; trả (client game, GetCursorPos giả, lParam theo pixel vật lý)."""
@@ -320,14 +321,18 @@ class CursorlessInput:
         except Exception:
             return None
 
-    def _wait_dispatched(self, message: int, before: Optional[int], fallback: float) -> None:
-        """Chờ game xử lý thông điệp vừa gửi, tối đa DISPATCH_S; hook không đếm được thì chờ cố định như click()."""
+    def _wait_dispatched(self, message: int, before: Optional[int], fallback: float) -> bool:
+        """Chờ game xử lý thông điệp vừa gửi, tối đa DISPATCH_S; hook không đếm được thì chờ cố định như click().
+        False: hook đếm được và game chưa lấy."""
         if before is None:
             self._sleep(fallback)
-            return
+            return True
         end = self._clock() + DISPATCH_S
-        while (count := self._dispatched(message)) is not None and count <= before and self._clock() < end:
+        while (count := self._dispatched(message)) is not None and count <= before:
+            if self._clock() >= end:
+                return False
             self._sleep(0.005)
+        return True
 
     def press_until(self, point, done: Callable[[], bool], hold: float = 0.0) -> str:
         """Click trái như click(), nhưng nhả ngay khi done() thấy game đã phản ứng hoặc đã giữ đủ `hold` giây.
@@ -338,7 +343,7 @@ class CursorlessInput:
         client, fake, lp = self._aim(point)
         self._activate()
         self._mouse_activate(WM_LBUTTONDOWN)
-        down, self._released = self._dispatched(WM_LBUTTONDOWN), self._dispatched(WM_LBUTTONUP)
+        down, self._last = self._dispatched(WM_LBUTTONDOWN), (WM_LBUTTONUP, self._dispatched(WM_LBUTTONUP))
         self._set_key(VK_LBUTTON, True)
         try:
             self._send(WM_LBUTTONDOWN, MK_LBUTTON, lp)
@@ -375,9 +380,10 @@ class CursorlessInput:
         self._sleep(RELEASE)
         return good
 
-    def wait_released(self) -> None:
-        """Gọi trước khi rê đi sau press_until(): game phải lấy xong lượt nhả khi chuột giả còn ở đúng chỗ bấm."""
-        self._wait_dispatched(WM_LBUTTONUP, self._released, RELEASE)
+    def wait_released(self) -> bool:
+        """Gọi trước khi rê đi sau press_until(), hoặc trước khi gửi lại phím sau key(): game phải lấy xong lượt nhả khi chuột
+        giả còn ở đúng chỗ bấm. False: quá DISPATCH_S mà game chưa lấy (đang khựng)."""
+        return self._wait_dispatched(*self._last, RELEASE)
 
     def right_click(self, point, hold: float = CLICK_HOLD) -> str:
         client, fake, lp = self._aim(point)
@@ -445,6 +451,7 @@ class CursorlessInput:
     def key(self, vk: int, focus_point, hold: float = KEY_HOLD) -> str:
         # Bật vị trí giả để hook trả game là cửa sổ đang hoạt động (GetActiveWindow/GetFocus) khi xử lý phím.
         client, fake, lp = self._aim(focus_point)
+        self._last = WM_KEYDOWN, self._dispatched(WM_KEYDOWN)
         self._key(int(vk), hold)
         return self._report(f"key{vk}", f"Phím VK=0x{int(vk):02X} (WM_KEYDOWN/WM_CHAR/WM_KEYUP) HWND={self.hwnd}, "
                                         f"{self._where(focus_point, client, fake, lp)}")
