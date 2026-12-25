@@ -223,6 +223,122 @@ class LiftTests(Case):
         self.assertEqual((game.shop.orders, len(game.destroyed)), (["100"], 103))
 
 
+def real_mouse(*visits, act=None):
+    """setup: chuột thật vào cửa sổ game mỗi khi tool vừa nhấc món lần thứ n, ở lại chừng này giây; giữa lúc đó người dùng
+    bấm chuột phải (act để trống: game bỏ món khỏi chuột, 0x9a3ed0) hoặc làm act(game). visits: (n, số giây)."""
+    def setup(game, tab):
+        visits_left, lifts, until, was = dict(visits), [0], [0.0], [None]
+        pump = game.pump
+
+        def frame():
+            pump()
+            if game.held is not None and was[0] is None:
+                lifts[0] += 1
+                if stay := visits_left.pop(lifts[0], None):
+                    until[0] = game.clock.now + stay
+                    game.later(stay / 2, lambda: (act or (lambda g: setattr(g, "held", None)))(game))
+            was[0] = game.held
+        game.clock.on_frame = frame
+        tab._real_cursor_on_game = lambda: game.clock.now < until[0]
+        game.clicks_with_mouse, handle = 0, game.handle
+
+        def watch(message, wparam, point):
+            if message == 0x201 and game.clock.now > until[0] - 3 and game.clock.now < until[0] - 0.2:
+                game.clicks_with_mouse += 1
+            handle(message, wparam, point)
+        game.handle = watch
+    return setup
+
+
+class DroppedItemTests(Case):
+    """Log 25/12 13:47:02 và 13:56:32: chuột thật vào cửa sổ game 14 s và 4 s lúc tool vừa nhấc món, khi ra thì món hết trên chuột."""
+
+    def test_item_dropped_by_a_real_right_click_is_done_again(self):
+        items = [item(n) for n in range(35)]
+        for lift, stay in ((14, 14.0), (30, 4.0)):
+            for batch in (True, False):
+                with self.subTest(lift=lift, stay=stay, batch=batch):
+                    game = self.check(self.run_f7(items, batch=batch, setup=real_mouse((lift, stay))), items)
+                    self.assertIn(f"ô #{lift} Túi B: món rời chuột khi tool chưa bấm gì", game.text)
+                    self.assertEqual((game.enters, game.clicks_with_mouse), (35, 0))
+                    self.assertNotIn("để món lại", game.text)
+
+    def test_good_item_dropped_while_storing_is_stored_and_never_destroyed(self):
+        game = self.check(self.run_f7(MIXED, setup=real_mouse((1, 6.0))), MIXED)
+        self.assertIn("ô #2 Túi B: món rời chuột", game.text)
+
+    def test_item_that_keeps_falling_is_left_for_later(self):
+        game = self.check(self.run_f7(BAD, setup=real_mouse(*((n, 2.0) for n in range(1, 4)))), BAD)
+        self.assertIn("món rời chuột 3 lần", game.text)
+        self.assertEqual(game.text.count("để món lại"), 1)
+        game = self.check(self.run_f7(BAD, setup=real_mouse(*((n, 2.0) for n in range(1, 999)))), BAD, finished=False)
+        self.assertIn("không còn món nào làm được", game.reason)
+        self.assertEqual(game.destroyed, [])
+
+    def test_changed_item_is_never_destroyed(self):
+        """Trong lúc đó người dùng đổi chỗ hai món: ô vừa làm giờ là món đạt."""
+        def swap(game):
+            game.held = None
+            a, b = 0, next(i for i, c in enumerate(game.bag) if c and c[1] == 1)
+            game.bag[a], game.bag[b] = game.bag[b], game.bag[a]
+        items = [item(0), item(1, good=True), item(2)]
+        for batch in (True, False):
+            with self.subTest(batch=batch):
+                def setup(game, tab):
+                    tab.config.keep_move_mode = "leave"
+                    real_mouse((1, 3.0), act=swap)(game, tab)
+                game = self.run_f7(items, batch=batch, setup=setup)
+                self.check(game, items, finished=False)
+                self.assertNotIn(1, [n for n, _t in game.destroyed])
+                self.assertIn("không còn là món đã đọc", game.text)
+
+    def test_question_box_or_another_item_still_stops(self):
+        """Người dùng bấm trái làm game hỏi hủy, hoặc nhấc món khác: dừng, không Enter."""
+        for act, why in ((lambda g: g.ask(), "đang hiện hộp hỏi Game_DropItem"),
+                         (lambda g: setattr(g, "held", 3), "đang cầm món của ô #4")):
+            with self.subTest(why=why):
+                game = self.run_f7(BAD, setup=real_mouse((1, 3.0), act=act))
+                self.check(game, BAD, finished=False)
+                self.assertIn(why, game.reason)
+                self.assertEqual((game.enters, game.destroyed), (0, []))
+
+    def test_right_click_at_any_moment(self):
+        """Chuột thật vào 3 s rồi bấm chuột phải ở từng thời điểm của lần chạy."""
+        for batch in (True, False):
+            total = self.run_f7(MIXED, batch=batch).seconds
+            for part in range(16):
+                with self.subTest(batch=batch, part=part):
+                    def setup(game, tab):
+                        at = game.clock.now + total * (part + .5) / 17
+                        tab._real_cursor_on_game = lambda: at <= game.clock.now < at + 3
+                        game.later(at + 1.5 - game.clock.now, lambda: setattr(game, "held", None))
+                    self.check(self.run_f7(MIXED, batch=batch, setup=setup), MIXED)
+
+    def test_mouse_that_only_passes_over_changes_nothing(self):
+        game = self.check(self.run_f7(MIXED, setup=real_mouse((1, 3.0), (3, 5.0), act=lambda _g: None)), MIXED)
+        self.assertNotIn("món rời chuột", game.text)
+
+    def test_mouse_seen_before_lifting_is_waited_for_with_empty_hands(self):
+        """Chuột thật vào sau lúc kiểm món, trước lúc nhấc: chờ khi chưa cầm món."""
+        def fixed(game, tab):
+            begin, held, cell = [], [], game.memory.cell
+
+            def read(i):
+                if i == 0 and game.records and not begin:
+                    begin.append(game.clock.now)
+                return cell(i)
+
+            def over():
+                on = bool(begin) and game.clock.now < begin[0] + 3
+                if on:
+                    held.append(game.held)
+                return on
+            game.memory.cell, tab._real_cursor_on_game, game.waited_holding = read, over, held
+        game = self.check(self.run_f7(BAD, setup=fixed), BAD)
+        self.assertTrue(game.waited_holding)
+        self.assertEqual(set(game.waited_holding), {None})
+
+
 class DiagnosisTests(unittest.TestCase):
     def test_says_what_is_needed_and_nothing_private(self):
         tab = bft.BagFilterTab.__new__(bft.BagFilterTab)
