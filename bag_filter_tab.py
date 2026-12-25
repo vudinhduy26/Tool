@@ -64,7 +64,7 @@ from matcher import (
 )
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLEAR_KEYS, CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
-from fast_destroy import FastDestroy, Stopped, Unsure
+from fast_destroy import DROP_BOX, FastDestroy, Stopped, Unsure, leftover, question_boxes
 from quantity_source import denied_error, supported_build
 import layout_source as layout
 from frida_session import SHARED
@@ -2322,9 +2322,14 @@ class BagFilterTab(ttk.Frame):
                 self._layout = self._boards = None
 
     def _held_note(self) -> str:
-        """Món còn dính trên chuột lúc này, để người chơi đặt lại đúng chỗ. Rỗng: không cầm món, hoặc không hỏi được game."""
+        """Hộp hỏi hủy còn mở hoặc món còn dính trên chuột lúc này, để người chơi xử lý. Rỗng: không có, hoặc không hỏi
+        được game."""
         try:
-            held = self._layout.snapshot().held()
+            snap = self._layout.snapshot()
+            held = snap.held()
+            if DROP_BOX in question_boxes(snap):
+                return (f"Trong game {leftover(snap, only_drop_box=True)}. Bấm nút Hủy trong hộp đó nếu không muốn hủy món; "
+                        "bấm Xác nhận là món bị hủy.")
         except Exception:
             return ""
         return "" if held is None else (f"Chuột trong game còn dính món của {layout.held_title(held)}. "
@@ -3465,6 +3470,15 @@ class BagFilterTab(ttk.Frame):
         return FastDestroy(self._layout, self._cursorless, stopped=self._stop_event.wait,
                            mouse_away=self._wait_real_cursor_off_game, clock=time.perf_counter)
 
+    def _check_leftover(self) -> None:
+        """Hộp hỏi hoặc món trên chuột còn sót từ trước: báo ngay, chưa rê gì. Hộp hỏi chặn rê chuột nên đọc sẽ hụt."""
+        if self._layout is None:
+            return
+        found = leftover(self._layout.snapshot(), only_drop_box=not isinstance(self._fast, FastDestroy))
+        if found:
+            raise ValueError(f"trong game {found}. Tool chưa rê, chưa bấm gì. Nếu còn hộp hỏi thì bấm nút Hủy trong hộp đó "
+                             "(trừ khi bạn đúng là muốn hủy món nó hỏi), món trên chuột thì đặt về túi, rồi chạy lại")
+
     def start_auto(self) -> None:
         if os.getenv("TNGH_QTY_DIAG") == "1":
             self._log("Chẩn đoán SL đã khóa F7. Chỉ dùng Thử nhập SL • Không mua.")
@@ -3626,6 +3640,7 @@ class BagFilterTab(ttk.Frame):
             LOGS_DIR.mkdir(parents=True, exist_ok=True)
             self._log_from_thread(f"{label} Ghi chi tiết từng ô vào {report}")
             bag_reg, slots = layout_grid(self, "bag")
+            self._check_leftover()
             empty_map = self._scan_only_empty_map(bag_reg, slots)
             if empty_map is None:
                 return
@@ -3715,6 +3730,7 @@ class BagFilterTab(ttk.Frame):
             LOGS_DIR.mkdir(parents=True, exist_ok=True)
             self._log_from_thread(f"{label} Frida độc lập (không OCR). Ghi chi tiết từng ô vào {report}")
             bag_reg, slots = layout_grid(self, "bag")
+            self._check_leftover()
             empty_map = self._scan_only_empty_map(bag_reg, slots)
             if empty_map is None:
                 return
@@ -4544,9 +4560,12 @@ class BagFilterTab(ttk.Frame):
                     except (Unsure, layout.StopProbe) as exc:
                         why = f"{exc}"
                         self._stop_event.set()
+                        if isinstance(self._fast, FastDestroy):
+                            for row in self._fast.trail():
+                                log(f"[Tốc độ] Trước khi dừng: {row}")
                         msg = (f"⚠ [{page_label}] Ô #{slot_no} ({slot_position(slot_no, c.bag_cols)}): {why}. Đã DỪNG an toàn: "
-                               "KHÔNG bấm tiếp. Nếu chuột trong game còn cầm món hoặc còn hộp hỏi, hãy hủy hộp hỏi rồi đặt món "
-                               "về chỗ cũ.")
+                               "KHÔNG bấm tiếp. Nếu trong game còn hộp hỏi thì bấm nút Hủy trong hộp đó, còn món trên chuột thì "
+                               "đặt về chỗ cũ, rồi mới chạy lại.")
                         self.root.after(0, lambda: self.stop_auto(msg))
                         return None
 
@@ -4811,6 +4830,7 @@ class BagFilterTab(ttk.Frame):
                     self._fast = None
                     log(f"⚠ [Tốc độ] {label}: game chưa hủy hết các món vừa bấm → về tốc độ cũ cho phần còn lại.")
 
+            self._check_leftover()
             if not confirm_previous_destroys():
                 return
             while not self._stop_event.is_set():

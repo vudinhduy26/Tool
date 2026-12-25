@@ -3,7 +3,7 @@ import unittest
 
 import bag_filter_tab as bft
 from bag_config import BagFilterConfig
-from gia_lap_nhip import item, play
+from gia_lap_nhip import NAME, PACK, item, play
 
 BAD = [item(n) for n in range(6)]
 MIXED = [item(0), item(1, good=True), item(2), item(3), item(4, good=True), item(5)]
@@ -43,6 +43,95 @@ class FastDestroyTests(unittest.TestCase):
         self.assertNotIn("tốc độ cũ 1", text)
         for word in ("kiểm lại", "nhấc món", "hộp hỏi", "Enter", "chờ món vừa hủy biến mất", "sắp xếp và đếm lại"):
             self.assertIn(word, text)
+
+    def test_works_whether_or_not_the_item_leaves_the_mouse_when_the_box_opens(self):
+        """Lỗi thật 25/12 10:07: game bỏ món khỏi chuột lúc mở hộp hỏi, bản 4510c81 đòi còn cầm nên dừng ở món đầu."""
+        for keep_held in (False, True):
+            for delays in ({}, {"box": 0.6, "close": 0.6}, {"box": 3.12}, {"close": 4.0}):
+                with self.subTest(keep_held=keep_held, delays=delays):
+                    game = self.check(play(MIXED, keep_held=keep_held, delays=delays), MIXED)
+                    self.assertGreaterEqual(game.enters, 4)
+
+    def refuses_enter(self, why, **changes):
+        def setup(game, _tab):
+            for name, value in changes.items():
+                setattr(game, name, value)
+        game = self.stops(play(BAD, setup=setup), BAD, why)
+        self.assertEqual((game.enters, game.destroyed), (0, []))
+        return game
+
+    def test_box_that_asks_about_another_item_never_gets_enter(self):
+        text = f"Xác nhận tiêu hủy {NAME} không?"
+        for wrong in ({"slot": 1, "pack": PACK, "text": text}, {"slot": 0, "pack": PACK + 1, "text": text}):
+            with self.subTest(wrong=wrong):
+                self.refuses_enter("đang hỏi về món khác", asked_as=wrong)
+        self.refuses_enter("khác tên món đã đọc", asked_name="Kim Giao Chi Thúc-Ngoại")
+        for broken in ({"error": "x"}, {"slot": -1, "pack": PACK, "text": text}):
+            self.refuses_enter("không đọc được hộp hỏi hủy đang hỏi về ô nào", asked_as=broken)
+
+    def test_box_without_readable_text_still_needs_the_right_slot(self):
+        game = play(BAD[:1], setup=lambda game, _tab: setattr(game, "asked_as", {"slot": 0, "pack": PACK, "text": ""}))
+        self.check(game, BAD[:1])
+
+    def test_second_enter_checks_the_box_again(self):
+        """Enter đầu bị bỏ qua, rồi hộp đổi sang hỏi món khác: không được bấm Enter lần hai."""
+        def setup(game, _tab):
+            enter = game.enter
+
+            def first():
+                enter()
+                game.asked_as = {"slot": 3, "pack": PACK, "text": ""}
+            game.enter = first
+        game = self.stops(play(BAD, faults=[("enter", 1)], setup=setup), BAD, "đang hỏi về món khác")
+        self.assertEqual((game.enters, game.destroyed), (1, []))
+
+    def test_each_reason_to_stop_has_its_own_message_and_the_log_shows_the_last_looks(self):
+        def close_before_enter(game, tab):
+            seen = []
+            wait = tab._wait_real_cursor_off_game
+
+            def away():
+                if game.box and not seen:
+                    seen.append(1)
+                    game.box = None
+                    game.clock.sleep(0.2)
+                return wait()
+            tab._wait_real_cursor_off_game = away
+        game = self.stops(play(BAD, setup=close_before_enter), BAD, "đã đóng trước khi tool bấm Enter")
+        self.assertEqual(game.enters, 0)
+        text = "\n".join(line for line in game.log if "Trước khi dừng" in line)
+        self.assertRegex(text, r"sau 'bấm nút Hủy lần 1' \d+ .*hộp hỏi Game_DropItem; chuột không cầm món; .*\(0, 2\), "
+                               "chữ: Xác nhận tiêu hủy Phạn Thiên Chi Thúc-Ngoại không\\?")
+        self.assertIn("cầm món của ô #1 Túi B (số ô, túi: (0, 2))", text)
+
+        def drop_without_box(game, _tab):
+            game.ask = lambda: setattr(game, "held", None)
+        game = self.stops(play(BAD, setup=drop_without_box), BAD, "chuột hết cầm món của ô #1 Túi B mà không thấy hộp hỏi")
+        self.assertEqual(game.enters, 0)
+
+        def lift_another(game, _tab):
+            def ask():
+                game.box, game.asked, game.held = game.box_name, 0, 4
+            game.ask = ask
+        game = self.stops(play(BAD, setup=lift_another), BAD, "đang cầm món của ô #5")
+        self.assertEqual(game.enters, 0)
+
+    def test_leftover_box_or_item_is_reported_before_anything_is_touched(self):
+        for fast in (True, False):
+            for left, why in ((dict(box="Game_DropItem", asked=0), "Xác nhận tiêu hủy Phạn Thiên Chi Thúc-Ngoại không?"),
+                              (dict(held=2), "còn cầm món của ô #3 Túi B")):
+                with self.subTest(fast=fast, left=left):
+                    posted = []
+
+                    def setup(game, _tab):
+                        for name, value in left.items():
+                            setattr(game, name, value)
+                        game.post = lambda *message: posted.append(message)
+                    game = play(BAD, fast=fast, setup=setup)
+                    self.assertIn(why, game.reason)
+                    self.assertIn("Tool chưa rê, chưa bấm gì", game.reason)
+                    self.assertEqual((posted, game.destroyed), ([], []))
+                    self.assertLess(game.seconds, 3)
 
     def test_hundred_items_take_about_two_minutes_in_the_model(self):
         items = [item(n) for n in range(100)]

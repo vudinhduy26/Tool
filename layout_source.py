@@ -147,6 +147,7 @@ function describe(dlg, manager) {
     ...(kind === 'hint' ? {hint: [...[0x94, 0x3b6, 0x3d8, 0x3d9, 0x3da].map(o => dlg.add(o).readU8()),
                                   dlg.add(0x39c).readS32()]} : {}),
     ...(kind === 'drag' ? {held: source(dlg)} : {}),
+    ...(name === 'Game_DropItem' ? {ask: question(dlg)} : {}),
     id: dlg.toString(), ptr: dlg, kind, name,
     hit: dlg.add(0x10).readU8() !== 0, layer: layers !== 0, image: !dlg.add(0x1c4).readPointer().isNull(),
     owner: dlg.add(0x34).readPointer().equals(manager),
@@ -160,7 +161,18 @@ function source(dlg) {
   try {
     const c = dlg.add(0x28c).readPointer();
     return c.isNull() ? null : {dialog: text(c.add(0x10).readPointer().add(0x4c).readPointer()),
-                                control: text(c.add(0x18).readPointer())};
+                                control: text(c.add(0x18).readPointer()),
+                                slot: c.add(0x12c).readS32(), pack: dlg.add(0x288).readS32()};
+  } catch (e) { return {error: e.message}; }
+}
+// Hộp hỏi hủy nhớ sẵn món nó hỏi: lúc thả món lên nút Hủy (0x9a7c7b) game ghi số ô vào +0x168, số túi vào +0x16c, rồi
+// cũng trong lời gọi đó (0x9ac5bc) xóa món khỏi chuột. Nút Xác nhận (0x879f39) hủy đúng hai số này.
+function question(dlg) {
+  try {
+    const texts = walk(dlg.add(0x24c).readPointer(), 8, 4, 50).map(c => {
+      try { return wide(c.add(0xb8).readPointer()); } catch (_) { return ''; }
+    });
+    return {slot: dlg.add(0x168).readS32(), pack: dlg.add(0x16c).readS32(), text: texts.filter(t => t).join('\n')};
   } catch (e) { return {error: e.message}; }
 }
 // Số nguyên liệu 'đang có/cần' của bảng Đúc lại Thần Khí. Game (0xa9bda0) đếm túi rồi ghi '%d/%d' vào chữ của chính
@@ -378,6 +390,14 @@ class Panel(NamedTuple):
         return left, top, right - left, bottom - top
 
 
+DROP_BOX = "Game_DropItem"  # Hộp hỏi 'Xác nhận tiêu hủy <tên món> không?'.
+
+
+def _item(data):
+    slot, pack = (data or {}).get("slot"), (data or {}).get("pack")
+    return (slot, pack) if isinstance(slot, int) and isinstance(pack, int) and slot >= 0 and pack >= 0 else None
+
+
 def _near(values, expected, tolerance):
     return all(abs(a - b) <= tolerance for a, b in zip(values, expected, strict=True))
 
@@ -465,6 +485,16 @@ class Snapshot:
             return None
         found = [d.get("held") or {} for d in drag]
         return (found[0].get("dialog") or "", found[0].get("control") or "") if len(found) == 1 else ("", "")
+
+    def held_item(self):
+        """(số ô, số túi) của món đang dính trên chuột, theo dữ liệu game; None nếu không cầm hoặc không đọc được."""
+        drag = self.shown("drag")
+        return _item(drag[0].get("held")) if len(drag) == 1 else None
+
+    def asked_item(self):
+        """((số ô, số túi), chữ trong hộp) mà hộp hỏi hủy đang hiện hỏi về. Phần không đọc được là None và ""."""
+        found = [d.get("ask") or {} for d in self.dialogs if d["layer"] and d["name"] == DROP_BOX]
+        return (_item(found[0]), found[0].get("text") or "") if len(found) == 1 else (None, "")
 
     def _fills_host(self, kind, d):
         """Hộp con phải nằm khít control chứa nó trong hộp chính đang mở (Shop J, Nâng cấp trang bị).

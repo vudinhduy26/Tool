@@ -30,6 +30,8 @@ CLIENT = (*LOG.origin, *LOG.size)
 KEEP = "Win_InventoryExtra1"
 FRAME = 1 / 22
 CELL_IMAGE = 20
+PACK = 2  # Số túi của Túi B theo dữ liệu game.
+NAME = "^a335eePhạn Thiên Chi Thúc-Ngoại"  # Cả túi cùng một tên như túi của chủ: tên không đủ để phân biệt món.
 
 
 def item(n, *, good=False):
@@ -82,7 +84,9 @@ class Game:
 
     DELAYS = {"hint": 0.5, "held": 0.0, "box": 0.0, "close": 0.0, "life": 5.0, "sort": 0.12, "ask": 0.02, "grab": 0.09}
 
-    def __init__(self, items, delays=None, faults=()):
+    def __init__(self, items, delays=None, faults=(), keep_held=False):
+        self.keep_held = keep_held  # Game thật: món rời chuột ngay lúc hộp hỏi mở. True: kiểu cũ, còn cầm tới khi hộp đóng.
+        self.asked, self.asked_as, self.asked_name = None, None, NAME  # Ô hộp đang hỏi; hai cái sau để giả hộp sai.
         self.clock, self.d = Clock(), {**self.DELAYS, **(delays or {})}
         self.scene = Scene(LOG, SCALE, shop=False)
         self.bag = [("món", n, text, None) for n, text in enumerate(items)] + [None] * (130 - len(items))
@@ -191,15 +195,18 @@ class Game:
             self.vault[at[1]], self.bag[self.held], self.held = self.bag[self.held], None, None
 
     def ask(self):
+        """Như game (0x9a7c7b tới 0x9ac5bc): hộp hỏi nhớ số ô, và cùng lúc đó món rời chuột."""
         if self.held is not None:
-            self.box = self.box_name
+            self.box, self.asked = self.box_name, self.held
+            if not self.keep_held:
+                self.held = None
 
     def enter(self):
         self.enters += 1
         if not self.box or self.closing or self.fault("enter"):
             return
         self.closing = True
-        slot = self.held
+        slot = self.asked
 
         def close():
             self.closing = False
@@ -233,13 +240,18 @@ class Game:
             x, y = ((p - o) / 1.5 for p, o in zip(self.point, LOG.origin))
             scene.dialogs.insert(0, {**plain, "name": "DragDrop", "id": "0x7", "kind": "drag", "hit": True,
                                      "pos": [round(x) - 16, round(y) - 16], "size": [32, 32],
-                                     "held": {"dialog": "Win_Inventory", "control": layout.CELL_NAMES[self.held]}})
+                                     "held": {"dialog": "Win_Inventory", "control": layout.CELL_NAMES[self.held],
+                                              "slot": self.held, "pack": PACK}})
         if self.box:
             scene.dialogs.insert(0, {**plain, "name": self.box, "id": "0x9", "kind": None, "hit": False,
-                                     "pos": [0, 0], "size": [1, 1]})
+                                     "pos": [0, 0], "size": [1, 1],
+                                     "ask": self.asked_as or {
+                                         "slot": self.asked, "pack": PACK,
+                                         "text": f"Xác nhận tiêu hủy {self.asked_name}^ffffff không?\nXác nhận\nHủy"}})
         if self.panel_now:
             (kind, i), text = self.panel_now
             scene.panel(text, (406, 222, 165, 291), layout.CELL_NAMES[i], "Win_Inventory" if kind == "bag" else KEEP)
+            scene.panels[-1]["parts"][0][1] = NAME
         return scene.snapshot()
 
     def screen(self):
@@ -316,9 +328,10 @@ class Layout(layout.LayoutReader):
     close = lambda self: None
 
 
-def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", setup=lambda game, tab: None, limit=1500.0):
+def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", setup=lambda game, tab: None, limit=1500.0,
+         keep_held=False):
     """Chạy một lần F7 tới khi tự dừng. Trả game (kết quả, log, thời gian ảo)."""
-    game = Game(items, delays, {f: True for f in faults})
+    game = Game(items, delays, {f: True for f in faults}, keep_held)
     game.stale = stale
     clock = game.clock
     tab = bft.BagFilterTab.__new__(bft.BagFilterTab)
