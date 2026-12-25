@@ -70,15 +70,24 @@ class Purchase:
     def _hidden(self, why) -> None:
         self._reader.paused += self._reader.on_hidden(why)
 
-    def _until(self, ready, seconds: float):
-        """Bản chụp đầu tiên mà ready(bản chụp) đúng; None khi hết giờ. Không tính lúc cửa sổ game tạm ẩn."""
+    def _redrawn(self) -> bool:
+        """Lâu không thấy game vẽ ô số lượng: bộ tìm khung chờ nếu game đang khựng. False: hộp đã đóng."""
+        return self._popup_shown(self._reader.snapshot())
+
+    def _left(self, seconds: float) -> Callable[[], bool]:
+        """Hàm cho biết còn trong `seconds` giây không, không tính lúc cửa sổ ẩn hay game khựng."""
         end, paused = self._clock() + seconds, self._reader.paused
+        return lambda: self._clock() < end + self._reader.paused - paused
+
+    def _until(self, ready, seconds: float):
+        """Bản chụp đầu tiên mà ready(bản chụp) đúng; None khi hết giờ. Không tính lúc cửa sổ ẩn hay game khựng."""
+        left = self._left(seconds)
         while True:
             self._wait()
             snap = self._reader.snapshot()
             if ready(snap):
                 return snap
-            if self._clock() >= end + self._reader.paused - paused:
+            if not left():
                 return None
             self._wait(POLL_S)
 
@@ -113,6 +122,13 @@ class Purchase:
                 self._log("⚠ [Mua] Bị dừng khi ĐÃ bấm Mua một lần mà chưa thấy đủ đồ về. Hãy xem túi và Nguyên Bảo trước khi "
                           "chạy lại, để không mua đúp.")
             raise
+        except (NotBought, Unconfirmed):
+            raise
+        except Exception as exc:
+            if not self.pressed:
+                raise
+            raise Unconfirmed(f"[Mua] Đã bấm Mua MỘT lần rồi không theo dõi tiếp được: {str(exc).rstrip('.')}. Chưa rõ mua được "
+                              "chưa nên KHÔNG bấm Mua lần hai, để không mua đúp. Hãy xem túi và Nguyên Bảo rồi chạy lại") from exc
 
     def _buy(self, confirm):
         self._confirm = confirm
@@ -125,6 +141,7 @@ class Purchase:
                 self._open()
                 with self._open_quantity() as box:
                     box.on_hidden = self._reader.on_hidden and self._hidden
+                    box.on_quiet = self._reader.on_stalled and self._redrawn
                     self._fill(box)
                     if confirm:
                         self._press(box)
@@ -211,8 +228,8 @@ class Purchase:
             if box.now(self._wait)[1]:
                 return
             self._click(layout.QUANTITY)
-            end = self._clock() + EFFECT_S
-            while self._clock() < end:
+            left = self._left(EFFECT_S)
+            while left():
                 if box.now(self._wait)[1]:
                     return
         raise Retry("đã bấm ô số lượng 3 lần mà ô không có tiêu điểm")
@@ -221,10 +238,10 @@ class Purchase:
         """Gửi một phím rồi chờ chữ trong ô khác `was`; trả chữ trong ô lúc đó."""
         self._wait()
         send()
-        end = self._clock() + EFFECT_S
+        left = self._left(EFFECT_S)
         while True:
             text = box.now(self._wait)[0]
-            if text != was or self._clock() >= end:
+            if text != was or not left():
                 return text
 
     def _key(self, vk: int) -> Callable:
@@ -310,13 +327,13 @@ class Purchase:
                 raise Retry(f"ngay trước khi bấm Mua, {why}")
             if self._mouse_away():
                 raise Stopped
-            # Cửa sổ vừa ẩn rồi hiện lại, hoặc vừa chờ chuột thật: mọi điều trên phải kiểm lại.
+            # Cửa sổ vừa ẩn rồi hiện lại, game vừa khựng, hoặc vừa chờ chuột thật: mọi điều trên phải kiểm lại.
             if self._reader.paused == paused and box.now(self._wait)[0] == self._text:
                 break
         self._wait()
         self._log(f"[Mua] Đúng hộp, đúng số {self._text} → bấm Mua một lần tại {point} px.")
         self.pressed = True
-        box.on_hidden = None  # Đang giữ nút thì không chờ cửa sổ hiện lại: bỏ cú bấm.
+        box.on_hidden = box.on_quiet = None  # Đang giữ nút thì không chờ cửa sổ hiện lại hay game vẽ lại: bỏ cú bấm.
         try:
             if not self._input.press_checked(point, away, lambda: box.now(self._wait)[0] == self._text):
                 self._log("⚠ [Mua] Số trong ô đổi đúng lúc đang nhấn nút Mua → nhả chuột ngoài nút để không mua sai số. Vẫn "

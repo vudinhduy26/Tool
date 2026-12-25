@@ -25,6 +25,7 @@ from bag_memory import Cell, Item, Unreadable
 from config import StatRule
 from layout_fakes import Scene
 from quantity_source import QuantityReader, WindowHidden
+from wgc_capture import WgcCaptureError
 from test_o_tam import TEMP_ICON, TEMP_LINES
 from test_bag_frida_filter import desc
 from test_owner_log_2312 import LOG, SCALE
@@ -99,6 +100,8 @@ class Game:
         self.shop = Shop(self) if shop else None
         self.modifier = False    # Người dùng đang giữ Shift hoặc Ctrl ở game khác và hook KHÔNG chặn được.
         self.shown = True        # Cửa sổ game đang hiện.
+        self.stalled = False     # Game khựng: không lấy thông điệp, không vẽ, cửa sổ vẫn hiện. Đặt bằng stall().
+        self.drawn_at = 0.0
         self.frames, self.ghosts, self.moved_away = 0, set(), False
         self.skills = []
         self.memory = BagInMemory(self)
@@ -133,7 +136,15 @@ class Game:
         step = self.clock.step
         self.clock.sleep((int(self.clock.now / step + 1e-6) + 1) * step - self.clock.now + 1e-9)
 
+    def stall(self, seconds):
+        """Khựng từ lúc này; thông điệp gửi tới nằm chờ rồi được xử lý hết ở khung hình đầu tiên sau khi khựng."""
+        self.stalled = self.clock.now + seconds
+
     def pump(self):
+        if self.stalled and self.clock.now < self.stalled:
+            return
+        self.stalled = False
+        self.drawn_at = self.clock.now
         self.frames += self.shown
         queue, self.queue = self.queue, []
         for message, wparam, point in queue:
@@ -274,7 +285,12 @@ class Game:
         self.on_event("chụp")
         if not self.shown:
             raise WindowHidden("Mất cửa sổ game đã chọn: cửa sổ HWND=1 đang thu nhỏ.")
+        end = self.clock.now + layout.LayoutReader.TIMEOUT_MS / 1000
         self.frame()
+        while self.stalled:
+            if self.clock.now >= end:
+                raise layout.GameStalled(layout.ERRORS["idle"] + ". Đã dừng.")
+            self.frame()
         self.clock.sleep(self.d["ask"])
         scene = self.scene
         scene.panels.clear()
@@ -324,7 +340,12 @@ class Game:
         return image
 
     def grab(self, bounds, _stop):
+        end = self.clock.now + 2.5
         self.frame()
+        while self.stalled:
+            if self.clock.now >= end:
+                raise WgcCaptureError("WGC: hết thời gian chờ frame mới; game có thể đã ngừng cập nhật ảnh.")
+            self.frame()
         self.clock.sleep(self.d["grab"])
         x, y = bounds[0] - LOG.origin[0], bounds[1] - LOG.origin[1]
         return self.screen().crop((x, y, x + bounds[2], y + bounds[3]))
@@ -553,10 +574,10 @@ class TextHook:
             return ""
         if name != "counter_read":
             return True
-        now, out = round(game.clock.now * 1000), f"{game.used}/130"
+        now, last, out = round(game.clock.now * 1000), round(game.drawn_at * 1000), f"{game.used}/130"
         return {"now": now, "armedAt": 0, "sources": [{
-            "addr": "1", "ra": "xajh.exe+0x98c55", "out": out, "n": 22, "values": {out: 22}, "last": now,
-            "changed": round(game.used_changed * 1000), "recent": {out: now}}]}
+            "addr": "1", "ra": "xajh.exe+0x98c55", "out": out, "n": 22, "values": {out: 22}, "last": last,
+            "changed": round(game.used_changed * 1000), "recent": {out: last}}]}
 
 
 class Layout(layout.LayoutReader):
@@ -595,7 +616,7 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
     tab._running, tab._stop_event, tab._destroy_mode_active = True, Stop(clock), False
     tab._batch_count = tab._scanned_count = tab._kept_count = tab._destroyed_count = tab._empty_count = 0
     tab._last_hover_pt, tab._expected_mouse_pos, tab._run_geometry = (0, 0), None, None
-    tab._pending_by_pid, tab._pending_destroys = {}, None
+    tab._pending_by_pid, tab._pending_destroys, tab._left_by_pid = {}, None, {}
     tab._dpi_note = tab._tooltip_note = None
     tab._session_lock = threading.Lock()
     game.reason = None
@@ -667,7 +688,7 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
             tab._auto_loop()
         else:
             with tab._cursorless_session("[Thử]"), tab._frida_text_session("[Thử]"):
-                tab._wait_hidden, tab._layout.on_hidden = True, tab._on_hidden
+                tab._wait_hidden, tab._layout.on_hidden, tab._layout.on_stalled = True, tab._on_hidden, tab._on_stalled
                 body(game, tab)
     game.seconds, game.tab = clock.now - start, tab
     return game
