@@ -84,7 +84,7 @@ class Stop:
 class Game:
     """Túi B 130 ô, chỉ thấy 35. Mỗi ô: (loại, số món, chữ, lúc mất)."""
 
-    DELAYS = {"hint": 0.5, "held": 0.0, "box": 0.0, "close": 0.0, "life": 5.0, "sort": 0.12, "ask": 0.02, "grab": 0.09}
+    DELAYS = {"hint": 0.5, "held": 0.0, "box": 0.0, "close": 0.0, "life": 5.0, "sort": 0.12, "store": 0.1, "ask": 0.02, "grab": 0.09}
 
     def __init__(self, items, delays=None, faults=(), keep_held=False):
         self.keep_held = keep_held  # Game thật: món rời chuột ngay lúc hộp hỏi mở. True: kiểu cũ, còn cầm tới khi hộp đóng.
@@ -201,7 +201,13 @@ class Game:
         elif at == ("bag", self.held):
             self.held = None
         elif at[0] == "keep" and self.vault[at[1]] is None:
-            self.vault[at[1]], self.bag[self.held], self.held = self.bag[self.held], None, None
+            source, self.held = self.held, None
+            self.later(self.d["store"], lambda: self.move(source, at[1]))
+
+    def move(self, source, target):
+        """Máy chủ trả lời: món sang ô mới."""
+        if self.bag[source] and self.bag[source][0] == "món" and self.vault[target] is None and not self.fault("cất"):
+            self.vault[target], self.bag[source] = self.bag[source], None
 
     def ask(self):
         """Như game (0x9a7c7b tới 0x9ac5bc): hộp hỏi nhớ số ô, và cùng lúc đó món rời chuột."""
@@ -310,19 +316,22 @@ class BagInMemory:
     def cells(self, _dialog, indexes):
         return [self.cell(i) for i in self.begin(list(indexes))]
 
+    def keep_cells(self, _dialog, indexes):
+        return [self.cell(i, self.game.vault, 11) for i in self.begin(list(indexes))]
+
     def begin(self, indexes):
         self.reads += 1
         self.on_read(indexes)
         self.game.clock.sleep(0.002 + 0.0023 * len(indexes))  # Game thật 25/12: 35 ô hết 82 ms.
         return indexes
 
-    def cell(self, i):
-        found = self.game.bag[i]
+    def cell(self, i, bag=None, pack=PACK):
+        found = (self.game.bag if bag is None else bag)[i]
         if found is None:
-            return Cell(i, PACK, 0, None, "")
+            return Cell(i, pack, 0, None, "")
         state, n, text, _gone = found
         if state == "tạm":
-            return Cell(i, PACK, 0x9000 + n, Item(i, 5, False), "")
+            return Cell(i, pack, 0x9000 + n, Item(i, 5, False), "")
         *opts, skill = bag_item_lines(self.wrong.get(n, text))
         title, _plus, level = skill.rpartition("+")
         skills = self.game.skills
@@ -335,7 +344,7 @@ class BagInMemory:
                     ("Sinh Lực + 7876", "Nội Lực + 3873"), layout_name(self.game.named(n)[0]), raw)
         if n in self.odd:
             made = self.odd[n](made)
-        return Cell(i, PACK, 0x1000 + n * 16, made, "") if made else Cell(i, PACK, 0x1000 + n * 16, None, "bộ OPT sai dạng")
+        return Cell(i, pack, 0x1000 + n * 16, made, "") if made else Cell(i, pack, 0x1000 + n * 16, None, "bộ OPT sai dạng")
 
 
 def layout_name(title):
@@ -438,6 +447,7 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
     tab._text_hook = lambda: text
     tab._game_geometry = lambda: (1, CLIENT)
     tab._dpi_scale = lambda: 1.0
+    tab._refresh_shop_items_list = lambda: None
     tab._read_bag_usage = lambda _region: (clock.sleep(0.15), (game.used, 130))[1]
     tab._real_cursor_on_game = lambda: False
     tab._ensure_bag_and_shop_positioned = lambda **_kw: None

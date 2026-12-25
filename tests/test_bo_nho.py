@@ -263,6 +263,19 @@ class MemoryTests(unittest.TestCase):
                 act()
                 self.assertFalse(batch.same(snap, 0, cells[0]))
 
+    def test_keep_bag_uses_the_pack_written_in_its_dialog(self):
+        m = world([equipment()], tab=1)
+        self.assertEqual(mem.PACKS[1], 6)
+        m.u32(STORE + 0xC + 4 * 11, BAG)
+        bag = mem.BagMemory(m, BASE, DIGEST)
+        m.u32(DIALOG + 0x2F0, 11)
+        cell, = bag.keep_cells(dialog(1), [0])
+        self.assertEqual((cell.pack, cell.item.lines), (11, expected()))
+        for strange in (0, 6, 5000):  # 6 là một thẻ của Túi B, không phải Túi Đế Vương.
+            m.u32(DIALOG + 0x2F0, strange)
+            with self.assertRaisesRegex(mem.Unreadable, "Túi Đế Vương lạ"):
+                bag.keep_cells(dialog(1), [0])
+
     def test_strange_data_is_refused_not_guessed(self):
         bad = equipment()
         bad[0x18D + 0x4F] = 9

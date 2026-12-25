@@ -65,6 +65,27 @@ class Batch:
         """Cho fast_destroy: món phải hủy và cách kiểm lại nó."""
         return Known(cell.item.name, cell.slot, lambda snap: self.same(snap, index, cell))
 
+    def keep_cell(self, snap, bag: str, index: int) -> Optional[Cell]:
+        """Ô `index` của Túi Đế Vương; None nếu không đọc chắc được."""
+        try:
+            cell, = self._memory.keep_cells(snap.dialog("keep", bag), [index])
+        except StopProbe:
+            return None
+        return None if cell.error else cell
+
+    def stored(self, snap, index: int, cell: Cell, bag: str, keep_index: int) -> bool:
+        """Món đã rời đúng ô Túi B và chính món đó đang nằm ở đúng ô Túi Đế Vương."""
+        found = self.keep_cell(snap, bag, keep_index)
+        return (found is not None and found.item is not None and self.key(found)[1:] == self.key(cell)[1:]
+                and found.item.name == cell.item.name and self._left(snap, index, cell))
+
+    def _left(self, snap, index: int, cell: Cell) -> bool:
+        try:
+            now, = self.read(snap, [index])
+        except StopProbe:
+            return False
+        return now[:2] == cell[:2] and not now.error and (now.item is None or self.key(now) != self.key(cell))
+
     @staticmethod
     def doubt(cell: Cell) -> str:
         """Lý do không được hủy hay cất món này theo bộ nhớ; rỗng nếu đọc đủ. Chưa xét tên kỹ năng."""

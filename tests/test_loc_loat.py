@@ -2,7 +2,8 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import bag_filter_tab as bft
 import test_fast_destroy as fast
@@ -15,9 +16,7 @@ BAD, MIXED, BIG = fast.BAD, fast.MIXED, fast.BIG
 
 
 def run(items, **kw):
-    game = play(items, batch=True, **kw)
-    game.text = "\n".join(game.log)
-    return game
+    return text(play(items, batch=True, **kw))
 
 
 def memory(**changes):
@@ -28,8 +27,35 @@ def memory(**changes):
     return setup
 
 
+def both(*setups):
+    return lambda game, tab: [setup(game, tab) for setup in setups]
+
+
+def queue(quota, at=0):
+    """Hàng đợi 7 món đang ở món thứ at + 1, mỗi món 'Giữ' quota."""
+    def setup(_game, tab):
+        c = tab.config
+        c.target_good_per_item, c.current_shop_index, c.buy_qty_value = quota, at, 100
+        c.shop_items = [SimpleNamespace(name=f"Món #{n}") for n in range(1, 8)]
+    return setup
+
+
+def text(game):
+    game.text = "\n".join(game.log)
+    return game
+
+
 class BatchTests(unittest.TestCase):
     check, stops = fast.FastDestroyTests.check, fast.FastDestroyTests.stops
+
+    def emptied(self, game, items):
+        """Túi trống, mọi món rác đã hủy, mọi món đạt đã cất; dừng vì tắt Tự mua sau khi chuyển món."""
+        self.check(game, items, finished=False)
+        self.assertEqual(sorted(n for n, _t in game.destroyed), fast.numbers(items, False), game.reason)
+        self.assertEqual(sorted(c[1] for c in game.vault if c), fast.numbers(items, True))
+        self.assertIn("đang tắt Tự mua", game.reason)
+        self.assertNotIn("Hủy nhanh đồ thừa", game.text)
+        return game
 
     def fell_back(self, game, why):
         self.assertIn("Thôi dùng bộ nhớ, rê đọc từng món", game.text)
@@ -190,15 +216,96 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(sorted(n for n, _t in game.destroyed), fast.numbers(BIG, False))
         self.assertEqual(game.text.count("bộ nhớ khớp bảng thật"), 1 + len(fast.numbers(BIG, True)))
 
-    def test_queue_is_not_cleared_blindly_while_doubtful_items_are_in_the_bag(self):
-        def setup(game, tab):
-            game.memory.odd = {0: lambda found: None}
-            tab.config.target_good_per_item, tab.config.shop_items = 1, [Mock(), Mock()]
-            tab._refresh_shop_items_list = lambda: None
-        game = self.check(run(MIXED, setup=setup), MIXED, finished=False)
+    def test_owners_run_with_quota_met_in_the_second_round(self):
+        """25/12 11:51: đạt ở #13 lượt 1, #5 và #7 lượt 2, Giữ = 2. Bản 4a2bd61 dọn 33 món bằng cách bấm mù, 1,6 s mỗi món."""
+        items = [item(n, good=n in (12, 39, 41)) for n in range(100)]
+        game = self.emptied(run(items, setup=queue(2, at=2)), items)
+        self.assertEqual(game.tab.config.current_shop_index, 3)
+        self.assertEqual(game.text.count("CHUYỂN SANG MÓN TIẾP THEO"), 1)
+        self.assertEqual(game.text.count("--- Bắt đầu đợt"), 1)
+        self.assertEqual(game.text.count(" ô từ bộ nhớ "), 3)  # Mỗi lưới đọc đúng một lần.
+        self.assertLess(game.seconds, 80)  # Bản cũ 114,6 s.
+
+    def test_quota_met_midway_still_reads_and_stores_good_items_of_later_pages(self):
+        items = [item(n, good=n in (2, 20, 50, 80)) for n in range(90)]
+        for batch in (True, False):
+            with self.subTest(batch=batch):
+                game = self.emptied(run(items, setup=queue(1)) if batch else text(play(items, setup=queue(1))), items)
+                # Món đạt thêm của lô cũ không làm nhảy tiếp qua món thứ ba.
+                self.assertEqual(game.tab.config.current_shop_index, 1)
+        # Bộ nhớ hỏng giữa chừng: phần còn lại vẫn đọc bằng cách rê.
+        game = self.emptied(run(items, setup=both(queue(1), memory(wrong={60: item(99)}, kinds={60: 7}))), items)
+        self.fell_back(game, "không khớp với bảng thật")
+
+    def test_full_vault_after_quota_leaves_good_items_and_destroys_only_junk(self):
+        items = [item(n, good=n in (2, 20, 50)) for n in range(60)]
+
+        def fill(free):
+            def setup(game, _tab):
+                game.vault = [None] * free + [("món", 1000 + n, item(1000 + n), None) for n in range(20 - free)]
+            return setup
+        for batch in (True, False):
+            with self.subTest(batch=batch):
+                game = text(play(items, batch=batch, setup=both(queue(1), fill(1))))
+                self.assertEqual(sorted(n for n, _t in game.destroyed), fast.numbers(items, False))
+                self.assertEqual([c[1] for c in game.bag if c], [20, 50])
+                self.assertIn("để yên trong Túi B, không hủy", game.text)
+                self.assertIn("món đạt mà Túi Đế Vương hết chỗ", game.reason)
+        # Chưa đủ Giữ mà đầy thì vẫn dừng ngay như trước.
+        game = run(items, setup=both(queue(3), fill(1)))
+        self.assertIn("Túi Đế Vương đã ĐẦY", game.reason)
         self.assertEqual(game.destroyed, [])
-        self.assertEqual(sorted(c[1] for c in game.vault if c), [1, 4])
-        self.assertIn("KHÔNG hủy nhanh", game.reason)
+
+    def test_quota_with_doubtful_items_never_destroys_them(self):
+        items = [item(n, good=n == 1) for n in range(45)]
+        game = run(items, setup=both(queue(1), memory(odd={0: lambda found: None, 40: lambda found: None})))
+        self.assertEqual(sorted(n for n, _t in game.destroyed), [n for n in range(45) if n not in (0, 1, 40)])
+        self.assertEqual([c[1] for c in game.bag if c], [0, 40])
+        self.assertIn("đều là món tool không chắc", game.reason)
+        self.assertIn("không mua thêm", game.reason)
+
+    def test_last_item_of_the_queue_and_old_speed_behave_as_before(self):
+        game = run(MIXED, setup=queue(1, at=6))
+        self.assertIn("ĐÃ SĂN ĐỦ TOÀN BỘ 7 MÓN", game.reason)
+        self.assertEqual(game.destroyed, [])
+        game = text(play(MIXED, fast=False, setup=queue(1)))
+        self.assertIn("Hủy nhanh đồ thừa trong Túi B", game.text)
+        # Tick Lọc loạt mà Hủy nhanh tắt: chậm, nhưng không còn hủy món chưa đọc.
+        game = self.emptied(run(MIXED, fast=False, setup=queue(1)), MIXED)
+        self.assertNotIn("Hủy nhanh đồ thừa", game.text)
+
+    def test_storing_follows_the_game_and_confirms_the_right_cell(self):
+        game = self.check(run(MIXED), MIXED)
+        self.assertEqual(game.text.count("[Lọc loạt] Cất ô"), 2)
+        self.assertNotIn("Click phải", game.text)
+        for delays in ({"held": 0.4}, {"store": 1.5}, {"store": 2.9}):
+            with self.subTest(delays):
+                self.check(run(MIXED, delays=delays), MIXED)
+        for fault in (("nhấc", 1), ("nhấc", 2)):
+            with self.subTest(fault):
+                self.check(run(MIXED, faults=[fault]), MIXED)
+        # Game không cất món: không hủy gì, dừng khẩn cấp như trước.
+        game = self.check(run(MIXED, faults=[("cất", 1)]), MIXED, finished=False)
+        self.assertIn("LÀ ĐỒ NGON nhưng chưa chuyển được", game.reason)
+        self.assertEqual(game.destroyed, [])
+
+    def test_storing_falls_back_to_the_picture_when_the_vault_cannot_be_read(self):
+        def broken(game, _tab):
+            game.memory.keep_cells = lambda *_a: (_ for _ in ()).throw(Unreadable("loại Túi Đế Vương lạ"))
+        game = self.check(run(MIXED, setup=broken), MIXED)
+        self.assertIn("cất theo cách thường", game.text)
+
+        def blind_after_drop(game, _tab):
+            real, asked = game.memory.keep_cells, []
+
+            def cells(dialog, indexes):
+                asked.append(1)
+                if len(asked) > 1:
+                    raise Unreadable("mất dữ liệu")
+                return real(dialog, indexes)
+            game.memory.keep_cells = cells
+        game = self.check(run(MIXED[:3], setup=blind_after_drop), MIXED[:3])
+        self.assertIn("bộ nhớ chưa xác nhận → kiểm bằng ảnh", game.text)
 
     def test_stop_key_at_any_moment_sends_nothing_more(self):
         shots = []

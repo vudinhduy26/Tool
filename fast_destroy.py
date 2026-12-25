@@ -225,18 +225,9 @@ class FastDestroy:
             name = next((text for i, text in snap.board_at(point)[0].parts if i == 0), "")
         now = self._mark("kiểm lại", now)
 
-        self._pause()
-        self._did(f"bấm món {target}")
-        self._input.press_until(point, lambda: self._look().held() == cell, self._hold)
-        snap = self._until(lambda s: s.held() == cell, cell)
-        self._input.wait_released()
-        if snap is None:
-            self._hold = CLICK_HOLD
+        if (lifted := self._lift(target, point, cell, known)) is None:
             return False
-        if (place := snap.held_item()) is None:
-            raise Unsure(f"không đọc được số ô và số túi của món đang cầm ({target})")
-        if known is not None and place[0] != known.slot:
-            raise Unsure(f"món vừa nhấc ở {target} nằm ở ô kho {place[0]}, cần ô {known.slot}")
+        place, snap = lifted
         item = Item(cell, place, name)
         seen = self._clock()
         now = self._mark("nhấc món", now)
@@ -278,6 +269,68 @@ class FastDestroy:
         self._enter(item, snap, seen)
         self._mark("Enter", now)
         return True
+
+    def _lift(self, target, point, cell, known: Optional[Known]) -> Optional[tuple]:
+        """Bấm món ở `point` (chuột giả đã ở đó). ((số ô, số túi) của món đang cầm, bản chụp); None nếu game không cho nhấc."""
+        self._pause()
+        self._did(f"bấm món {target}")
+        self._input.press_until(point, lambda: self._look().held() == cell, self._hold)
+        snap = self._until(lambda s: s.held() == cell, cell)
+        self._input.wait_released()
+        if snap is None:
+            self._hold = CLICK_HOLD
+            return None
+        if (place := snap.held_item()) is None:
+            raise Unsure(f"không đọc được số ô và số túi của món đang cầm ({target})")
+        if known is not None and place[0] != known.slot:
+            raise Unsure(f"món vừa nhấc ở {target} nằm ở ô kho {place[0]}, cần ô {known.slot}")
+        return place, snap
+
+    def store(self, index: int, point, known: Known, keep, keep_point, stored: Callable[[object], bool]) -> Optional[bool]:
+        """Cất món ở ô `index` vào ô `keep` (Target của Túi Đế Vương, tâm `keep_point`, đã biết là trống).
+
+        True: stored(bản chụp) thấy món ở đúng ô mới. False: đã thả khỏi chuột nhưng chưa xác nhận được. None: chưa nhấc gì."""
+        if self._mouse_away():
+            raise Stopped
+        self._pause()
+        self._input.move(point)
+        self.settle()
+        self.steps = {}
+        target, now = layout.bag_cell(index), self._clock()
+        cell = layout.cell_key(target)
+        snap = self._snapshot()
+        point = self._place(snap, target, point)
+        keep_point = self._place(snap, keep, keep_point)
+        if not known.same(snap):
+            return None
+        now = self._mark("kiểm lại", now)
+        if (lifted := self._lift(target, point, cell, known)) is None:
+            return None
+        item = Item(cell, lifted[0], known.name)
+        now = self._mark("nhấc món", now)
+        for _attempt in (1, 2):
+            if self._mouse_away():
+                raise Stopped
+            self._input.move(keep_point)
+            snap = self._snapshot(cell)  # Một khung hình với chuột ở ô đích, mọi thứ vẫn như cũ thì mới nhấn.
+            if snap.held() is None:
+                break  # Lần bấm trước đã thả món, chỉ là game báo trễ.
+            self._still_held(snap, item)
+            self._place(snap, keep, keep_point, covered=False)
+            self._pause()
+            self._did(f"thả món vào {keep}")
+            self._input.press_until(keep_point, lambda: self._look().held() is None, self._hold)
+            snap = self._until(lambda s: s.held() is None, cell)
+            self._input.wait_released()
+            if snap is not None:
+                break
+            self._hold = CLICK_HOLD
+        else:
+            raise Unsure(f"đã bấm {keep} 2 lần mà món của {target} vẫn dính trên chuột")
+        now = self._mark("thả món", now)
+        done = self._until(stored) is not None
+        self._mark("vào ô", now)
+        return done
 
     @staticmethod
     def _still_held(snap, item: Item) -> None:

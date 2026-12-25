@@ -117,7 +117,7 @@ class Bag:
         elif cell[0] == "tạm":
             self.cells[i] = ("món", cell[1])  # Bấm trái vào ô tạm: game khôi phục món.
 
-    def move(self, idx, sx, sy, *rest):
+    def move(self, idx, sx, sy, *rest, **_kw):
         cell = self.tick()[idx]
         self.events.append(("chuyển", cell and cell[0], cell and cell[1]))
         if self.tab.config.keep_move_mode != "leave":
@@ -203,6 +203,7 @@ class TemporaryCellTests(unittest.TestCase):
         tab._is_slot_empty_fast.return_value = False
         tab._being_destroyed_cells.return_value = [0]
         with patch("bag_filter_tab.time.sleep"), patch("bag_filter_tab.layout_cell", side_effect=lambda t, k, x, y: (x, y)):
+            tab._keep_state = lambda *a: Tab._keep_state(tab, *a)
             self.assertEqual(Tab._move_to_keep(tab, 1, 2, 3, 4, (0, 0, 9, 9), no_mouse=False), (True, False))
         self.assertEqual(tab._do_click.call_count, 2)  # Không bấm lại vào ô nguồn (sẽ khôi phục món đã hủy).
 

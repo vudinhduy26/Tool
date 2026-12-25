@@ -4132,6 +4132,8 @@ class BagFilterTab(ttk.Frame):
             warned_small_bag = False
             buy_guard_sorted = False
             unconfirmed_streak = 0
+            quota_met = False   # Đủ 'Giữ', đang lọc nốt đồ của lô cũ trước khi mua món kế.
+            vault_full = False  # Từ lúc đó Túi Đế Vương đã hết chỗ.
 
             pid = getattr(self._text_hook(), "pid", None) if c.frida_text_mode else None
             if isinstance(pid, int) and isinstance(self._pending_by_pid, dict):
@@ -4142,6 +4144,8 @@ class BagFilterTab(ttk.Frame):
                 session.callback(batch.close)
             else:
                 batch = None
+            # Đủ 'Giữ' thì phần túi còn lại vẫn được đọc từng món trước khi hủy. Chỉ tốc độ cũ mới dọn không đọc như trước.
+            clear_by_reading = isinstance(self._fast, FastDestroy) or c.batch_filter is True
 
             def log(msg: str) -> None:
                 self.root.after(0, lambda m=msg: self._log(m))
@@ -4454,6 +4458,36 @@ class BagFilterTab(ttk.Frame):
                         break
                 return last
 
+            def count_good() -> bool:
+                """Một món đạt vừa được cất. True: đủ 'Giữ' và phải chuyển món ngay, không lọc nốt túi (như tốc độ cũ, món
+                cuối hàng đợi, hoặc để món trong Túi B)."""
+                nonlocal good_for_current, quota_met
+                if quota_met:
+                    return False  # Món đạt thêm của lô cũ, không tính cho món kế tiếp.
+                good_for_current += 1
+                if not (c.target_good_per_item > 0 and len(c.shop_items) > 0 and good_for_current >= c.target_good_per_item):
+                    return False
+                if not clear_by_reading or c.keep_move_mode == "leave" or c.current_shop_index + 1 >= len(c.shop_items):
+                    return True
+                quota_met, good_for_current = True, 0
+                advance_shop_item()
+                log("⚡ Đã đủ 'Giữ' món này → lọc nốt đồ còn trong Túi B rồi mới mua món tiếp theo: vẫn đọc từng món trước khi "
+                    "hủy, món đạt thêm vẫn cất.")
+                return False
+
+            def advance_shop_item() -> None:
+                c.current_shop_index += 1
+                c.save()
+                self.root.after(0, self._refresh_shop_items_list)
+                log(f"➡ CHUYỂN SANG MÓN TIẾP THEO: {c.shop_items[c.current_shop_index].name} "
+                    f"({c.current_shop_index + 1}/{len(c.shop_items)})")
+
+            def leave_good(page_label: str, idx: int) -> None:
+                """Đủ 'Giữ' rồi mà Túi Đế Vương hết chỗ: món đạt thêm nằm yên trong túi, không hủy."""
+                nonlocal vault_full
+                vault_full = True
+                log(f"⚠ [{page_label}] Ô #{idx + 1}: ĐỒ NGON nhưng Túi Đế Vương đã đầy → để yên trong Túi B, không hủy.")
+
             def fast_clear_remaining_bag() -> None:
                 """Hủy nhanh đồ thừa của món cũ (không cần OCR) cho tới khi đủ chỗ trống mua món tiếp theo."""
                 self.root.after(0, lambda: self._log("⚡ Đã đủ đồ ngon món này → Hủy nhanh đồ thừa trong Túi B để chuyển món tiếp theo..."))
@@ -4565,7 +4599,7 @@ class BagFilterTab(ttk.Frame):
                 return True
 
             def scan_visible_page(page_label: str, destroy_attempts=None, usage_hint=None) -> int:
-                nonlocal good_for_current, switch_to_next_item
+                nonlocal switch_to_next_item
                 nonlocal unconfirmed_streak
                 items_found = 0
                 idx = 0
@@ -4627,7 +4661,7 @@ class BagFilterTab(ttk.Frame):
                     """Cả lưới một lượt bằng bộ nhớ: đọc, lọc, rê đối chiếu, cất mọi món đạt, rồi mới hủy loạt món không đạt.
 
                     Trả số món đã xử lý như cách rê; None: thôi dùng bộ nhớ, CHƯA cất hay hủy gì ở lượt này."""
-                    nonlocal good_for_current, switch_to_next_item
+                    nonlocal switch_to_next_item
                     start = time.perf_counter()
 
                     def give_up(why: str) -> None:
@@ -4723,28 +4757,39 @@ class BagFilterTab(ttk.Frame):
                         f"không đạt, {len(doubts)} không chắc; đã rê đối chiếu {hovered} món.")
 
                     # 3. Cất mọi món đạt trước khi hủy bất kỳ món nào.
-                    done = 0
+                    done = stored = 0
+                    leave_now = False
                     for i, ev in sorted(good.items()):
                         if self._stop_event.is_set():
                             return done
+                        if quota_met and vault_full:
+                            leave_good(page_label, i)
+                            continue
                         if self._wait_real_cursor_off_game():
                             return done
                         if not batch.same(self._layout.snapshot(), i, cells[i]):
                             log(f"[Lọc loạt] [{page_label}] Ô #{i + 1}: món vừa đổi, để yên trong túi.")
                             continue
-                        done += 1
-                        self._scanned_count += 1
                         self.root.after(0, lambda img=images.get(i), r=ev: self._update_preview(img, r))
                         log(f"Ô #{i + 1}: Giữ | bộ nhớ: " + " ; ".join(cells[i].item.lines))
-                        self._exit_destroy_mode(force=c.keep_move_mode != "leave")
-                        self._kept_count += 1
-                        good_for_current += 1
                         image = images.get(i) or self._grab_tooltip(self._compute_tooltip_region(*bag_slots[i]))
-                        self._handle_good_item(i, *bag_slots[i], image, ev, keep_slots)
+                        kept = in_step(i + 1, self._handle_good_item, i, *bag_slots[i], image, ev, keep_slots,
+                                       leave_if_full=quota_met,
+                                       store=lambda k, i=i: self._batch_store(batch, i, bag_slots[i], cells[i], k, keep_slots[k]))
+                        if self._stop_event.is_set():
+                            return done
+                        if kept is False:
+                            leave_good(page_label, i)
+                            continue
+                        done += 1
+                        stored += 1
+                        self._scanned_count += 1
+                        self._kept_count += 1
+                        leave_now = count_good() or leave_now
                     if self._stop_event.is_set():
                         return done
                     moved = time.perf_counter()
-                    if c.target_good_per_item > 0 and len(c.shop_items) > 0 and good_for_current >= c.target_good_per_item:
+                    if leave_now:
                         switch_to_next_item = True
                         return done
 
@@ -4784,7 +4829,7 @@ class BagFilterTab(ttk.Frame):
                         return done
                     end = time.perf_counter()
                     log(f"[Lọc loạt] [{page_label}] Thời gian: chụp lưới {mapped - start:.1f} s, đọc bộ nhớ và lọc "
-                        f"{hover_start - mapped:.1f} s, rê đối chiếu {hovered} món {checked - hover_start:.1f} s, cất {len(good)} món "
+                        f"{hover_start - mapped:.1f} s, rê đối chiếu {hovered} món {checked - hover_start:.1f} s, cất {stored} món "
                         f"{moved - checked:.1f} s, hủy {destroyed} món {end - moved:.1f} s"
                         + (f" ({(end - moved) / destroyed:.2f} s mỗi món)" if destroyed else "") + ".")
                     return done
@@ -4991,17 +5036,23 @@ class BagFilterTab(ttk.Frame):
                     extra_ocr = f" | {ms} ms ({mode}) | {'Frida' if c.frida_text_mode else 'OCR'}: " + " ; ".join(lines)
                     if ev.is_match:
                         self.root.after(0, lambda i=idx + 1, ex=extra_ocr: self._log(f"Ô #{i}: Giữ{ex}"))
-                        # Chỉ ép chuột phải khi sẽ chuyển đồ sang Đế Vương (chế độ 'Giữ nguyên trong Túi B' không cần)
-                        self._exit_destroy_mode(force=c.keep_move_mode != "leave")
-                        self._kept_count += 1
-                        good_for_current += 1
-                        self._handle_good_item(idx, sx, sy, raw_img, ev, keep_slots)
+                        if quota_met and vault_full:
+                            kept = False
+                        else:
+                            # Chỉ ép chuột phải khi sẽ chuyển đồ sang Đế Vương (chế độ 'Giữ nguyên trong Túi B' không cần)
+                            self._exit_destroy_mode(force=c.keep_move_mode != "leave")
+                            kept = self._handle_good_item(idx, sx, sy, raw_img, ev, keep_slots, leave_if_full=quota_met)
                         if self._stop_event.is_set():
                             return items_found
-                        # Chỉ chuyển món khi 'Lấy(0=∞)' > 0 và đã đủ số lượng; nếu đặt 0 sẽ tiếp tục lọc lấy hết mọi món ngon!
-                        if c.target_good_per_item > 0 and len(c.shop_items) > 0 and good_for_current >= c.target_good_per_item:
-                            switch_to_next_item = True
-                            return items_found
+                        if kept is False:
+                            items_found -= 1  # Vẫn nằm trong túi: không tính là đã xử lý.
+                            leave_good(page_label, idx)
+                        else:
+                            self._kept_count += 1
+                            # Chỉ chuyển món khi 'Lấy(0=∞)' > 0 và đã đủ số lượng; đặt 0 thì lọc lấy hết mọi món ngon!
+                            if count_good():
+                                switch_to_next_item = True
+                                return items_found
                     else:
                         fast = self._fast if isinstance(self._fast, FastDestroy) else None
                         step_start = time.perf_counter()
@@ -5046,6 +5097,8 @@ class BagFilterTab(ttk.Frame):
             total_visible = len(bag_slots)  # 35 ô (7x5)
 
             def buy_and_wait_for_items(prev_filled: int) -> Optional[int]:
+                nonlocal quota_met, vault_full
+                quota_met = vault_full = False  # Túi đã lọc hết, món đạt từ đây là của món mới.
                 return self._buy_and_wait_for_items(bag_reg, prev_filled)
 
             def slow_down(label: str) -> None:
@@ -5344,9 +5397,12 @@ class BagFilterTab(ttk.Frame):
                         if not progress:
                             reason = (f"{label}: Túi B bị kẹt, số món không giảm hoặc không đọc được "
                                       "và không xác nhận được tiến triển. Dừng để bảo toàn đồ còn lại.")
-                            if batch is not None and batch.doubted and not scanned:
-                                reason = (f"{label}: các món còn lại trên lưới đều là món tool không chắc nên để yên trong túi "
-                                          "(lý do từng món ở trên). Đã DỪNG, không hủy.")
+                            doubted = batch is not None and batch.doubted > 0
+                            if (doubted or vault_full) and not scanned:
+                                what = " hoặc ".join(["món tool không chắc"] * doubted
+                                                     + ["món đạt mà Túi Đế Vương hết chỗ"] * vault_full)
+                                reason = (f"{label}: các món còn lại trên lưới đều là {what}, để yên trong túi (lý do từng món ở "
+                                          "trên). Đã DỪNG, không hủy, không mua thêm.")
                             self.root.after(0, lambda msg=reason: self.stop_auto(msg))
                             return
                         before = after
@@ -5393,9 +5449,7 @@ class BagFilterTab(ttk.Frame):
                             ),
                         )
                         return
-                    c.current_shop_index += 1
-                    c.save()
-                    if c.current_shop_index >= len(c.shop_items):
+                    if c.current_shop_index + 1 >= len(c.shop_items):
                         c.current_shop_index = 0
                         c.save()
                         self.root.after(0, self._refresh_shop_items_list)
@@ -5406,24 +5460,14 @@ class BagFilterTab(ttk.Frame):
                             ),
                         )
                         return
-                    next_item = c.shop_items[c.current_shop_index]
-                    self.root.after(0, self._refresh_shop_items_list)
-                    self.root.after(
-                        0,
-                        lambda nm=next_item.name, idx=c.current_shop_index + 1, tot=len(c.shop_items): self._log(
-                            f"➡ CHUYỂN SANG MÓN TIẾP THEO: {nm} ({idx}/{tot})"
-                        ),
-                    )
-                    if batch is not None and batch.doubted:
-                        # Hủy nhanh ở đây không đọc món nào, nên không được chạy khi túi còn món tool không chắc.
-                        stop_safely("Đã đủ đồ ngon món này nhưng trong túi còn món tool không chắc và đang để yên. Đã DỪNG: "
-                                    "KHÔNG hủy nhanh phần còn lại. Hãy xem túi rồi chạy lại.")
-                        return
+                    advance_shop_item()
                     fast_clear_remaining_bag()
                     if self._stop_event.is_set():
                         return
                     continue
 
+                if quota_met:
+                    continue  # Đã lọc xong lô cũ và chuyển món: đầu vòng quyết định mua, như khi chuyển món ở tốc độ cũ.
                 if not c.auto_buy_enabled:
                     self.root.after(0, lambda: self.stop_auto("Đã lọc xong toàn bộ Túi B!"))
                     return
@@ -5488,7 +5532,13 @@ class BagFilterTab(ttk.Frame):
         raw_img: Image.Image,
         ev: EvaluationResult,
         keep_slots: list[Tuple[int, int]],
-    ) -> None:
+        *,
+        leave_if_full: bool = False,
+        store: Optional[Callable[[int], Optional[bool]]] = None,
+    ) -> Optional[bool]:
+        """Cất món đạt. False: Túi Đế Vương đầy và `leave_if_full`, món để yên. Mọi thất bại khác đều đặt cờ dừng.
+
+        store(số ô Đế Vương): cất theo tín hiệu game; True đã vào đúng ô, False chưa xác nhận được, None chưa nhấc gì."""
         c = self.config
         if c.save_match_screenshot:
             try:
@@ -5512,6 +5562,12 @@ class BagFilterTab(ttk.Frame):
         # Tìm ô TRỐNG thực sự trong Túi Đế Vương; nếu đầy 20 ô đang hiện -> tự động lăn chuột xuống trang tiếp theo (tối đa 5 lần lăn = 100 ô)
         chosen_keep_idx: Optional[int] = None
         if placed(c, "keep_grid_region") and keep_slots:
+            if store is not None:
+                # Bảng của món vừa rê có thể che lưới Đế Vương: rê ra dòng 'Dùng', chờ bảng tắt rồi mới tìm ô trống.
+                rx, ry, _rw, _rh = layout_grid(self, "bag")[0]
+                self._do_move(rx + self._px(40), ry - self._px(17))
+                if wait_no_tooltip(self, 0.4):
+                    return None
             krx, kry, krw, krh = layout_grid(self, "keep")[0]
             kmid_x, kmid_y = krx + krw // 2, kry + krh // 2
 
@@ -5531,6 +5587,8 @@ class BagFilterTab(ttk.Frame):
                     c.keep_next_index = 0
 
         if chosen_keep_idx is None:
+            if leave_if_full:
+                return False
             self._stop_event.set()
             self.root.after(0, lambda: self.stop_auto("Túi Đế Vương đã ĐẦY (hết sạch ô trống cả khi lăn xuống)! Hãy dọn túi rồi chạy tiếp."))
             return
@@ -5539,7 +5597,15 @@ class BagFilterTab(ttk.Frame):
         kx, ky = keep_slots[chosen_keep_idx]
         target_slot_num = chosen_keep_idx + 1
         no_mouse = self._cursorless is not None
-        src_empty, dst_empty = self._move_to_keep(sx, sy, kx, ky, layout_grid(self, "keep")[0], no_mouse=no_mouse)
+        fast = store(chosen_keep_idx) if store is not None and c.keep_move_mode == "click" else None
+        if fast:
+            src_empty, dst_empty = True, False
+        elif fast is None:
+            if store is not None:
+                self._exit_destroy_mode(force=True)
+            src_empty, dst_empty = self._move_to_keep(sx, sy, kx, ky, layout_grid(self, "keep")[0], no_mouse=no_mouse)
+        else:  # Đã thả khỏi chuột mà bộ nhớ chưa cho biết: xác nhận bằng ảnh như cũ, không bấm thêm.
+            src_empty, dst_empty = self._keep_state(sx, sy, kx, ky, layout_grid(self, "keep")[0])
 
         if not (src_empty and not dst_empty):
             self._save_move_fail_snapshot(slot_idx + 1, target_slot_num, src_empty, dst_empty)
@@ -5566,15 +5632,39 @@ class BagFilterTab(ttk.Frame):
                 f"★ Ô #{i} NGON → Đã cất AN TOÀN vào Túi Đế Vương ô #{k}! ({s})"
             ),
         )
-        time.sleep(c.action_delay)
+        if not fast:
+            time.sleep(c.action_delay)
+
+    def _keep_state(self, sx: int, sy: int, kx: int, ky: int, keep_reg) -> Tuple[bool, bool]:
+        """(ô nguồn trống, ô đích trống) theo ảnh, sau khi đưa chuột ra ngoài lưới Đế Vương để tooltip và viền không che."""
+        krx, kry, _krw, krh = keep_reg
+        self._do_move(krx - 25, kry + krh // 2)
+        time.sleep(0.30)
+        # Ô nguồn vừa trống có thể nhận ngay ô tạm 'Đang tiêu hủy' của món Hủy trước đó: món đạt vẫn đã rời ô.
+        return (self._is_slot_empty_fast(sx, sy) or bool(self._being_destroyed_cells([(sx, sy)])),
+                self._is_slot_empty_fast(kx, ky))
+
+    def _batch_store(self, batch: Batch, idx: int, point, cell, keep_idx: int, keep_point) -> Optional[bool]:
+        """Cất món đã đọc từ bộ nhớ vào ô Đế Vương `keep_idx` (ảnh thấy trống). None: chưa bấm gì, dùng cách cất thường."""
+        bag = self.config.keep_layout_bag
+        found = batch.keep_cell(self._layout.snapshot(), bag, keep_idx)
+        if found is None or found.address:
+            self._log_from_thread(f"[Lọc loạt] Không đọc chắc được ô #{keep_idx + 1} của Túi Đế Vương → cất theo cách thường.")
+            return None
+        self._input_window(point)
+        try:
+            done = self._fast.store(idx, point, batch.known(idx, cell), layout.keep_cell(bag, keep_idx), keep_point,
+                                    lambda snap: batch.stored(snap, idx, cell, bag, keep_idx))
+        finally:
+            self._last_hover_pt = self._cursorless.last_point or self._last_hover_pt
+        if done is not None:
+            self._log_from_thread(f"[Lọc loạt] Cất ô #{idx + 1}: {self._fast.describe()}"
+                                  + ("" if done else ", bộ nhớ chưa xác nhận → kiểm bằng ảnh") + ".")
+        return done
 
     def _move_to_keep(self, sx: int, sy: int, kx: int, ky: int, keep_reg, *, no_mouse: bool) -> Tuple[bool, bool]:
         """Chuyển đồ từ ô Túi B sang ô Đế Vương; trả (ô nguồn trống, ô đích trống) sau khi kiểm tra."""
         c = self.config
-        # Điểm "đỗ chuột" ngoài lưới Đế Vương: đưa chuột ra đây trước khi kiểm tra để tooltip/viền hover không làm sai kết quả
-        krx, kry, krw, krh = keep_reg
-        park_x, park_y = krx - 25, kry + krh // 2
-
         def slow_click(kind: str, x: int, y: int) -> None:
             x, y = layout_cell(self, kind, x, y)
             # Game DirectX cần nhận sự kiện DI CHUỘT trước rồi mới click, nếu không hay bỏ qua cú click
@@ -5585,11 +5675,7 @@ class BagFilterTab(ttk.Frame):
             self._do_click(x, y)
 
         def check_state() -> Tuple[bool, bool]:
-            self._do_move(park_x, park_y)
-            time.sleep(0.30)
-            # Ô nguồn vừa trống có thể nhận ngay ô tạm 'Đang tiêu hủy' của món Hủy trước đó: món đạt vẫn đã rời ô.
-            return (self._is_slot_empty_fast(sx, sy) or bool(self._being_destroyed_cells([(sx, sy)])),
-                    self._is_slot_empty_fast(kx, ky))
+            return self._keep_state(sx, sy, kx, ky, keep_reg)
 
         if c.keep_move_mode == "drag":
             self._do_drag(*layout_cell(self, "bag", sx, sy), *layout_cell(self, "keep", kx, ky))

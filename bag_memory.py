@@ -350,10 +350,19 @@ class BagMemory:
 
     # ---- theo ô trên màn hình; dialog: hộp Túi B trong Snapshot của layout_source ----
 
+    def keep_cells(self, dialog: dict, indexes) -> list[Cell]:
+        """Như cells() cho hộp Túi Đế Vương: hộp ghi loại túi của nó ở +0x2f0 (0xa584fd, 0xa58cfb)."""
+        pack = self._u32(int(dialog["id"], 16) + 0x2F0)
+        if pack in PACKS.values() or not 0 < pack < 64:
+            raise Unreadable(f"loại Túi Đế Vương lạ: {pack}")
+        return self._cells(dialog, pack, indexes)
+
     def cells(self, dialog: dict, indexes) -> list[Cell]:
-        """Các ô Item_XX trên màn hình theo thứ tự `indexes`."""
+        """Các ô Item_XX của Túi B trên màn hình theo thứ tự `indexes`."""
+        return self._cells(dialog, self.open_pack(int(dialog["id"], 16)), indexes)
+
+    def _cells(self, dialog: dict, pack: int, indexes) -> list[Cell]:
         controls = {c["name"]: int(c["id"], 16) for c in dialog["controls"] if c["mine"]}
-        pack = self.open_pack(int(dialog["id"], 16))
         slots, out = self.slots(pack), []
         for index in indexes:
             slot = self.cell_slot(controls[f"Item_{index:02d}"])
