@@ -30,7 +30,7 @@ INPUT_NAMES = (
     "background_type_number", "background_clear_number", "background_type_digits", "set_physical_cursor_pos",
     "bring_window_to_front", "center_game_on_current_monitor", "snap_game_window", "_send_mouse_input",
     "_post_left_click", "temporary_cursor_position")
-CURSORLESS_NAMES = ("click", "right_click", "drag", "wheel", "key", "clear_number", "type_digits", "type_chars",
+CURSORLESS_NAMES = ("click", "press_until", "right_click", "drag", "wheel", "key", "clear_number", "type_digits", "type_chars",
                     "type_number", "_press", "_key", "_activate")
 
 

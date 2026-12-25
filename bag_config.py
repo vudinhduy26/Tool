@@ -219,6 +219,8 @@ class BagFilterConfig:
     # Tốc độ & OCR (tối ưu tốc độ cao: ~0.22s/OCR + bỏ qua ô trống tức thì)
     hover_delay: float = 0.35
     action_delay: float = 0.12
+    # Hủy theo tín hiệu game (fast_destroy.py). Tắt = tốc độ cũ, chờ cố định theo action_delay.
+    fast_destroy: bool = True
     upscale_factor: float = 1.8
     invert_image: bool = True
     fast_skill_first: bool = True
@@ -365,6 +367,7 @@ class BagFilterConfig:
             target_window_title=str(raw.get("target_window_title", "")),
             hover_delay=max(0.08, float(raw.get("hover_delay", 0.35))),
             action_delay=max(0.08, float(raw.get("action_delay", 0.25))),
+            fast_destroy=bool(raw.get("fast_destroy", True)),
             upscale_factor=min(4.0, max(1.0, float(raw.get("upscale_factor", 2.0)))),
             invert_image=bool(raw.get("invert_image", True)),
             fast_skill_first=bool(raw.get("fast_skill_first", True)),

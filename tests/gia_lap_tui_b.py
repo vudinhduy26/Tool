@@ -98,7 +98,8 @@ class Game:
             self.scene.dialogs.insert(0, {
                 "name": "DragDrop", "id": "0x7", "kind": "drag", "layer": True, "hit": True, "image": True, "parent": None,
                 "pos": [round(x) - 16, round(y) - 16], "size": [32, 32], "controls": [],
-                "held": {"dialog": "Win_Inventory", "control": layout.CELL_NAMES[cell]}})
+                "held": {"dialog": "Win_Inventory", "control": layout.CELL_NAMES[cell],
+                         "slot": cell, "pack": 2}})
         if at := self.hover():
             name, text = at[4][at[1]]
             self.scene.panel(text, (406, 222, 165, 291), at[2], at[3])
@@ -163,6 +164,7 @@ class Game:
         if self.on(layout.DESTROY) and self.held is not None:
             if self.case != "không hiện hộp hủy":
                 self.box = "Game_BindDrop" if self.case == "hộp hủy lạ" else "Game_DropItem"
+                self.asked, self.held = self.held, None  # Như game: hộp hỏi mở là món rời chuột.
                 self.scene.dialogs[0:0] = [{"name": self.box, "id": "0x9", "kind": None, "layer": True, "hit": False,
                                             "image": False, "pos": [0, 0], "size": [1, 1], "parent": None}]
             return None
@@ -208,8 +210,7 @@ class Game:
             if self.box:
                 self.scene.dialogs[:] = [d for d in self.scene.dialogs if d["name"] != self.box]
                 self.box = None
-                self.destroyed.append(self.bag.pop(self.held)[0])
-                self.held = None
+                self.destroyed.append(self.bag.pop(self.asked)[0])
                 if self.case == "món cũ biến mất" and 7 in self.bag:
                     del self.bag[7]
         else:

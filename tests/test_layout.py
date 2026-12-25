@@ -615,7 +615,12 @@ class AgentTests(unittest.TestCase):
         for i, dialog in enumerate(d for d in scene.dialogs if not d["kind"]):
             dialog["controls"] = [scene.control(dialog, i, "Btn_Khac", (1, 1, 8, 8))]
         scene.dialogs.insert(1, {**scene.add(None, "DragDrop", (7, 7), size=(32, 32)), "kind": "drag",
-                                 "held": {"dialog": "Win_Inventory", "control": "Item_03"}, "controls": []})
+                                 "held": {"dialog": "Win_Inventory", "control": "Item_03", "slot": 38, "pack": 2},
+                                 "controls": []})
+        box = scene.add(None, "Game_DropItem", (3, 3), size=(9, 9))
+        box["controls"] = [{**scene.control(box, i, n, (1, 1, 8, 8)), "words": words} for i, (n, words) in enumerate(
+            (("", "Xác nhận tiêu hủy ^ff00ffMón A không?"), ("IDYES", "Xác nhận"), ("IDNO", None)))]
+        box["ask"] = {"slot": 38, "pack": 2, "text": "Xác nhận\nXác nhận tiêu hủy ^ff00ffMón A không?"}
         scene.dialogs[:] = [d for d in scene.dialogs if d["name"] != "DragDrop" or d["kind"]]
         scene.panel("^00ff00Lực Đạo + 120", (30, 40, 200, 300))
         scene.panel("Đang mặc", (232, 40, 200, 280), control=None, dialog=None, compare=True)
@@ -632,6 +637,9 @@ class AgentTests(unittest.TestCase):
         if done.returncode:
             raise AssertionError(done.stderr)
         cls.out = json.loads(done.stdout)
+        for dialog in cls.scene["dialogs"]:
+            for control in dialog["controls"]:
+                control.pop("words", None)
 
     def test_agent_returns_the_scene_in_top_to_bottom_order(self):
         for name in ("scene", "midframe"):
@@ -647,6 +655,15 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(held["scene"], layout.cell_key(layout.bag_cell(3)))
         self.assertEqual(layout.held_title(held["scene"]), "ô #4 Túi B")
         self.assertIsNone(Scene().snapshot().held())
+
+    def test_destroy_question_names_the_item_it_will_destroy(self):
+        pos = Scene().pos
+        snap = layout.Snapshot(self.out["scene"]["data"], pos)
+        self.assertEqual(snap.held_item(), (38, 2))
+        self.assertEqual(snap.asked_item(), ((38, 2), "Xác nhận\nXác nhận tiêu hủy ^ff00ffMón A không?"))
+        self.assertEqual(layout.Snapshot(self.out["askBad"]["data"], pos).asked_item(), (None, ""))
+        self.assertIsNone(layout.Snapshot(self.out["dragBad"]["data"], pos).held_item())
+        self.assertEqual((Scene().snapshot().held_item(), Scene().snapshot().asked_item()), (None, (None, "")))
 
     def test_bad_material_text_does_not_break_the_snapshot(self):
         dialog = next(d for d in self.out["badMaterial"]["data"]["dialogs"] if d["kind"] == "artifact")

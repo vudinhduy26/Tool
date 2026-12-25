@@ -70,6 +70,16 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 
 ---
 
+### Hủy nhanh theo tín hiệu game
+
+- Ô tick **`Hủy nhanh theo tín hiệu game (bỏ tick = tốc độ cũ)`** ở phần tốc độ của Túi B, mặc định bật. Cần bật **Không chiếm chuột**, **Đọc tooltip bằng Frida**, **Tự tìm nút và ô bằng Frida** và cách hủy `bấm món → bấm nút Hủy → Enter`; thiếu một điều kiện thì tool tự dùng tốc độ cũ và ghi lý do vào log.
+- Tool vẫn rê, đọc đủ 4 OPT và kỹ năng của từng món, chuyển món đạt vào Túi Đế Vương, hủy món không đạt, sắp xếp túi giữa các lượt. Khác tốc độ cũ ở chỗ mỗi lần bấm chờ đúng tín hiệu của game thay vì chờ cố định: chuột cầm đúng món của ô ngay trước khi bấm nút Hủy, hộp hỏi hủy hiện ra sau cú bấm đó và hỏi về đúng ô, đúng túi, đúng tên món thì mới Enter, rồi chờ hộp đóng. Game chậm thì tool chờ, quá lâu hoặc không chắc thì dừng và ghi vào log các trạng thái ngay trước đó (dòng `Trước khi dừng:`).
+- Lúc bắt đầu F7 hoặc quét thử mà trong game còn hộp hỏi hủy hoặc còn món trên chuột, tool báo ngay và không rê. Hãy bấm nút **Hủy** trong hộp hỏi (bấm **Xác nhận** là món bị hủy), đặt món về túi, rồi chạy lại.
+- Game bỏ qua một lệnh Hủy trong lúc chạy nhanh thì phần còn lại của lần chạy đó tự về tốc độ cũ.
+- Log ghi thời gian từng bước của mỗi món và tổng thời gian mỗi lượt (dòng `Thời gian:`).
+
+---
+
 ## 4. Hướng dẫn Tab 2: Tẩy Luyện Tứ Linh (`F5` / `F6`)
 
 > **Đọc bằng Frida:** tab Tứ Linh và Vũ Khí đọc OPT và kỹ năng từ chuỗi chữ của game qua hook Frida chỉ đọc, không dùng OCR. Cần mở tool bằng quyền Admin. Đọc thiếu, ra kết quả cũ sau khi bấm, mất hook hoặc sai PID thì tool dừng, không bấm tiếp.
