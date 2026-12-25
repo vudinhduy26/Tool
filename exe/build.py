@@ -56,6 +56,7 @@ builds = [subprocess.Popen([sys.executable, "-I", "-m", "PyInstaller", "--noconf
                 "--hidden-import", "pynput.keyboard._win32", "--hidden-import", "pynput.mouse._win32",
                 "--exclude-module", "tests",
                 "--add-data", f"{ROOT / 'weapon_skills.json'};.",
+                "--add-data", f"{ROOT / 'item_addons.json'};.",
                 "--add-data", f"{stage / 'defaults'};defaults", "--add-data", f"{stage / 'licenses'};licenses",
                 str(ROOT / "exe" / "launch.py")]) for name, window in ((NAME, "--windowed"), (TRIAL, "--console"))]
 if any([build.wait() for build in builds]):
