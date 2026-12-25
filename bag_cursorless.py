@@ -60,6 +60,7 @@ VK_RBUTTON = 0x02
 SETTLE = 0.08       # Rê tới điểm rồi đợi game cập nhật nút/ô đang trỏ trước khi nhấn.
 CLICK_HOLD = 0.10   # Giữ nút chuột giả.
 RELEASE = 0.06      # Sau khi nhả, giữ chuột giả tại chỗ để game xử lý lượt nhả.
+DISPATCH_S = 1.0    # Chờ tối đa chừng này cho game lấy thông điệp vừa gửi (đếm bằng hook).
 DRAG_STEP = 0.035
 KEY_HOLD = 0.05
 # Số lần Backspace và Delete để xóa sạch ô số lượng trước khi gõ (ô số lượng Thương Thành nhận tối đa vài chữ số).
@@ -200,6 +201,7 @@ class CursorlessInput:
         self.last_point: Optional[tuple[int, int]] = None
         self.reattached = 0
         self.max_reattach = MAX_REATTACH
+        self._released: Optional[int] = None  # Số lượt nhả game đã nhận trước lần press_until() gần nhất.
 
     def _aim(self, point) -> tuple[tuple[int, int], tuple[int, int], int]:
         """Đặt vị trí giả của hook đúng điểm; trả (client game, GetCursorPos giả, lParam theo pixel vật lý)."""
@@ -309,6 +311,50 @@ class CursorlessInput:
         self._sleep(SETTLE)
         self._press(VK_LBUTTON, WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON, lp, hold)
         return self._report("click", f"Click trái HWND={self.hwnd} {self._where(point, client, fake, lp)}")
+
+    def _dispatched(self, message: int) -> Optional[int]:
+        """Số thông điệp loại này game đã xử lý, theo hook; None khi hook không đếm được."""
+        try:
+            msgs = self.hook.stats().get("msgs")
+            return int(msgs.get(f"dispatch:{message}", 0)) if isinstance(msgs, dict) else None
+        except Exception:
+            return None
+
+    def _wait_dispatched(self, message: int, before: Optional[int], fallback: float) -> None:
+        """Chờ game xử lý thông điệp vừa gửi, tối đa DISPATCH_S; hook không đếm được thì chờ cố định như click()."""
+        if before is None:
+            self._sleep(fallback)
+            return
+        end = self._clock() + DISPATCH_S
+        while (count := self._dispatched(message)) is not None and count <= before and self._clock() < end:
+            self._sleep(0.005)
+
+    def press_until(self, point, done: Callable[[], bool], hold: float = 0.0) -> str:
+        """Click trái như click(), nhưng nhả ngay khi done() thấy game đã phản ứng hoặc đã giữ đủ `hold` giây.
+
+        Trước khi rê đi phải gọi wait_released(). Chuột giả phải đang ở sẵn `point` từ khung hình trước. Luôn giữ nút trọn ít nhất một khung hình game sau khi game
+        nhận lượt nhấn: done() phải hỏi game lúc vẽ, nên mỗi lần gọi là một khung hình.
+        """
+        client, fake, lp = self._aim(point)
+        self._activate()
+        self._mouse_activate(WM_LBUTTONDOWN)
+        down, self._released = self._dispatched(WM_LBUTTONDOWN), self._dispatched(WM_LBUTTONUP)
+        self._set_key(VK_LBUTTON, True)
+        try:
+            self._send(WM_LBUTTONDOWN, MK_LBUTTON, lp)
+            self._wait_dispatched(WM_LBUTTONDOWN, down, CLICK_HOLD / 2)
+            self._send(WM_MOUSEMOVE, MK_LBUTTON, lp)
+            end = self._clock() + hold
+            while not done() and self._clock() < end:
+                self._sleep(0.005)
+        finally:
+            self._set_key(VK_LBUTTON, False)
+            self._send(WM_LBUTTONUP, 0, lp)
+        return self._report("press", f"Click trái theo tín hiệu HWND={self.hwnd} {self._where(point, client, fake, lp)}")
+
+    def wait_released(self) -> None:
+        """Gọi trước khi rê đi sau press_until(): game phải lấy xong lượt nhả khi chuột giả còn ở đúng chỗ bấm."""
+        self._wait_dispatched(WM_LBUTTONUP, self._released, RELEASE)
 
     def right_click(self, point, hold: float = CLICK_HOLD) -> str:
         client, fake, lp = self._aim(point)

@@ -64,6 +64,7 @@ from matcher import (
 )
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLEAR_KEYS, CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
+from fast_destroy import FastDestroy, Stopped, Unsure
 from quantity_source import denied_error, supported_build
 import layout_source as layout
 from frida_session import SHARED
@@ -226,6 +227,24 @@ def run_mode_text(scan_only: bool, auto_buy: bool, move_mode: str) -> str:
     return "F7 CHẠY THẬT: sẽ " + ", ".join(actions)
 
 
+def wait_no_tooltip(tab, seconds: float) -> bool:
+    """Chờ bảng thuộc tính tắt sau khi rê ra ngoài ô, tối đa `seconds`. Tốc độ nhanh: hai khung hình liền game không
+    vẽ bảng nào là xong; tốc độ cũ: chờ đủ. True nếu bị dừng."""
+    if not isinstance(tab._fast, FastDestroy):
+        return tab._stop_event.wait(seconds)
+    end, clear = time.perf_counter() + seconds, 0
+    while time.perf_counter() < end:
+        try:
+            clear = 0 if tab._layout.snapshot().panels() else clear + 1
+        except Exception:
+            clear = 0
+        if clear >= 2:
+            return tab._stop_event.is_set()
+        if tab._stop_event.wait(0.01):
+            return True
+    return tab._stop_event.is_set()
+
+
 class BagFilterTab(ttk.Frame):
     """Tab Auto Mua Thương Thành & Lọc Đồ Túi B (cất đồ ngon sang Túi Đế Vương, hủy đồ rác)."""
 
@@ -245,6 +264,8 @@ class BagFilterTab(ttk.Frame):
     _tooltip_note = None
     # Mỗi lúc chỉ một phiên hook + WGC (chạy F7 hoặc một nút thử).
     _session_lock = SESSION_LOCK
+
+    _fast: Optional[FastDestroy] = None  # Chỉ có trong lúc F7 chạy ở tốc độ nhanh, mỗi phiên (PID) một cái.
 
     def __init__(
         self,
@@ -276,6 +297,7 @@ class BagFilterTab(ttk.Frame):
         self._destroyed_count = 0
         self._empty_count = 0
         self._destroy_mode_active = False
+        self._pending_by_pid: dict[int, dict] = {}  # Lệnh Hủy chưa xác nhận của từng game.
         self._run_geometry: tuple[int, tuple[int, int, int, int]] | None = None
         self._last_hover_pt: Tuple[int, int] = (0, 0)
         self._expected_mouse_pos: Optional[Tuple[int, int]] = None
@@ -671,6 +693,11 @@ class BagFilterTab(ttk.Frame):
         ttk.Checkbutton(s3l, text="Tự tìm nút và ô bằng Frida (thử nghiệm)", variable=self.var_frida_layout,
                         command=self._toggle_layout).pack(side=tk.LEFT)
         ttk.Button(s3l, text="Nhận món Shop J + Đế Vương", command=self._assign_layout).pack(side=tk.LEFT, padx=(8, 0))
+        s3f = ttk.Frame(spd)
+        s3f.pack(fill=tk.X, pady=(2, 0))
+        self.var_fast_destroy = tk.BooleanVar(value=True)
+        ttk.Checkbutton(s3f, text="Hủy nhanh theo tín hiệu game (bỏ tick = tốc độ cũ)",
+                        variable=self.var_fast_destroy).pack(side=tk.LEFT)
 
         # Chỉ có tác dụng khi bỏ tick Frida (đọc tooltip bằng OCR): tự mờ đi khi đọc bằng Frida.
         s3b = ttk.Frame(spd)
@@ -758,6 +785,7 @@ class BagFilterTab(ttk.Frame):
         self._apply_no_mouse_ui()
         self.var_hover_delay.set(c.hover_delay)
         self.var_action_delay.set(c.action_delay)
+        self.var_fast_destroy.set(c.fast_destroy)
         self.var_upscale.set(c.upscale_factor)
         self.var_invert.set(c.invert_image)
         self.var_fast_skill.set(c.fast_skill_first)
@@ -809,6 +837,7 @@ class BagFilterTab(ttk.Frame):
         c.no_mouse_mode = bool(self.var_no_mouse.get())
         c.hover_delay = max(0.08, float(self.var_hover_delay.get()))
         c.action_delay = max(0.08, float(self.var_action_delay.get()))
+        c.fast_destroy = bool(self.var_fast_destroy.get())
         c.upscale_factor = min(4.0, max(1.0, float(self.var_upscale.get())))
         c.invert_image = bool(self.var_invert.get())
         c.fast_skill_first = bool(self.var_fast_skill.get())
@@ -3359,6 +3388,18 @@ class BagFilterTab(ttk.Frame):
         self._log_from_thread(f"{LOG_PREFIX if self._cursorless is not None else '[Mua]'} Ô số lượng đọc lại đúng "
                               f"{qty} (2 lần).")
 
+    def _fast_destroy_slot(self, idx: int, sx: int, sy: int, lines: list[str]) -> bool:
+        """Hủy ô vừa đọc được `lines`, từng thao tác theo tín hiệu game. False: chưa hủy gì, cần rê đọc lại."""
+        self._guard_scan_only("hủy món")
+        problem = self._frida_guard_problem()
+        if problem:
+            raise Unsure(problem)
+        self._input_window((sx, sy))
+        try:
+            return self._fast.destroy(idx, (sx, sy), lines)
+        finally:
+            self._last_hover_pt = self._cursorless.last_point or self._last_hover_pt
+
     def _exit_destroy_mode(self, force: bool = False) -> None:
         """
         Bấm chuột phải để tắt chế độ Hủy (con trỏ búa).
@@ -3402,6 +3443,27 @@ class BagFilterTab(ttk.Frame):
             time.sleep(max(0.08, c.action_delay))
 
     # ---------------- Auto Loop ----------------
+
+    def _fast_problem(self) -> str:
+        """Lý do phải hủy ở tốc độ cũ; rỗng nếu đủ điều kiện hủy theo tín hiệu game."""
+        c = self.config
+        if not c.fast_destroy:
+            return "đã bỏ tick 'Hủy nhanh theo tín hiệu game'"
+        if not (c.no_mouse_mode and c.frida_text_mode and layout_on(c)) or self._layout is None or self._cursorless is None:
+            return "cần bật Không chiếm chuột, Đọc tooltip bằng Frida và Tự tìm nút bằng Frida"
+        if c.destroy_order != "item_then_btn" or not c.destroy_press_enter or c.destroy_confirm_point:
+            return "chỉ dùng được với cách hủy: bấm món, bấm nút Hủy, rồi Enter"
+        return ""
+
+    def _new_fast(self) -> Optional[FastDestroy]:
+        problem = self._fast_problem()
+        if problem:
+            self._log_from_thread(f"[Tốc độ] Hủy ở tốc độ cũ (chờ cố định): {problem}.")
+            return None
+        self._log_from_thread("[Tốc độ] Hủy nhanh: mỗi thao tác chờ đúng tín hiệu của game (cầm đúng món, hộp hỏi hiện, "
+                              "hộp hỏi đóng). Muốn tốc độ cũ thì bỏ tick 'Hủy nhanh theo tín hiệu game'.")
+        return FastDestroy(self._layout, self._cursorless, stopped=self._stop_event.wait,
+                           mouse_away=self._wait_real_cursor_off_game, clock=time.perf_counter)
 
     def start_auto(self) -> None:
         if os.getenv("TNGH_QTY_DIAG") == "1":
@@ -3812,9 +3874,13 @@ class BagFilterTab(ttk.Frame):
         slot_start = time.perf_counter()
         attempts: list[dict] = []
         lines, confirmed, wait_ms, confirm_ms, image, conflict, on_board = None, False, 0, 0, None, "", False
-        temporary = False
+        temporary, board_ms = False, 0
+        fast = self._fast if isinstance(self._fast, FastDestroy) else None
         for attempt in range(1, so.MAX_ATTEMPTS + 1):
             closed = None
+            # Tốc độ nhanh, lần rê đầu: bảng game đang vẽ cho đúng ô này (khớp chuỗi của chính lần rê này) đã đủ chắc,
+            # nên không chụp ảnh so trước và sau. Không có bảng thì các lần thử lại làm đủ bước như tốc độ cũ.
+            light = fast is not None and attempt == 1 and self._board_proven and not suspect_empty
             if attempt > 1:
                 # Thử lại từ trạng thái không có tooltip: ảnh 'trước' trống nên tooltip mới chắc chắn làm màn hình đổi,
                 # kể cả khi ô này giống hệt ô trước (hai món trùng chỉ số).
@@ -3825,27 +3891,32 @@ class BagFilterTab(ttk.Frame):
                 closed = self._wait_bag_tooltip_closed(tt_reg, image)
                 if closed is None:
                     return None
-            before_arr = np.array(self._grab_tooltip(tt_reg).convert("RGB"))
+            before_arr = None if light else np.array(self._grab_tooltip(tt_reg).convert("RGB"))
             self._text_hook().arm()
             self._do_move(min(bag_reg[0] + bag_reg[2] - 1, sx + 2), sy)
             time.sleep(0.015)
             self._do_move(sx, sy)
+            if fast is not None:
+                fast.settle()  # Rê sẵn sang ô này trong lúc hộp hỏi hủy của món trước đóng; chưa đóng thì chưa đọc.
             probe = suspect_empty and attempt == 1
             waited = self._wait_frida_tooltip(so.EMPTY_PROBE_S if probe else so.FRIDA_TIMEOUT_S)
             if waited is None:
                 return None
             lines, n_records, wait_ms = waited
-            screen = self._screen_shows_new_tooltip(tt_reg, before_arr)
-            if screen is None:
-                return None
-            confirmed, confirm_ms, image = screen
+            if not light:
+                screen = self._screen_shows_new_tooltip(tt_reg, before_arr)
+                if screen is None:
+                    return None
+                confirmed, confirm_ms, image = screen
             # Xem lại chuỗi sau khi tooltip đã hiện: bảng so sánh với món đang mặc có thể dựng xong sau lần chờ trên.
             self._last_frida_records = self._text_hook().take().get("records") or self._last_frida_records
             conflict = bag_conflict(self._last_frida_records)
             if temporary := being_destroyed(self._last_frida_records):
                 break  # Ô tạm 'Đang tiêu hủy': không phải món, không cần đọc cho đủ.
             # Bảng game đang vẽ cho đúng ô này quyết định; chuỗi Lua chỉ dùng một mình khi không hỏi được game.
+            board_start = time.perf_counter()
             board = self._read_board((sx, sy)) if lines is not None or conflict else None
+            board_ms += round((time.perf_counter() - board_start) * 1000)
             on_board = board is not None and board[0] is not None
             if on_board:
                 if board[1] and conflict:
@@ -3861,6 +3932,8 @@ class BagFilterTab(ttk.Frame):
                              "complete": lines is not None, "screen_changed": confirmed,
                              "same_as_previous": same_as_previous, "closed_before": closed,
                              "two_items": bool(conflict), "game_board": on_board})
+            if light and not on_board:
+                image = self._grab_tooltip(tt_reg)  # Lần thử lại cần ảnh này để biết tooltip cũ đã tắt.
             if probe and lines is None and not confirmed and not conflict:
                 return {"lines": None, "confirmed": False, "image": image, "attempts": attempts, "empty": True,
                         "wait_ms": wait_ms, "confirm_ms": confirm_ms, "retries": 0,
@@ -3879,12 +3952,13 @@ class BagFilterTab(ttk.Frame):
                             describe_missing(self._last_frida_records, opt_count=RANDOM_OPT_COUNT, need_skill=True)),
                 "conflict": conflict, "game_board": on_board,
                 "wait_ms": sum(a["wait_ms"] for a in attempts), "confirm_ms": sum(a["confirm_ms"] for a in attempts),
+                "board_ms": board_ms,
                 "retries": max(0, len(attempts) - 1), "slot_ms": round((time.perf_counter() - slot_start) * 1000)}
 
     def _scan_only_empty_map(self, bag_reg, slots) -> Optional[list[bool]]:
         """Ô nào trống, đọc MỘT lần khi chưa có tooltip: rê ra dòng 'Dùng' phía trên lưới rồi chờ tooltip tắt."""
         self._do_move(bag_reg[0] + self._px(40), bag_reg[1] - self._px(17))
-        if self._stop_event.wait(0.4):
+        if wait_no_tooltip(self, 0.4):
             return None
         try:
             # Một ảnh cả lưới (nhanh); cùng tiêu chí với _is_slot_empty_fast.
@@ -3971,6 +4045,7 @@ class BagFilterTab(ttk.Frame):
 
     def _auto_loop(self) -> None:
         session = ExitStack()
+        pid = None
         try:
             enable_thread_dpi_awareness()
             self.ocr.ensure_loaded()
@@ -4014,6 +4089,11 @@ class BagFilterTab(ttk.Frame):
             warned_small_bag = False
             buy_guard_sorted = False
             unconfirmed_streak = 0
+
+            pid = getattr(self._text_hook(), "pid", None) if c.frida_text_mode else None
+            if isinstance(pid, int) and isinstance(self._pending_by_pid, dict):
+                self._pending_destroys = self._pending_by_pid.get(pid)  # Lệnh Hủy của game khác không liên quan.
+            self._fast = self._new_fast()
 
             def log(msg: str) -> None:
                 self.root.after(0, lambda m=msg: self._log(m))
@@ -4086,7 +4166,7 @@ class BagFilterTab(ttk.Frame):
                 Quá giờ mà ảnh vẫn giống ô tạm: đọc bằng Frida thì đi tiếp (chữ trên bảng món phân biệt chắc chắn từng
                 ô), đọc bằng OCR thì dừng. False = đã dừng."""
                 self._do_move(bag_reg[0] + self._px(40), bag_reg[1] - self._px(17))
-                if self._stop_event.wait(0.4):
+                if wait_no_tooltip(self, 0.4):
                     return False
                 start = time.monotonic()
                 first: list[int] = []
@@ -4401,10 +4481,15 @@ class BagFilterTab(ttk.Frame):
 
                 gaps, short = odd(grid)
                 start = time.monotonic()
-                for _ in range(settle_polls(STATE_SETTLE_MAX_S)):
-                    if not (gaps or short) or time.monotonic() - start >= STATE_SETTLE_MAX_S:
+                fast = isinstance(self._fast, FastDestroy)
+                poll_s = 0.1 if fast else SETTLE_POLL_S
+                # 'Dùng' còn món mà lưới trống trơn: game chưa sắp xếp xong. Tốc độ nhanh không chờ cố định sau khi bấm
+                # Sắp xếp, nên lúc đó chờ lâu hơn thay vì rê từng ô trống.
+                limit = lambda: DESTROY_SETTLE_MAX_S if fast and all(grid) else STATE_SETTLE_MAX_S  # noqa: E731
+                for _ in range(max(1, round(DESTROY_SETTLE_MAX_S / poll_s)) if fast else settle_polls(STATE_SETTLE_MAX_S)):
+                    if not (gaps or short) or time.monotonic() - start >= limit():
                         break
-                    if self._stop_event.wait(SETTLE_POLL_S):
+                    if self._stop_event.wait(poll_s):
                         return None, set()
                     grid = self._scan_only_empty_map(bag_reg, bag_slots)
                     if grid is None:
@@ -4441,6 +4526,7 @@ class BagFilterTab(ttk.Frame):
                 page_empty: Optional[list[bool]] = None
                 suspects: set = set()
                 reread: set = set()
+                missed: set = set()
                 previous_lines: Optional[list[str]] = None
 
                 def halt(slot_no: int, why: str) -> None:
@@ -4448,6 +4534,21 @@ class BagFilterTab(ttk.Frame):
                     msg = (f"⚠ [{page_label}] Ô #{slot_no} ({slot_position(slot_no, c.bag_cols)}): {why}. "
                            "Đã DỪNG an toàn: KHÔNG hủy, KHÔNG chuyển ô này.")
                     self.root.after(0, lambda: self.stop_auto(msg))
+
+                def in_step(slot_no: int, step, *args, **kwargs):
+                    """Một bước có thể đang dùng tốc độ nhanh; không chắc thì dừng an toàn. None = đã dừng."""
+                    try:
+                        return step(*args, **kwargs)
+                    except Stopped:
+                        return None
+                    except (Unsure, layout.StopProbe) as exc:
+                        why = f"{exc}"
+                        self._stop_event.set()
+                        msg = (f"⚠ [{page_label}] Ô #{slot_no} ({slot_position(slot_no, c.bag_cols)}): {why}. Đã DỪNG an toàn: "
+                               "KHÔNG bấm tiếp. Nếu chuột trong game còn cầm món hoặc còn hộp hỏi, hãy hủy hộp hỏi rồi đặt món "
+                               "về chỗ cũ.")
+                        self.root.after(0, lambda: self.stop_auto(msg))
+                        return None
 
                 while idx < len(bag_slots):
                     if self._stop_event.is_set() or switch_to_next_item:
@@ -4477,8 +4578,8 @@ class BagFilterTab(ttk.Frame):
                         if problem:
                             halt(idx + 1, problem)
                             return items_found
-                        read = self._frida_read_slot(idx, sx, sy, bag_reg, previous=previous_lines,
-                                                     suspect_empty=suspect)
+                        read = in_step(idx + 1, self._frida_read_slot, idx, sx, sy, bag_reg, previous=previous_lines,
+                                       suspect_empty=suspect)
                         if read is None:
                             return items_found
                         if read.get("being_destroyed"):
@@ -4537,6 +4638,8 @@ class BagFilterTab(ttk.Frame):
                         lines, raw_img = read["lines"], read["image"]
                         mode = (f"Frida{' + bảng game' if read.get('game_board') else ''}, chờ {read['wait_ms']} ms, "
                                 f"thử lại {read['retries']}")
+                        if raw_img is None:
+                            mode += f", bảng {read['board_ms']} ms"
                         previous_lines = lines
                     else:
                         # Ô trống lúc đầu trang mà giờ có hình là ô tạm 'Đang tiêu hủy' của món vừa Hủy, không phải món.
@@ -4637,6 +4740,8 @@ class BagFilterTab(ttk.Frame):
                     items_found += 1
                     self._scanned_count += 1
                     ev = self._evaluate_tooltip_lines(lines)
+                    if ev.is_match and raw_img is None:
+                        raw_img = self._grab_tooltip(self._compute_tooltip_region(sx, sy))  # Để lưu ảnh đồ ngon.
                     self.root.after(0, lambda img=raw_img, r=ev: self._update_preview(img, r))
 
                     ms = round((time.perf_counter() - slot_start) * 1000)
@@ -4655,7 +4760,29 @@ class BagFilterTab(ttk.Frame):
                             switch_to_next_item = True
                             return items_found
                     else:
-                        self._perform_destroy_slot(sx, sy)
+                        fast = self._fast if isinstance(self._fast, FastDestroy) else None
+                        step_start = time.perf_counter()
+                        if fast is not None:
+                            closed_ms = fast.closed_ms
+                            sent = in_step(idx + 1, self._fast_destroy_slot, idx, sx, sy, lines)
+                            if sent is None:
+                                return items_found
+                            if not sent:
+                                # Chưa hủy gì: bảng vừa đổi hoặc game bỏ qua cú bấm món. Rê đọc lại từ đầu đúng một lần.
+                                items_found -= 1
+                                self._scanned_count -= 1
+                                if idx in missed:
+                                    halt(idx + 1, "2 lần bảng món đổi ngay trước khi hủy hoặc game không cho nhấc món")
+                                    return items_found
+                                missed.add(idx)
+                                log(f"[{page_label}] Ô #{idx + 1}: chưa nhấc được đúng món vừa đọc → rê đọc lại, chưa hủy gì.")
+                                previous_lines = None
+                                continue
+                            rhythm = fast.describe() + (f", hộp trước đóng {closed_ms} ms" if closed_ms is not None else "")
+                        else:
+                            self._perform_destroy_slot(sx, sy)
+                            rhythm = f"tốc độ cũ {round((time.perf_counter() - step_start) * 1000)} ms"
+                        extra_ocr += f" | hủy: {rhythm}"
                         if destroy_attempts is not None:
                             destroy_attempts.append((sx, sy))
                         note_destroy(idx, usage_hint[0] - len(destroy_attempts)
@@ -4669,12 +4796,20 @@ class BagFilterTab(ttk.Frame):
 
                     self.root.after(0, self._update_stats_lbl)
                     idx += 1
+                if isinstance(self._fast, FastDestroy) and in_step(len(bag_slots), lambda: self._fast.settle() or True) is None:
+                    return items_found
                 return items_found
 
             total_visible = len(bag_slots)  # 35 ô (7x5)
 
             def buy_and_wait_for_items(prev_filled: int) -> Optional[int]:
                 return self._buy_and_wait_for_items(bag_reg, prev_filled)
+
+            def slow_down(label: str) -> None:
+                """Game bỏ qua lệnh Hủy trong lúc chạy nhanh: phần còn lại của lần chạy này về tốc độ cũ."""
+                if isinstance(self._fast, FastDestroy):
+                    self._fast = None
+                    log(f"⚠ [Tốc độ] {label}: game chưa hủy hết các món vừa bấm → về tốc độ cũ cho phần còn lại.")
 
             if not confirm_previous_destroys():
                 return
@@ -4855,6 +4990,7 @@ class BagFilterTab(ttk.Frame):
                         Lượt kẹt mà 'Dùng' sau Sắp xếp nhỏ hơn đầu lượt là có tiến triển: không tính vào giới hạn.
                         False = đã dừng (hết số lượt cho phép, hoặc bị dừng)."""
                         nonlocal stuck_sorts, before
+                        slow_down(label)
                         if stuck_sorts >= DESTROY_STUCK_SORT_RETRIES:
                             return False
                         start = before
@@ -4883,7 +5019,9 @@ class BagFilterTab(ttk.Frame):
                             return
                         label = f"Đợt {self._batch_count}-Lượt {sort_round}"
                         attempts = []
+                        round_start = time.perf_counter()
                         scanned = scan_visible_page(label, attempts, usage_hint=before)
+                        scan_end = time.perf_counter()
                         if self._stop_event.is_set():
                             return
                         self._exit_destroy_mode()
@@ -4899,6 +5037,7 @@ class BagFilterTab(ttk.Frame):
                         pending = wait_destroyed_cleared(label, attempts, settle_to)
                         if pending is None:
                             return
+                        gone_at = time.perf_counter()
                         if pending:
                             if sort_after_stuck(label, f"Sau {DESTROY_SETTLE_MAX_S:.0f} s vẫn thấy đồ ở ô đã bấm Hủy "
                                                        f"{pending_cells(pending)} (game chưa hủy: lag/kẹt)"):
@@ -4914,7 +5053,8 @@ class BagFilterTab(ttk.Frame):
                         nothing_to_sort = scanned == 0 and before is not None and before[0] == 0
                         if not switch_to_next_item and not nothing_to_sort:
                             self._do_click(*layout_point(self, layout.SORT, c.sort_btn_point))
-                            if self._stop_event.wait(0.65):
+                            # Tốc độ nhanh: lượt sau chờ tới khi lưới đủ số món theo 'Dùng' rồi mới đọc ô nào.
+                            if self._stop_event.wait(0.15 if isinstance(self._fast, FastDestroy) else 0.65):
                                 return
                         after = settled_usage(expected)
                         if self._stop_event.is_set():
@@ -4940,6 +5080,11 @@ class BagFilterTab(ttk.Frame):
                         summary = (f"[{label}] Dùng: {usage_text(before)} → {usage_text(after)}"
                                    f" | Quét {scanned}, lệnh Hủy {len(attempts)}, Giữ {kept}")
                         self.root.after(0, lambda msg=summary: self._log(msg))
+                        now = time.perf_counter()
+                        log(f"[{label}] Thời gian: đọc và hủy {scan_end - round_start:.1f} s"
+                            + (f" ({(scan_end - round_start) / scanned:.2f} s mỗi món)" if scanned else "")
+                            + f", chờ món vừa hủy biến mất {gone_at - scan_end:.1f} s, sắp xếp và đếm lại {now - gone_at:.1f} s, "
+                            f"cả lượt {now - round_start:.1f} s.")
                         if switch_to_next_item:
                             self.root.after(0, lambda: self._log("Dừng lọc vì đã đủ đồ ngon, chuyển món."))
                             break
@@ -5042,6 +5187,9 @@ class BagFilterTab(ttk.Frame):
             except Exception as exc:
                 self._log_from_thread(f"{LOG_PREFIX} Lỗi khi đóng phiên hook/WGC: {exc}")
             self._run_geometry = None
+            self._fast = None
+            if isinstance(pid, int) and isinstance(self._pending_by_pid, dict):
+                self._pending_by_pid[pid] = getattr(self, "_pending_destroys", None)
 
     @staticmethod
     def _tooltip_change(before_arr, image: Image.Image, tooltip_mode: str) -> tuple[int, float]:
@@ -5228,14 +5376,8 @@ class BagFilterTab(ttk.Frame):
         )
 
     def _update_preview(self, raw_img: Image.Image, ev: EvaluationResult) -> None:
-        max_w, max_h = 390, 130
-        scale = min(max_w / max(1, raw_img.width), max_h / max(1, raw_img.height), 1.5)
-        disp = raw_img.resize(
-            (max(1, int(raw_img.width * scale)), max(1, int(raw_img.height * scale))),
-            Image.Resampling.LANCZOS,
-        )
-        self._preview_photo = ImageTk.PhotoImage(disp)
-        self.lbl_preview.configure(image=self._preview_photo, text="", height=0)
+        if raw_img is not None:
+            self._show_preview_image(raw_img)
 
         self.txt_ocr.configure(state=tk.NORMAL)
         self.txt_ocr.delete("1.0", tk.END)
@@ -5246,6 +5388,16 @@ class BagFilterTab(ttk.Frame):
             else:
                 self.txt_ocr.insert(tk.END, f"• {d.raw_line}\n", "normal")
         self.txt_ocr.configure(state=tk.DISABLED)
+
+    def _show_preview_image(self, raw_img: Image.Image) -> None:
+        max_w, max_h = 390, 130
+        scale = min(max_w / max(1, raw_img.width), max_h / max(1, raw_img.height), 1.5)
+        disp = raw_img.resize(
+            (max(1, int(raw_img.width * scale)), max(1, int(raw_img.height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+        self._preview_photo = ImageTk.PhotoImage(disp)
+        self.lbl_preview.configure(image=self._preview_photo, text="", height=0)
 
     def _log(self, msg: str) -> None:
         write_log("tui-b", msg)
