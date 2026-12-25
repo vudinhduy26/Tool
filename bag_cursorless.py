@@ -352,6 +352,29 @@ class CursorlessInput:
             self._send(WM_LBUTTONUP, 0, lp)
         return self._report("press", f"Click trái theo tín hiệu HWND={self.hwnd} {self._where(point, client, fake, lp)}")
 
+    def press_checked(self, point, away, ok: Callable[[], bool]) -> bool:
+        """Nhấn giữ tại `point`, hỏi ok() khi nút đang giữ rồi mới nhả. ok() không đúng hoặc ném lỗi: dời ra `away` rồi mới nhả,
+        để cú bấm không có hiệu lực. Chuột giả phải đang ở sẵn `point` từ khung hình trước."""
+        _client, _fake, lp = self._aim(point)
+        self._activate()
+        self._mouse_activate(WM_LBUTTONDOWN)
+        down, good = self._dispatched(WM_LBUTTONDOWN), False
+        self._set_key(VK_LBUTTON, True)
+        try:
+            self._send(WM_LBUTTONDOWN, MK_LBUTTON, lp)
+            self._wait_dispatched(WM_LBUTTONDOWN, down, CLICK_HOLD / 2)
+            good = bool(ok())
+        finally:
+            try:
+                if not good:
+                    _client, _fake, lp = self._aim(away)
+                    self._send(WM_MOUSEMOVE, MK_LBUTTON, lp)
+            finally:
+                self._set_key(VK_LBUTTON, False)
+                self._send(WM_LBUTTONUP, 0, lp)
+        self._sleep(RELEASE)
+        return good
+
     def wait_released(self) -> None:
         """Gọi trước khi rê đi sau press_until(): game phải lấy xong lượt nhả khi chuột giả còn ở đúng chỗ bấm."""
         self._wait_dispatched(WM_LBUTTONUP, self._released, RELEASE)
@@ -425,6 +448,13 @@ class CursorlessInput:
         self._key(int(vk), hold)
         return self._report(f"key{vk}", f"Phím VK=0x{int(vk):02X} (WM_KEYDOWN/WM_CHAR/WM_KEYUP) HWND={self.hwnd}, "
                                         f"{self._where(focus_point, client, fake, lp)}")
+
+    def key_char(self, ch: str, focus_point) -> str:
+        """Gửi thẳng một ký tự (chữ số hoặc '\\b') bằng WM_CHAR: không phụ thuộc Shift, bộ gõ hay ngôn ngữ bàn phím."""
+        self._aim(focus_point)
+        self._activate()
+        self._send(WM_CHAR, ord(ch), key_lparam(self._scan_code(VK_BACK if ch == "\b" else ord(ch)), up=False))
+        return self._report("char", f"Gửi ký tự bằng WM_CHAR vào HWND={self.hwnd}")
 
     def clear_number(self, focus_point, *, pairs: int = CLEAR_KEYS) -> str:
         """Xóa sạch ô số (kể cả số 1 mặc định) bằng Backspace + Delete; KHÔNG gõ gì thêm."""

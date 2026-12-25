@@ -77,7 +77,7 @@ def simulate(bag, *, reads=None, guard=None, frida_active=True, keep_mode="leave
         events.append(("destroy", idx))
         bag[idx] = None
 
-    def keep(idx, sx, sy, raw_img, ev, keep_slots):
+    def keep(idx, sx, sy, raw_img, ev, keep_slots, **_kw):
         events.append(("keep", idx))
 
     def compact(x, y):

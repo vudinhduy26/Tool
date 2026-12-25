@@ -78,6 +78,26 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 - Game bỏ qua một lệnh Hủy trong lúc chạy nhanh thì phần còn lại của lần chạy đó tự về tốc độ cũ.
 - Log ghi thời gian từng bước của mỗi món và tổng thời gian mỗi lượt (dòng `Thời gian:`).
 
+### Lọc loạt (đang thử)
+
+- Ô tick **`Lọc loạt: đọc cả lưới từ bộ nhớ`** nằm dưới ô Hủy nhanh, mặc định tắt. Cần Hủy nhanh đang dùng được và cách sang trang `Bấm Sắp xếp dồn đồ`.
+- Mỗi lượt 35 ô: đọc OPT, kỹ năng và tên mọi món từ bộ nhớ game (chỉ đọc), lọc hết, cất mọi món đạt vào Túi Đế Vương trước, rồi mới hủy loạt món không đạt, chờ món biến mất, sắp xếp, sang lượt sau.
+- Dòng gốc của món (VD Sinh Lực, Nội Lực giống nhau ở mọi món cùng loại) không được tính là OPT khớp.
+- Mỗi lần chạy tool vẫn rê để so với bảng thật: món đầu tiên của mỗi loại, món có kỹ năng chưa biết tên, và mọi món đạt trước khi cất. Lệch ở bất kỳ món nào thì tool thôi dùng bộ nhớ, chưa đụng món nào ở lượt đó, và rê từng món như trước cho tới hết lần chạy (dòng `Thôi dùng bộ nhớ`).
+- Ngay trước khi nhấc từng món, tool đọc lại đúng ô đó: món đã đổi thì không hủy. Hộp hỏi hủy vẫn phải đúng ô, đúng túi, đúng tên mới Enter.
+- Đủ số **`Lấy`** của một món trong hàng đợi thì tool chuyển sang món kế, lọc nốt đồ cũ trong túi (vẫn đọc từng món, món đạt thêm vẫn cất) rồi mới mua. Món đạt thêm không tính cho món kế. Túi Đế Vương hết chỗ lúc này thì món đạt nằm yên trong Túi B, tool dọn hết món rác rồi dừng, không mua thêm. Hủy nhanh không kèm lọc loạt cũng làm như vậy; chỉ tốc độ cũ còn dọn đồ thừa mà không đọc.
+- Món không đủ 4 OPT và 1 kỹ năng, không phải trang bị hoặc đọc không chắc thì để yên trong túi, log ghi lý do. Khi trên lưới chỉ còn các món này thì tool dừng.
+- So bộ nhớ với bảng thật mà không hủy gì: tắt tool, mở Túi B, bấm đúp `ChayDoOPT.bat` trong gói EXE.
+
+### Tự phục hồi khi trục trặc (khi bật Không chiếm chuột, Đọc tooltip bằng Frida và Tự tìm nút bằng Frida)
+
+- **Mua:** trước khi bấm Mua, tool tự đóng hộp Mua còn sót, kiểm Shop J, tên món, số ô trống, gõ từng chữ số và chờ thấy số đó trong ô. Sai hoặc thiếu thì xóa rồi gõ lại; vẫn sai thì đóng hộp và làm lại từ đầu, tối đa 3 vòng. Nút Mua chỉ bấm **một lần** mỗi đợt, khi số đang đúng, rồi chờ `Dùng` tăng đúng số tối đa 20 giây. Không rõ mua được chưa thì tool dừng và báo, không bấm lại; hãy xem túi và Nguyên Bảo trước khi chạy tiếp.
+- **Cửa sổ game bị thu nhỏ hoặc ẩn:** tool tạm dừng, chờ tối đa 120 giây cho cửa sổ hiện lại rồi kiểm lại và làm tiếp. Không cần đưa game lên trước. Nếu phải dừng khi đang cầm món mà chưa bấm nút Hủy, tool đặt món về đúng ô cũ khi chắc chắn, không chắc thì báo.
+- **Game không cho nhấc món:** tool rê ra, nghỉ, rê lại, kiểm đúng món rồi bấm lại, tối đa 4 lần. Vẫn không được thì để món lại, làm các món khác, thử lại sau khi Sắp xếp; chỉ dừng khi không còn món nào làm được.
+- **Chơi game khác cùng lúc:** trong lúc tool chạy, phím và nút chuột thật đang giữ được báo cho riêng game này là không nhấn, và trả lại ngay khi tool dừng.
+- **Biểu tượng của game che ô hoặc nút:** tool bấm vào phần không bị che; che kín thì để món đó lại hoặc chờ, log ghi tên hộp che. Tool không bấm vào biểu tượng đó. Ảnh thấy có hình mà bộ nhớ túi nói ô trống (cần bật Lọc loạt) thì coi là ô trống và lưu ảnh lưới `logs/tui_b_luoi_*.png`.
+- Mỗi lần trục trặc log có dòng `Chẩn đoán:` (phím đang giữ, game có ở tiền cảnh không, số thông điệp game nhận, nhịp khung hình). Log không ghi tên cửa sổ khác hay chữ đang gõ.
+
 ---
 
 ## 4. Hướng dẫn Tab 2: Tẩy Luyện Tứ Linh (`F5` / `F6`)

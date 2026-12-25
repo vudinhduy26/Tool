@@ -123,7 +123,7 @@ def run(bag, *, keep_mode="leave", reads=None, max_batches=1):
             return
         cell["gone_at"] = bag.now + delay
 
-    def keep(idx, sx, sy, raw_img, ev_, keep_slots):
+    def keep(idx, sx, sy, raw_img, ev_, keep_slots, **_kw):
         ev.append(("keep", idx))
 
     def click(x, y):
