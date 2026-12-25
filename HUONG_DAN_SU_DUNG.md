@@ -102,6 +102,8 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 
 ## 4. Hướng dẫn Tab 2: Tẩy Luyện Tứ Linh (`F5` / `F6`)
 
+> **Game mở trong Sandboxie:** mở tool **bên ngoài** hộp. Tool nhận cửa sổ trong hộp; bấm nút PID trên cùng để chọn, cột **Hộp Sandboxie** cho biết game nằm ở hộp nào. Mở nhiều game mà có game trong Sandboxie thì phải tự chọn, tool không đoán. Mở lại game thì tool chỉ nhận lại đúng hộp cũ. Tiến trình trông như game mà không dùng được sẽ hiện lý do bằng chữ đỏ dưới danh sách. Chưa nhận được game hoặc Frida không gắn được: bấm đúp `KiemTraSandbox.bat` cạnh tool (chỉ đọc) rồi gửi file `KetQua-Sandbox-….txt`; file này không có tên nhân vật, tên tài khoản Windows hay đường dẫn. Phần này mới thử bằng giả lập, chưa thử trên máy có Sandboxie.
+
 > **Đọc bằng Frida:** tab Tứ Linh và Vũ Khí đọc OPT và kỹ năng từ chuỗi chữ của game qua hook Frida chỉ đọc, không dùng OCR. Cần mở tool bằng quyền Admin. Đọc thiếu, ra kết quả cũ sau khi bấm, mất hook hoặc sai PID thì tool dừng, không bấm tiếp.
 
 Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `Cấp T.Bị` → `Truyền Kỳ` → `Đúc lại Truyền Kỳ` → tẩy lần lượt từng món Tứ Linh → xong món này tự click phải đổi sang món tiếp theo**.

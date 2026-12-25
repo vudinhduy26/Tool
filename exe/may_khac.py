@@ -25,6 +25,7 @@ HELP = """8. Goi nay danh cho may moi:
      Neu chep bag_config.json cu vao thi muc nay TAT, phai tick lai.
    - Vu Khi: mo bang Duc lai Than Khi co vu khi trong o thi khong can chon nut va diem re. Bang khac thi van phai chon tay.
    - Doi co cua so game sau khi chon tay thi tool bao chon lai, khong tu doan.
+   - Choi game trong Sandboxie: lam theo BAT_DAU_TAI_DAY.txt truoc.
    - Co loi: gui ca thu muc logs va crash.log (neu co).
 """
 

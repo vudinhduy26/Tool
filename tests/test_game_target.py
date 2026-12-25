@@ -48,7 +48,7 @@ class GameTargetTests(unittest.TestCase):
         target = self.target()
         target.select(self.games[1])
         self.assertEqual(target.resolve_hwnd(), 168720)
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"pid": 16872, "exe": GAME_B})
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"pid": 16872, "exe": GAME_B, "box": ""})
         self.assertEqual(self.target().resolve_hwnd(), 168720)
         target.select(None)
         self.assertEqual(self.target().resolve_hwnd(), 999)

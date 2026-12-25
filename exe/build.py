@@ -87,7 +87,7 @@ for name in ("config.example.json", "bag_config.example.json", "window_layout.ex
     shutil.copy(ROOT / name, defaults / name)
 for name in ("HUONG_DAN_SU_DUNG.md",):
     shutil.copy(ROOT / name, DIST / name)
-for name in ("DOC_TRUOC.txt", "ChayDoOPT.bat", "ChayDoOPT.ps1"):
+for name in ("DOC_TRUOC.txt", "ChayDoOPT.bat", "ChayDoOPT.ps1", "KiemTraSandbox.bat", "BAT_DAU_TAI_DAY.txt"):
     shutil.copy(ROOT / "exe" / name, DIST / name)
 
 # Không đưa cấu hình, log hay ảnh cá nhân của máy build vào gói.
