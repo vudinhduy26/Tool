@@ -260,7 +260,7 @@ def run(bag, *, keep_mode="leave", reads=None, max_batches=1, agent=None, guard=
             cell["count_lag"] = bag.count_lag.pop(idx)
         ev.append(("destroy", idx))
 
-    def keep(idx, sx, sy, raw_img, ev_, keep_slots):
+    def keep(idx, sx, sy, raw_img, ev_, keep_slots, **_kw):
         ev.append(("keep", idx))
 
     def click(x, y):

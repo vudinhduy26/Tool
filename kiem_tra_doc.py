@@ -30,7 +30,7 @@ INPUT_NAMES = (
     "background_type_number", "background_clear_number", "background_type_digits", "set_physical_cursor_pos",
     "bring_window_to_front", "center_game_on_current_monitor", "snap_game_window", "_send_mouse_input",
     "_post_left_click", "temporary_cursor_position")
-CURSORLESS_NAMES = ("click", "right_click", "drag", "wheel", "key", "clear_number", "type_digits", "type_chars",
+CURSORLESS_NAMES = ("click", "press_until", "right_click", "drag", "wheel", "key", "clear_number", "type_digits", "type_chars",
                     "type_number", "_press", "_key", "_activate")
 
 
@@ -38,13 +38,13 @@ class InputBlocked(RuntimeError):
     pass
 
 
-def pid_argument(argv) -> int | None:
-    """PID sau --kiem-tra-doc; None nếu không có cờ này. Sai PID thì ValueError."""
-    if FLAG not in argv:
+def pid_argument(argv, flag: str = FLAG) -> int | None:
+    """PID sau `flag`; None nếu không có cờ này. Sai PID thì ValueError."""
+    if flag not in argv:
         return None
-    rest = argv[argv.index(FLAG) + 1:]
+    rest = argv[argv.index(flag) + 1:]
     if not rest or not rest[0].isdigit() or int(rest[0]) <= 0:
-        raise ValueError(f"Thiếu PID. Cách dùng: {FLAG} <PID của xajh.exe>")
+        raise ValueError(f"Thiếu PID. Cách dùng: {flag} <PID của xajh.exe>")
     return int(rest[0])
 
 
@@ -268,19 +268,19 @@ def close_hooks(seconds: float = 5.0, *, note=None, pid: int = 0) -> None:
         note(f"Frida: sau khi đóng phiên, {space}.")
 
 
-def run(app_module, pid: int) -> int:
-    """Chạy trên luồng chính (Tk). Trả mã thoát: 0 cả hai tab đạt, 1 còn lại."""
+def run(app_module, pid: int, *, only=None, folder: str = "KiemTraDoc", total: float = TOTAL_S, hard: float = HARD_S) -> int:
+    """Chạy trên luồng chính (Tk). Trả mã thoát: 0 đạt hết, 1 còn lại. only: thay hai phần kiểm tra bằng một phần khác."""
     import win_input
     from app_logger import LOGS_DIR
 
-    report = Report(LOGS_DIR / "KiemTraDoc" / f"{datetime.datetime.now():%Y%m%d_%H%M%S}")
+    report = Report(LOGS_DIR / folder / f"{datetime.datetime.now():%Y%m%d_%H%M%S}")
     report.save()
     root, app = open_app(app_module, pid, report)
     weapon_stop, bag_stop = threading.Event(), threading.Event()
     start = time.perf_counter()
 
     def too_long() -> None:
-        report.save(f"QUÁ {HARD_S:.0f} GIÂY: đã buộc dừng.")
+        report.save(f"QUÁ {hard:.0f} GIÂY: đã buộc dừng.")
         close_hooks()
         os._exit(3)
 
@@ -291,15 +291,18 @@ def run(app_module, pid: int) -> int:
             if not hwnd:
                 report.result("Game", FAIL, f"Không thấy cửa sổ xajh.exe có PID {pid}.")
                 return
+            if only is not None:
+                only(app.bag_tab, report, bag_stop, start + total)
+                return
             check_weapon(app, hwnd, report, weapon_stop)
-            check_bag(app.bag_tab, report, bag_stop, start + TOTAL_S)
+            check_bag(app.bag_tab, report, bag_stop, start + total)
         except Exception as exc:
             report.result("Lệnh kiểm tra", FAIL, f"{type(exc).__name__}: {exc}")
         finally:
             root.after(0, root.quit)
 
-    timers = [threading.Timer(WEAPON_S, weapon_stop.set), threading.Timer(TOTAL_S, bag_stop.set),
-              threading.Timer(HARD_S, too_long)]
+    timers = [threading.Timer(WEAPON_S, weapon_stop.set), threading.Timer(total, bag_stop.set),
+              threading.Timer(hard, too_long)]
     for timer in timers:
         timer.daemon = True
         timer.start()
@@ -308,5 +311,5 @@ def run(app_module, pid: int) -> int:
     root.update()
     close_hooks(note=report.note, pid=pid)
     timers[-1].cancel()
-    report.save(f"Xong sau {time.perf_counter() - start:.0f} giây, đã gỡ hook. Chưa kiểm tab Tứ Linh.")
+    report.save(f"Xong sau {time.perf_counter() - start:.0f} giây, đã gỡ hook.{'' if only else ' Chưa kiểm tab Tứ Linh.'}")
     return 0 if report.ok else 1

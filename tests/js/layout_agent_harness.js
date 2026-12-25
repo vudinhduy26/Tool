@@ -46,6 +46,11 @@ function control(c, dlg) {
   const p = Number(c.id), [x, y, w, h] = c.rect, [bx, by, bw, bh] = c.base;
   set(p, { 0x10: c.mine ? dlg : 1, 0x18: name(c.name), 0x78: +c.shown, 0x7b: +c.through, 0x84: x, 0x88: y, 0x8c: w,
     0x90: h, 0x94: bx, 0x98: by, 0x9c: bw, 0xa0: bh });
+  if (c.words) {
+    const text = alloc(256) + 32;
+    set(text, { [-8]: c.words.length, 0: c.words });
+    set(p, { 0xb8: text });
+  }
   if (c.material) {
     const text = alloc(64) + 32;
     set(text, { [-8]: c.material.text.length, 0: c.material.text });
@@ -63,8 +68,10 @@ function dialog(d, manager) {
     0x24c: chain(d.controls.map(c => control(c, p)).reverse(), 8, 4) });
   if (d.kind === 'drag') {
     const from = d.held && scene.dialogs.find(o => o.name === d.held.dialog).controls.find(c => c.name === d.held.control);
-    mem.set(p + 0x28c, from ? Number(from.id) : 0);
+    set(p, { 0x28c: from ? Number(from.id) : 0, 0x288: d.held ? d.held.pack : 0 });
+    if (from) mem.set(Number(from.id) + 0x12c, d.held.slot);
   }
+  if (d.ask) set(p, { 0x168: d.ask.slot, 0x16c: d.ask.pack });
   for (const [n, off] of Object.entries(members[d.kind] || {})) mem.set(p + off, Number(d.members[n]));
   return p;
 }
@@ -135,6 +142,8 @@ async function shot(change, ...managers) {
   const drag = Number(scene.dialogs.find(d => d.kind === 'drag').id);
   out.dragEmpty = await shot(() => mem.set(drag + 0x28c, 0), GAME, TOP);
   out.dragBad = await shot(() => mem.set(drag + 0x28c, 0x777), GAME, TOP);
+  const ask = Number(scene.dialogs.find(d => d.ask).id);
+  out.askBad = await shot(() => mem.delete(ask + 0x16c), GAME, TOP);
   out.badName = await shot(() => mem.delete(mem.get(last + 0x4c)), GAME, TOP);
   out.loop = await shot(() => { const n = mem.get(GAME + 0x90); mem.set(n, n); }, GAME, TOP);
   out.badPanel = await shot(() => { tamper = dlg => mem.set(dlg + 0x39c, 99); }, GAME, TOP);

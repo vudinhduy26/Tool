@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-from quantity_source import StopProbe, geometry, identify, verify
+from quantity_source import StopProbe, WindowHidden, geometry, identify, verify
 
 BAG_ROWS, BAG_COLS = 7, 5
 KEEP_ROWS, KEEP_COLS = 4, 5
@@ -74,7 +74,8 @@ LAYOUT = {
     # duy nhất cho ra cả 179 ở tỷ lệ 0,78125 (log chủ 23/12) lẫn 211 ở 0,918 (máy 1366x768), xem _box_size.
     "keep": (KEEP_BAGS, (240, 230), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
     "popup": (("Win_QshopCheckSingle",), (350, 200), {"Btn_Buy": Spec(0x2a4, (130, 155, 100, 30)),
-                                                          "Edt_InputNum": Spec(0x294, (95, 97, 56, 24))}),
+                                                          "Edt_InputNum": Spec(0x294, (95, 97, 56, 24)),
+                                                          "Btn_Close": Spec(0x2a8, (318, 8, 20, 20))}),
     "shop": (("Win_QShop",), (836, 576), {}),
     "shop_list": (("Win_QshopSubItem",), (500, 354), {
         f"Btn_Buy{i + 1}": Spec(None, ((215, 465)[i % 2], 45 + 71 * (i // 2), 28, 18)) for i in range(10)}),
@@ -104,7 +105,7 @@ const main = Process.enumerateModules()[0];
 const builds = __BUILDS__, members = __MEMBERS__, named = __NAMED__;
 let profile = null, listener = null, idle = null, pending = null, lower = null;
 let panelProbe = null, panels = [], panelError = null;
-let calls = 0;
+let calls = 0, frames = 0;
 const kinds = new Map();
 function detach() {
   if (idle) clearTimeout(idle);
@@ -147,6 +148,7 @@ function describe(dlg, manager) {
     ...(kind === 'hint' ? {hint: [...[0x94, 0x3b6, 0x3d8, 0x3d9, 0x3da].map(o => dlg.add(o).readU8()),
                                   dlg.add(0x39c).readS32()]} : {}),
     ...(kind === 'drag' ? {held: source(dlg)} : {}),
+    ...(name === 'Game_DropItem' ? {ask: question(dlg)} : {}),
     id: dlg.toString(), ptr: dlg, kind, name,
     hit: dlg.add(0x10).readU8() !== 0, layer: layers !== 0, image: !dlg.add(0x1c4).readPointer().isNull(),
     owner: dlg.add(0x34).readPointer().equals(manager),
@@ -160,7 +162,18 @@ function source(dlg) {
   try {
     const c = dlg.add(0x28c).readPointer();
     return c.isNull() ? null : {dialog: text(c.add(0x10).readPointer().add(0x4c).readPointer()),
-                                control: text(c.add(0x18).readPointer())};
+                                control: text(c.add(0x18).readPointer()),
+                                slot: c.add(0x12c).readS32(), pack: dlg.add(0x288).readS32()};
+  } catch (e) { return {error: e.message}; }
+}
+// Hộp hỏi hủy nhớ sẵn món nó hỏi: lúc thả món lên nút Hủy (0x9a7c7b) game ghi số ô vào +0x168, số túi vào +0x16c, rồi
+// cũng trong lời gọi đó (0x9ac5bc) xóa món khỏi chuột. Nút Xác nhận (0x879f39) hủy đúng hai số này.
+function question(dlg) {
+  try {
+    const texts = walk(dlg.add(0x24c).readPointer(), 8, 4, 50).map(c => {
+      try { return wide(c.add(0xb8).readPointer()); } catch (_) { return ''; }
+    });
+    return {slot: dlg.add(0x168).readS32(), pack: dlg.add(0x16c).readS32(), text: texts.filter(t => t).join('\n')};
   } catch (e) { return {error: e.message}; }
 }
 // Số nguyên liệu 'đang có/cần' của bảng Đúc lại Thần Khí. Game (0xa9bda0) đếm túi rồi ghi '%d/%d' vào chữ của chính
@@ -170,10 +183,17 @@ function material(c) {
   try { return {text: wide(c.add(0xb8).readPointer()), item: c.add(0x12c).readS32(), need: c.add(0x138).readS32()}; }
   catch (e) { return {error: e.message}; }
 }
+// Tên món trong hộp Mua và trong danh sách Shop J, để biết hộp đang mở là của đúng món vừa bấm.
+const LABELS = {popup: /^Txt_Name$/, shop_list: /^Txt_Name\d+$/};
+function label(d, c) {
+  if (!LABELS[d.kind] || !LABELS[d.kind].test(text(c.add(0x18).readPointer()))) return {};
+  try { return {label: wide(c.add(0xb8).readPointer())}; } catch (_) { return {label: ''}; }
+}
 // Từ trên xuống dưới, đúng thứ tự game thử chuột: đuôi danh sách control nằm trên.
 function controls(d) {
   const counted = c => d.kind === 'artifact' && text(c.add(0x18).readPointer()) === 'Img_Item';
   const out = walk(d.ptr.add(0x24c).readPointer(), 8, 4, 2000).map(c => ({
+    ...label(d, c),
     ...(counted(c) ? {material: material(c)} : {}),
     id: c.toString(), name: text(c.add(0x18).readPointer()), mine: c.add(0x10).readPointer().equals(d.ptr),
     shown: c.add(0x78).readU8() !== 0, through: c.add(0x7b).readU8() !== 0,
@@ -221,8 +241,9 @@ function gather(manager) {
 }
 function onRender(manager) {
   calls++;
-  if (!pending) return;
   const kind = kindOf(manager);
+  if (kind === 'game') frames++;
+  if (!pending) return;
   if (kind === 'game') { lower = gather(manager); panels = []; panelError = null; return; }
   if (kind !== 'top' || !lower) return;
   const upper = gather(manager);
@@ -235,7 +256,7 @@ function onRender(manager) {
       ([name, off]) => [name, d.ptr.add(off).readPointer().toString()]));
   }
   for (const d of dialogs) delete d.ptr;
-  finish({viewport: lower.viewport, dialogs, calls, panels, panel_error: panelError});
+  finish({viewport: lower.viewport, dialogs, calls, frames, panels, panel_error: panelError});
 }
 rpc.exports = {
   info() { return {pid: Process.id, path: main.path}; },
@@ -307,6 +328,10 @@ class Target(NamedTuple):
         return f"{'ô SL' if self.control == 'Edt_InputNum' else 'nút'} {self.control} của {title}"
 
 
+# Hộp mà điểm bấm được phép dời khỏi tâm khi tâm bị một thứ khác che (VD biểu tượng quả chuông của game).
+FREE_KINDS = ("bag", "keep", "popup", "shop_list")
+
+
 class Named(NamedTuple):
     """Control của bảng tool chưa đối chiếu bố cục, gọi theo tên trong game."""
     dialog: str
@@ -347,6 +372,7 @@ SORT = Target("bag", "Btn_Arrange")
 DESTROY = Target("bag", "Btn_Destroy")
 CONFIRM = Target("popup", "Btn_Buy")
 QUANTITY = Target("popup", "Edt_InputNum")
+CLOSE = Target("popup", "Btn_Close")
 ARTIFACT_CONFIRM = Target("artifact", "Btn_Confirm")
 ARTIFACT_ITEM = Target("artifact", "Img_Equip")
 ARTIFACT_MATERIAL = Target("artifact", "Img_Item")
@@ -387,6 +413,14 @@ class Panel(NamedTuple):
         return left, top, right - left, bottom - top
 
 
+DROP_BOX = "Game_DropItem"  # Hộp hỏi 'Xác nhận tiêu hủy <tên món> không?'.
+
+
+def _item(data):
+    slot, pack = (data or {}).get("slot"), (data or {}).get("pack")
+    return (slot, pack) if isinstance(slot, int) and isinstance(pack, int) and slot >= 0 and pack >= 0 else None
+
+
 def _near(values, expected, tolerance):
     return all(abs(a - b) <= tolerance for a, b in zip(values, expected, strict=True))
 
@@ -421,11 +455,17 @@ def _control_base(c, known, scale):
         for b, k, v in zip(c["base"], known, c["rect"], strict=True))
 
 
+SPOT_EDGE = 0.08  # Phần của cạnh nút hoặc ô.
+FREE_SPOTS = sorted(((x / 20, y / 20) for x in range(4, 17, 2) for y in range(4, 17, 2) if (x, y) != (10, 10)),
+                    key=lambda p: ((p[0] - .5) ** 2 + (p[1] - .5) ** 2, p))
+
+
 class Snapshot:
     """Các hộp đang hiện trong một khung hình, thứ tự từ trên xuống dưới."""
 
     def __init__(self, data, pos):
         self.dialogs, self.pos = data["dialogs"], pos
+        self.frames = data.get("frames")  # Số khung hình game đã vẽ từ lúc gắn, để đo nhịp vẽ.
         self._panels, self._panel_error = data.get("panels") or [], data.get("panel_error")
         self.viewport = left, top, right, bottom = data["viewport"]
         # Game không khai báo DPI: tọa độ trong game x DPI màn hình / DPI cửa sổ = pixel thật.
@@ -474,6 +514,21 @@ class Snapshot:
             return None
         found = [d.get("held") or {} for d in drag]
         return (found[0].get("dialog") or "", found[0].get("control") or "") if len(found) == 1 else ("", "")
+
+    def held_item(self):
+        """(số ô, số túi) của món đang dính trên chuột, theo dữ liệu game; None nếu không cầm hoặc không đọc được."""
+        drag = self.shown("drag")
+        return _item(drag[0].get("held")) if len(drag) == 1 else None
+
+    def label(self, kind, control):
+        """Chữ của một dòng tên món; rỗng nếu hộp không hiện hoặc không đọc được."""
+        found = [c for d in self.shown(kind) for c in d["controls"] if c["name"] == control and c["shown"]]
+        return (found[0].get("label") or "").strip() if len(found) == 1 else ""
+
+    def asked_item(self):
+        """((số ô, số túi), chữ trong hộp) mà hộp hỏi hủy đang hiện hỏi về. Phần không đọc được là None và ""."""
+        found = [d.get("ask") or {} for d in self.dialogs if d["layer"] and d["name"] == DROP_BOX]
+        return (_item(found[0]), found[0].get("text") or "") if len(found) == 1 else (None, "")
 
     def _fills_host(self, kind, d):
         """Hộp con phải nằm khít control chứa nó trong hộp chính đang mở (Shop J, Nâng cấp trang bị).
@@ -578,13 +633,30 @@ class Snapshot:
             raise StopProbe(f"{target} nằm ngoài vùng game đang hiện.") from None
 
     def cover(self, target):
-        """Tên thứ sẽ nhận cú click thay cho control này, hoặc None. Tooltip không nằm trong danh sách hộp."""
-        return self.covered(*self.control(target))
+        """Tên thứ sẽ nhận cú click vào tâm control này thay cho nó, hoặc None. Tooltip không nằm trong danh sách hộp."""
+        return self._cover_at(target, *self.control(target), .5, .5)
 
     def covered(self, d, c):
         """Như cover() cho một control bất kỳ; hộp lạ thì cần bản chụp full để có control của các hộp nằm trên."""
-        x = d["pos"][0] + c["rect"][0] + c["rect"][2] / 2
-        y = d["pos"][1] + c["rect"][1] + c["rect"][3] / 2
+        return self._cover_at(None, d, c, .5, .5)
+
+    def spot(self, target):
+        """(điểm bấm được px, None), hoặc (None, tên thứ che). Tâm bị che thì lấy chỗ gần tâm nhất còn hở của nút hoặc ô."""
+        d, c = self.control(target)
+        frame = self.frame(target)
+        by = self._cover_at(target, d, c, .5, .5)
+        if by is None:
+            return frame.center, None
+        for fx, fy in FREE_SPOTS if target.kind in FREE_KINDS else ():
+            # Bốn điểm quanh nó cũng phải hở, để không bấm sát mép vật che.
+            if all(self._cover_at(target, d, c, fx + dx, fy + dy) is None
+                   for dx, dy in ((0, 0), (-SPOT_EDGE, 0), (SPOT_EDGE, 0), (0, -SPOT_EDGE), (0, SPOT_EDGE))):
+                return (round(frame.left + frame.width * fx), round(frame.top + frame.height * fy)), None
+        return None, by
+
+    def _cover_at(self, target, d, c, fx, fy):
+        x = d["pos"][0] + c["rect"][0] + c["rect"][2] * fx
+        y = d["pos"][1] + c["rect"][1] + c["rect"][3] * fy
         for other in self.dialogs:
             if other is d:
                 break
@@ -648,6 +720,8 @@ class LayoutReader:
         self._session, self.pid, self.hwnd = session, pid, hwnd
         self._digest, self._pos, self._record, self._trace = digest, pos, record, trace
         self._script = self._api = None
+        self.on_hidden = None  # on_hidden(lỗi) -> số giây đã chờ cửa sổ game hiện lại, hoặc ném lỗi. None: ẩn là dừng.
+        self.paused = 0.0      # Tổng số giây đã chờ như vậy.
         self._grids = {}  # (loại, tên túi) -> khung các ô lúc bắt đầu, chỉ để biết điểm đã quét là ô số mấy.
 
     @property
@@ -705,15 +779,25 @@ class LayoutReader:
                     self._unload_failed()
 
     def snapshot(self, full=False):
+        """Các hộp trong một khung hình. Cửa sổ game tạm ẩn thì chờ (nếu có on_hidden) rồi chụp lại từ đầu."""
+        while True:
+            try:
+                return self._snapshot(full)
+            except WindowHidden as exc:
+                if self.on_hidden is None:
+                    raise
+                self.paused += self.on_hidden(exc)
+
+    def _snapshot(self, full):
         if self._api is None:
             raise StopProbe("Bộ dò khung chưa mở hoặc đã đóng.")
         verify(self.pid, self.hwnd, self._pos)
         self._trace({"step": "rpc snapshot"})
         data = self._api.snapshot(self.TIMEOUT_MS, True) if full else self._api.snapshot(self.TIMEOUT_MS)
         self._record(data)
+        verify(self.pid, self.hwnd, self._pos)  # Trước lỗi của bản chụp: thu nhỏ làm game ngừng vẽ.
         if error := data.get("error"):
             raise StopProbe(ERRORS.get(error, error) + ". Đã dừng.")
-        verify(self.pid, self.hwnd, self._pos)
         return Snapshot(data, self._pos)
 
     def panels(self):
@@ -737,24 +821,35 @@ class LayoutReader:
 
     def frames(self, targets, wait, *, cover=False, timeout=2.0):
         """Khung của các target, giống hệt nhau qua hai bản chụp liên tiếp. Hết giờ thì dừng kèm lý do cuối."""
-        return self._steady(targets, wait, timeout, lambda snap, t: snap.frame(t),
-                            lambda snap, t: snap.cover(t) if cover else None)
+        def look(snap):
+            current = [snap.frame(t) for t in targets]
+            covers = [(t, by) for t in targets if cover and (by := snap.cover(t))]
+            if covers:
+                raise StopProbe(f"{covers[0][0]} đang bị {covers[0][1]} che.")
+            return current
+        return self._steady(look, wait, timeout)
 
     def named_frames(self, names, wait, *, timeout=2.0):
         """Như frames() nhưng tìm theo (tên hộp, tên control) đã ghi trong lần đo máy; luôn kiểm bị che."""
         self._pos = geometry(self.hwnd)
-        return self._steady([Named(*n) for n in names], wait, timeout, lambda snap, n: snap.control_frame(*snap.named(*n)),
-                            lambda snap, n: snap.covered(*snap.named(*n)), full=True)
+        names = [Named(*n) for n in names]
 
-    def _steady(self, targets, wait, timeout, locate, cover, *, full=False):
+        def look(snap):
+            found = [(n, *snap.named(*n)) for n in names]
+            current = [snap.control_frame(d, c) for _n, d, c in found]
+            for n, d, c in found:
+                if by := snap.covered(d, c):
+                    raise StopProbe(f"{n} đang bị {by} che.")
+            return current
+        return self._steady(look, wait, timeout, full=True)
+
+    def _steady(self, look, wait, timeout, *, full=False):
+        """look(bản chụp) giống hệt nhau qua hai bản chụp liên tiếp."""
         previous, reason = None, "Vị trí chưa đứng yên."
         for _ in range(max(2, round(timeout / self.INTERVAL_S))):
             snap = self.snapshot(full)
             try:
-                current = [locate(snap, t) for t in targets]
-                covers = [(t, by) for t in targets if (by := cover(snap, t))]
-                if covers:
-                    raise StopProbe(f"{covers[0][0]} đang bị {covers[0][1]} che.")
+                current = look(snap)
             except StopProbe as exc:
                 previous, reason = None, str(exc)
             else:
@@ -765,11 +860,17 @@ class LayoutReader:
         raise StopProbe(f"{reason} Không bấm.")
 
     def point(self, target, wait, *, expected=None, timeout=2.0):
-        """Tâm nút ngay lúc này, không bị che. expected: vị trí đã dùng trước đó, lệch là dừng."""
-        frame = self.frames([target], wait, cover=True, timeout=timeout)[0]
+        """Điểm bấm ngay lúc này, không bị che: tâm nút, hoặc chỗ còn hở khi tâm bị che. expected: tâm đã dùng trước đó, lệch
+        là dừng."""
+        def look(snap):
+            spot, by = snap.spot(target)
+            if spot is None:
+                raise StopProbe(f"{target} đang bị {by} che.")
+            return snap.frame(target), spot
+        frame, spot = self._steady(look, wait, timeout)
         if expected is not None and not _near(frame.center, expected, self.MOVED_PX):
             raise StopProbe(f"{target} đã dời từ {tuple(expected)} sang {frame.center} px. Không bấm.")
-        return frame.center
+        return spot
 
     def cells(self, kind, wait, bag=None, timeout=2.0):
         """Mọi ô của lưới, theo thứ tự trái sang phải rồi trên xuống dưới."""

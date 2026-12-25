@@ -14,6 +14,9 @@ TNGH-Tool ban EXE (Windows 10/11 64-bit, khong can cai Python)
    khoang mot phut): tat tool, mo bang Duc lai Than Khi co vu khi trong o va mo tui, dua chuot ra ngoai game, roi mo
    PowerShell bang quyen Admin va chay:  .\TNGH-Tool.exe --kiem-tra-doc <PID cua xajh.exe>
    Ket qua: logs\KiemTraDoc\<gio chay>\ketqua.txt. Lenh nay khong tu xin quyen Admin.
+   So OPT doc tu bo nho voi bang that (chi doc, khong huy gi): mo Tui B, tat tool, bam dup ChayDoOPT.bat, dua chuot ra
+   ngoai game va cho toi da 3 phut. Lenh tuong duong: .\TNGH-Tool.exe --do-bo-nho <PID>
+   Ket qua: logs\DoBoNho\<gio chay>\ketqua.txt va doichieu.txt.
    Cach de hon: bam nut 'Do may nay' tren dau tool. Tool do man hinh, DPI, khung game, anh chup, moi nut va o dang mo (chi
    doc va re ao, khong click, khong go phim, khoang mot phut), bao DAT, KHONG DAT hoac CHUA MO BANG kem cach xu ly.
    Bam 'Tao file gui ve' de co file zip gom ket qua do va logs, khong kem cau hinh bo loc.

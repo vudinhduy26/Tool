@@ -98,6 +98,8 @@ Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual
 - Khi kiểm tra qua điều khiển từ xa, giữ yên chuột sau khi bấm **`Test ô #1`**. Dòng **`[Test ô #1]`** ghi điểm đích, kết quả gọi Win32 và vị trí con trỏ đo được. Với chế độ chạy ngầm, test gửi thông điệp rê vào cửa sổ game nên con trỏ thật đứng yên.
 - Với máy dùng cấu hình cũ, các tọa độ được quy đổi từ khung tham chiếu trong `window_layout.json` khi mở tab Túi B, rồi lưu theo định dạng mới khi lưu thiết lập. Nếu game đổi bố cục giữa chế độ cửa sổ và toàn màn hình, hãy kiểm tra lại vị trí các bảng và chọn lại vùng/nút nếu cần.
 - Bấm **`BẮT ĐẦU LỌC TÚI (F7)`** để chạy.
+- **`Hủy nhanh theo tín hiệu game`** (khung **Tốc độ & Tự nhường chuột**, mặc định bật): mỗi thao tác hủy chờ đúng tín hiệu của game thay vì nghỉ cố định; bỏ tick là về tốc độ cũ. Chi tiết trong [HUONG_DAN_SU_DUNG.md](HUONG_DAN_SU_DUNG.md).
+- **`Lọc loạt`** (cùng khung, đang thử, mặc định tắt): đọc OPT cả lưới từ bộ nhớ game, so mẫu với bảng thật, cất món đạt trước rồi hủy loạt món không đạt.
 - Khi bật **`Tự nhường chuột, chạy lại sau(s)`**: bất cứ lúc nào bạn nhích chuột làm việc khác, tool sẽ **tạm dừng ngay lập tức** để nhường chuột; khi bạn thả chuột rảnh đủ số giây đã cài (VD: `3.0s` hoặc `5.0s`), tool tự bật lại cửa sổ game và lọc tiếp!
 
 ### Bước 5 (thử nghiệm): Không chiếm chuột (rê ảo + click ngầm + WGC)

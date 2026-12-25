@@ -56,6 +56,7 @@ builds = [subprocess.Popen([sys.executable, "-I", "-m", "PyInstaller", "--noconf
                 "--hidden-import", "pynput.keyboard._win32", "--hidden-import", "pynput.mouse._win32",
                 "--exclude-module", "tests",
                 "--add-data", f"{ROOT / 'weapon_skills.json'};.",
+                "--add-data", f"{ROOT / 'item_addons.json'};.",
                 "--add-data", f"{stage / 'defaults'};defaults", "--add-data", f"{stage / 'licenses'};licenses",
                 str(ROOT / "exe" / "launch.py")]) for name, window in ((NAME, "--windowed"), (TRIAL, "--console"))]
 if any([build.wait() for build in builds]):
@@ -86,7 +87,8 @@ for name in ("config.example.json", "bag_config.example.json", "window_layout.ex
     shutil.copy(ROOT / name, defaults / name)
 for name in ("HUONG_DAN_SU_DUNG.md",):
     shutil.copy(ROOT / name, DIST / name)
-shutil.copy(ROOT / "exe" / "DOC_TRUOC.txt", DIST / "DOC_TRUOC.txt")
+for name in ("DOC_TRUOC.txt", "ChayDoOPT.bat", "ChayDoOPT.ps1"):
+    shutil.copy(ROOT / "exe" / name, DIST / name)
 
 # Không đưa cấu hình, log hay ảnh cá nhân của máy build vào gói.
 blocked = [p for p in DIST.rglob("*") if p.is_file() and (

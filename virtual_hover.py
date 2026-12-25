@@ -38,7 +38,7 @@ const clientToScreen = new NativeFunction(user32.getExportByName('ClientToScreen
 const point = Memory.alloc(8);
 const state = { enabled: false, hwnd: 0, x: 0, y: 0, expires: 0, hits: 0, focusHits: 0,
                 last: null, errors: 0, lastError: '', expired: 0, down: {}, pressed: {}, keyHits: 0,
-                captureHits: 0, buttonQueries: 0, asyncQueries: 0, stateQueries: 0, msgs: {}, ptFixes: 0 };
+                captureHits: 0, buttonQueries: 0, asyncQueries: 0, stateQueries: 0, msgs: {}, ptFixes: 0, realKeyHits: 0 };
 // Phím/nút đang nhấn giả: PostMessage không đổi trạng thái phím mà GetAsyncKeyState/GetKeyState trả về.
 const MOUSE_BUTTONS = { 1: true, 2: true, 4: true, 5: true, 6: true };
 // Giá trị SHORT như Windows trả, mở rộng dấu theo cỡ thanh ghi.
@@ -150,10 +150,12 @@ function fakeKeyState(retval, vk, isAsync) {
     value = ASYNC_PRESSED;
     delete state.pressed[vk];
     state.keyHits++;
-  } else if (MOUSE_BUTTONS[vk]) {
-    value = ptr(0);  // Nút chuột thật của người dùng (ở cửa sổ khác) không lọt vào game.
+  } else {
+    // Phím và nút thật của người dùng (đang ở cửa sổ khác) không lọt vào game: hàm bấm vào ô túi (0xa5a440) hỏi Shift và
+    // Ctrl trước khi nhấc món, đang giữ thì game làm việc khác.
+    if (retval.toInt32() & 0x8000) state.realKeyHits++;
+    value = ptr(0);
   }
-  if (value === null) return retval;
   retval.replace(value);
   return value;
 }
@@ -228,6 +230,12 @@ function handleMessage(kind, msgPtr) {
   if (state.hwnd !== 0 && m.hwnd === state.hwnd) {
     const key = kind + ':' + m.message;
     state.msgs[key] = (state.msgs[key] || 0) + 1;
+    // WM_CHAR: chỉ đếm theo loại, không giữ ký tự (người dùng có thể đang gõ chữ khác trong game).
+    if (m.message === 0x102 && kind === 'dispatch') {
+      const c = m.wParam & 0xffff;
+      const type = c >= 0x30 && c <= 0x39 ? 'char digit' : c === 8 || c === 127 ? 'char delete' : 'char other';
+      state.msgs[type] = (state.msgs[type] || 0) + 1;
+    }
     // PostMessage mang MSG.pt = vị trí chuột THẬT lúc gửi; chuột thật bấm thì pt = đúng chỗ bấm.
     if (kind === 'peek' && active() && m.message >= 0x200 && m.message <= 0x20e) {
       const screen = fakeScreen();
@@ -288,7 +296,7 @@ rpc.exports = {
              errors: state.errors, lastError: state.lastError, expired: state.expired,
              keyHits: state.keyHits, captureHits: state.captureHits, buttonQueries: state.buttonQueries,
              asyncQueries: state.asyncQueries, stateQueries: state.stateQueries,
-             msgs: state.msgs, ptFixes: state.ptFixes };
+             msgs: state.msgs, ptFixes: state.ptFixes, realKeyHits: state.realKeyHits };
   }
 };
 """
@@ -297,13 +305,16 @@ rpc.exports = {
 AGENT_SOURCE = AGENT_SOURCE.replace("%WATCHED%", ", ".join(f"{code}: true" for code in WATCHED_MESSAGES))
 
 
+CHAR_KINDS = {"char digit": "ký tự là chữ số", "char delete": "ký tự xóa", "char other": "ký tự khác"}
+
+
 def describe_messages(msgs: dict | None) -> str:
     """'peek WM_LBUTTONDOWN×1, dispatch WM_LBUTTONDOWN×1' từ bộ đếm của hook; rỗng nếu chưa có."""
     parts = []
     for key, count in sorted((msgs or {}).items()):
         kind, _, code = str(key).partition(":")
-        name = WATCHED_MESSAGES.get(int(code), hex(int(code))) if code.isdigit() else key
-        parts.append(f"{kind} {name}×{count}")
+        name = f"{kind} {WATCHED_MESSAGES.get(int(code), hex(int(code)))}" if code.isdigit() else CHAR_KINDS.get(key, key)
+        parts.append(f"{name}×{count}")
     return ", ".join(parts)
 
 
@@ -590,6 +601,7 @@ class VirtualHoverHook:
                    f"(game hỏi nút chuột {stats.get('buttonQueries', 0)} lần: GetAsyncKeyState "
                    f"{stats.get('asyncQueries', 0)}, GetKeyState {stats.get('stateQueries', 0)}), "
                    f"GetCapture giả {stats.get('captureHits', 0)} lần, "
+                   f"chặn phím/nút thật đang giữ {stats.get('realKeyHits', 0)} lần, "
                    f"sửa MSG.pt {stats.get('ptFixes', 0)} lần, "
                    f"thông điệp game nhận: {describe_messages(stats.get('msgs')) or 'không có'}, "
                    f"lỗi trong hook={stats.get('errors', 0)}"
