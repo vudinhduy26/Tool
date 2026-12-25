@@ -8,7 +8,8 @@ import time
 from pathlib import Path
 
 SELF_TEST = "--self-test" in sys.argv[1:]
-CHECK_READ = "--kiem-tra-doc" in sys.argv[1:]  # Chỉ đọc, cho một PID; xem kiem_tra_doc.py.
+COMPARE = "--do-bo-nho" in sys.argv[1:]  # Chỉ đọc: đối chiếu bộ nhớ với kết quả rê; xem do_bo_nho.py.
+CHECK_READ = COMPARE or "--kiem-tra-doc" in sys.argv[1:]  # Chỉ đọc, cho một PID; xem kiem_tra_doc.py.
 # Chạy thử có giới hạn, bấm thật trên nhân vật của chủ (thu_that.py). Chỉ TNGH-Thu.exe làm được, và tệp đó không có trong
 # gói gửi máy khác.
 FROZEN = getattr(sys, "frozen", False)
@@ -132,7 +133,7 @@ def main() -> None:
         os.environ["TNGH_SCAN_ONLY"] = os.environ["TNGH_NO_BUY"] = "1"  # Trước khi nạp app.
         import kiem_tra_doc
         try:
-            pid = kiem_tra_doc.pid_argument(sys.argv[1:])
+            pid = kiem_tra_doc.pid_argument(sys.argv[1:], "--do-bo-nho" if COMPARE else kiem_tra_doc.FLAG)
         except ValueError as exc:
             sys.exit(str(exc))
     import app
@@ -143,7 +144,12 @@ def main() -> None:
     app._setup_crash_logging()
     app.enable_dpi_awareness()
     if CHECK_READ or TRIAL and not SELF_TEST:
-        code = thu_that.run(app, trial) if TRIAL else kiem_tra_doc.run(app, pid)
+        if COMPARE and not TRIAL:
+            import do_bo_nho
+            code = kiem_tra_doc.run(app, pid, only=do_bo_nho.check, folder="DoBoNho", total=do_bo_nho.TOTAL_S,
+                                    hard=do_bo_nho.HARD_S)
+        else:
+            code = thu_that.run(app, trial) if TRIAL else kiem_tra_doc.run(app, pid)
         sys.stdout.flush()
         os._exit(code)  # Luồng nền còn lại không được giữ tiến trình.
     if SELF_TEST:
