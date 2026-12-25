@@ -88,6 +88,7 @@ def check(tab, report: Report, stop, deadline: float, *, reader=ProcessReader, b
                 if stop.wait(1.0):
                     break
             frames = tab._layout.cells("bag", stop.wait, timeout=0.5)
+            tab._check_leftover()  # Hộp hỏi còn mở thì game không hiện bảng khi rê.
             region, points = layout.bounds(frames), [f.center for f in frames]
             pid = tab._layout.pid
             read = reader(pid)

@@ -8,7 +8,7 @@ import unittest
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import bag_memory as mem
 import do_bo_nho as probe
@@ -211,6 +211,7 @@ class Tab:
         self._layout = SimpleNamespace(pid=1, digest=DIGEST, cells=lambda *_a, **_k: frames,
                                        snapshot=lambda: SimpleNamespace(dialog=lambda _kind: dialog))
         self.hover, self.hovered = hover, []
+        self._check_leftover = lambda: None
 
     def _frida_read_slot(self, index, _x, _y, _region, previous=None):
         self.hovered.append(index)
@@ -259,6 +260,16 @@ class ProbeTests(unittest.TestCase):
         (verdict, text), _table, _tab = self.run_probe(world([bad]), 1, lambda _i: expected())
         self.assertNotEqual(verdict, PASS)
         self.assertIn("1 không so được", text)
+
+    def test_leftover_question_box_stops_before_hovering(self):
+        tab = Tab(1, lambda _i: expected())
+        tab._check_leftover = Mock(side_effect=ValueError("trong game còn hộp hỏi hủy món đang mở"))
+        with tempfile.TemporaryDirectory() as folder, patch("layout_source.bounds", lambda _frames: (0, 0, 1, 1)):
+            report = Report(Path(folder))
+            probe.check(tab, report, threading.Event(), time.perf_counter() + 60, reader=lambda _pid: self.fail("đã đọc"),
+                        base_of=lambda _pid: BASE)
+        self.assertEqual((report.results[probe.NAME][0], tab.hovered), (FAIL, []))
+        self.assertIn("còn hộp hỏi hủy món", report.results[probe.NAME][1])
 
     def test_pid_flag(self):
         self.assertEqual(kiem_tra_doc.pid_argument([probe.FLAG, "12"], probe.FLAG), 12)
