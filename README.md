@@ -61,6 +61,7 @@ Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual
 > - **`🎮 Game`**: chọn đúng game khi mở nhiều cửa sổ `xajh.exe`. Hộp chọn liệt kê PID, tiêu đề cửa sổ, khung và đường dẫn exe; có thể chọn dòng, gõ PID, hoặc bấm **Lấy game dưới chuột (3 giây)** rồi đưa chuột lên cửa sổ game. Cả 3 tab (hook rê ảo, cửa sổ, chụp WGC, click ngầm, căn cửa sổ) dùng đúng game đã chọn. Lựa chọn lưu ở `game_target.json`; khi game mở lại với PID mới, tool nhận lại game có cùng đường dẫn exe nếu chỉ có một game như vậy. Đã chọn mà không thấy game thì tool báo lỗi, không bao giờ chuyển sang game khác. **Tự dò (bỏ chọn)** quay về cách cũ (lấy `xajh.exe` đầu tiên).
 > - **`🧲 Căn giữa game`**: Đưa cửa sổ game `xajh.exe` về chính giữa màn hình hiện tại.
 > - **`📌 Lưu vị trí game`**: Lưu lại kích thước/vị trí cửa sổ game hiện tại nếu muốn.
+> - **`Đo máy này`**: Đo một lần thông số riêng của máy (chỉ đọc và rê ảo), xem mục 2b trong HUONG_DAN_SU_DUNG.md.
 
 ---
 

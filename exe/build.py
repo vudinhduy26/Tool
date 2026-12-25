@@ -93,7 +93,7 @@ for name in ("DOC_TRUOC.txt", "ChayDoOPT.bat", "ChayDoOPT.ps1"):
 # Không đưa cấu hình, log hay ảnh cá nhân của máy build vào gói.
 blocked = [p for p in DIST.rglob("*") if p.is_file() and (
     p.suffix == ".log" or p.name in ("config.json", "bag_config.json", "tu_linh_config.json",
-                                     "game_target.json", "window_layout.json", "crash.log")
+                                     "game_target.json", "window_layout.json", "crash.log", "thong_so_may.json")
     or "matches" in p.parts or "logs" in p.relative_to(DIST).parts[:1])]
 if blocked:
     raise SystemExit(f"File không được có trong gói: {blocked}")
