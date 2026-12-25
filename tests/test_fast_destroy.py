@@ -2,6 +2,7 @@
 import unittest
 
 import bag_filter_tab as bft
+import fast_destroy
 from bag_config import BagFilterConfig
 from gia_lap_nhip import NAME, PACK, item, play
 
@@ -72,6 +73,32 @@ class FastDestroyTests(unittest.TestCase):
     def test_box_without_readable_text_still_needs_the_right_slot(self):
         game = play(BAD[:1], setup=lambda game, _tab: setattr(game, "asked_as", {"slot": 0, "pack": PACK, "text": ""}))
         self.check(game, BAD[:1])
+
+    def test_many_kinds_of_items_in_a_row(self):
+        """Tên lấy từ bảng vừa đọc của chính ô đó: Áo, Đầu, Tay, Quần, Bội, cả Ngoại và Nội, có và không có cấp cường hóa."""
+        kinds = [f"{base}-{side}" for side in ("Ngoại", "Nội")
+                 for base in ("Phạn Thiên Chi Áo", "Kim Giao Chi Đầu", "Bạch Hổ Chi Tay", "Huyền Vũ Chi Quần", "Lưu Vân Chi Bội")]
+        shapes = (lambda n: (f"^a335ee{n}", f"^a335ee{n}"), lambda n: (f"^ff8000{n} ^00ff00+7", n),
+                  lambda n: (n, f"^a335ee{n} (+12)"), lambda n: (f"  {n.replace(' ', '  ')}\n+3", n), lambda n: ("", n),
+                  lambda n: (n, ""))
+        items = [item(n, good=n % 7 == 3) for n in range(40)]
+        names = {n: shapes[n % len(shapes)](kinds[n % len(kinds)]) for n in range(len(items))}
+        game = self.check(play(items, setup=lambda game, _tab: game.names.update(names)), items)
+        self.assertNotIn("Trước khi dừng", "\n".join(game.log))
+
+    def test_names_differ_only_when_both_are_clearly_read(self):
+        ask = "Xác nhận\nXác nhận tiêu hủy ^ff00ff{}^ffffff không?\nHủy".format
+        for board, box, differs in (
+                ("Kim Giao Chi Áo-Ngoại", ask("Kim Giao Chi Áo-Nội"), True),
+                ("Kim Giao Chi Áo-Ngoại", ask("Kim Giao Chi Quần-Ngoại"), True),
+                ("Kim Giao Chi Áo-Ngoại +7", ask("Kim Giao Chi Quần-Ngoại +7"), True),
+                ("^ff00ffKim Giao  Chi Áo-Ngoại (+7)", ask("Kim Giao Chi Áo-Ngoại"), False),
+                ("Kim Giao Chi Áo-Ngoại", ask("Kim Giao Chi Áo-Ngoại+10"), False),
+                ("Không Động Chi Áo-Nội", ask("Không Động Chi Áo-Nội"), False),
+                ("", ask("Kim Giao Chi Áo-Nội"), False), ("Kim Giao Chi Áo-Nội", "", False),
+                ("Kim Giao Chi Áo-Nội", "Xác nhận\nHủy", False), ("Kim Giao Chi Áo-Nội", ask(""), False)):
+            with self.subTest(board=board, box=box):
+                self.assertIs(fast_destroy._name_differs(board, box), differs)
 
     def test_second_enter_checks_the_box_again(self):
         """Enter đầu bị bỏ qua, rồi hộp đổi sang hỏi món khác: không được bấm Enter lần hai."""

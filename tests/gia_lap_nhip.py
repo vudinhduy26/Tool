@@ -31,7 +31,7 @@ KEEP = "Win_InventoryExtra1"
 FRAME = 1 / 22
 CELL_IMAGE = 20
 PACK = 2  # Số túi của Túi B theo dữ liệu game.
-NAME = "^a335eePhạn Thiên Chi Thúc-Ngoại"  # Cả túi cùng một tên như túi của chủ: tên không đủ để phân biệt món.
+NAME = "^a335eePhạn Thiên Chi Thúc-Ngoại"  # Mặc định cả túi cùng một tên: tên không đủ để phân biệt món.
 
 
 def item(n, *, good=False):
@@ -86,7 +86,9 @@ class Game:
 
     def __init__(self, items, delays=None, faults=(), keep_held=False):
         self.keep_held = keep_held  # Game thật: món rời chuột ngay lúc hộp hỏi mở. True: kiểu cũ, còn cầm tới khi hộp đóng.
-        self.asked, self.asked_as, self.asked_name = None, None, NAME  # Ô hộp đang hỏi; hai cái sau để giả hộp sai.
+        self.asked, self.asked_as, self.asked_name = None, None, None  # Ô hộp đang hỏi; hai cái sau để giả hộp sai.
+        self.names = {}  # {số món: (tên trên bảng thuộc tính, tên trong hộp hỏi)}; thiếu thì là NAME.
+        self.numbers = {text: n for n, text in enumerate(items)}
         self.clock, self.d = Clock(), {**self.DELAYS, **(delays or {})}
         self.scene = Scene(LOG, SCALE, shop=False)
         self.bag = [("món", n, text, None) for n, text in enumerate(items)] + [None] * (130 - len(items))
@@ -147,6 +149,9 @@ class Game:
             self.panel_now = at, text
         if self.hinted is not None and not content:
             self.hinted = self.panel_now = None
+
+    def named(self, number):
+        return self.names.get(number, (NAME, NAME))
 
     def content(self, at):
         return None if at is None else self.bag[at[1]] if at[0] == "bag" else self.vault[at[1]]
@@ -247,11 +252,12 @@ class Game:
                                      "pos": [0, 0], "size": [1, 1],
                                      "ask": self.asked_as or {
                                          "slot": self.asked, "pack": PACK,
-                                         "text": f"Xác nhận tiêu hủy {self.asked_name}^ffffff không?\nXác nhận\nHủy"}})
+                                         "text": f"Xác nhận tiêu hủy {self.asked_name or self.named(self.bag[self.asked][1])[1]}^ffffff "
+                                                 "không?\nXác nhận\nHủy"}})
         if self.panel_now:
             (kind, i), text = self.panel_now
             scene.panel(text, (406, 222, 165, 291), layout.CELL_NAMES[i], "Win_Inventory" if kind == "bag" else KEEP)
-            scene.panels[-1]["parts"][0][1] = NAME
+            scene.panels[-1]["parts"][0][1] = self.named(self.numbers.get(text))[0]
         return scene.snapshot()
 
     def screen(self):

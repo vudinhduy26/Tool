@@ -5,7 +5,7 @@
     bấm món      ← bảng thuộc tính game đang vẽ là của đúng ô này và còn nguyên OPT vừa đọc; chuột không cầm gì
     bấm nút Hủy  ← chuột trong game đang cầm món của đúng ô đó
     Enter        ← hộp hỏi hủy Game_DropItem hiện ra SAU cú bấm đó và hỏi về đúng số ô, số túi, tên của món vừa cầm;
-                   không có hộp hỏi nào khác, chuột không cầm món khác
+                   không có hộp hỏi nào khác, chuột không cầm món khác. Không đọc được tên thì dựa vào số ô, số túi
     ô kế tiếp    ← hộp hỏi đã đóng và chuột không còn cầm món
 
 Lúc mở hộp hỏi, game bỏ món khỏi chuột ngay trong cùng một lời gọi (xajh.exe 0x9ac5bc), nên KHÔNG được đòi chuột còn cầm
@@ -17,6 +17,7 @@ dừng. Trạng thái nằm trong đối tượng này, mỗi phiên F7 (một P
 """
 from __future__ import annotations
 
+import re
 import time
 from collections import deque
 from typing import Callable, NamedTuple, Optional
@@ -48,14 +49,20 @@ def shown_lines(snap, point) -> Optional[list[str]]:
     return next((lines for _i, text in found[0].parts if (lines := bag_item_lines(text))), None) if found else None
 
 
-def _squeeze(text: str) -> str:
-    return "".join("".join(clean_text(text)).split()).casefold()
+_ASKED_RE = re.compile(r"tiêu h(?:ủy|uỷ)\s*(.+)\s*không\s*\?", re.IGNORECASE)
+_LEVEL_RE = re.compile(r"\s*[(\[]?\s*\+\s*\d+\s*[)\]]?\s*$")  # Đuôi cấp cường hóa: '+7', '(+7)'.
+
+
+def _plain(name: str) -> str:
+    return "".join(_LEVEL_RE.sub("", name).split()).casefold()
 
 
 def _name_differs(name: str, question: str) -> bool:
-    """Hộp hỏi ghi tên món khác `name` (tên trên bảng thuộc tính). Thiếu một trong hai thì không kết luận."""
-    name, question = _squeeze(name), _squeeze(question)
-    return bool(name and question) and name not in question
+    """Tên món vừa đọc trên bảng thuộc tính của ô và tên trong hộp hỏi đều đọc rõ mà khác nhau. Thiếu một trong hai thì
+    không kết luận: đã có số ô và số túi trong hộp. Tool không biết trước và không nhớ tên món nào."""
+    lines, asked = clean_text(name), _ASKED_RE.search(" ".join(clean_text(question)))
+    mine, theirs = _plain(lines[0]) if lines else "", _plain(asked[1]) if asked else ""
+    return bool(mine and theirs) and mine not in theirs and theirs not in _plain(" ".join(lines))
 
 
 def question_boxes(snap) -> list[str]:
@@ -80,7 +87,7 @@ class Item(NamedTuple):
     """Món đang được hủy."""
     cell: tuple[str, str]        # Như Snapshot.held().
     place: tuple[int, int]       # (số ô, số túi) theo dữ liệu game lúc món nằm trên chuột.
-    name: str                    # Tên trên bảng thuộc tính; rỗng nếu không đọc được.
+    name: str                    # Tên trên bảng thuộc tính vừa đọc của chính ô này; rỗng nếu không đọc được.
 
 
 class FastDestroy:
