@@ -19,10 +19,12 @@ import bag_counter
 import bag_cursorless
 import bag_filter_tab as bft
 import layout_source as layout
+import quantity_source
 from bag_config import BagFilterConfig
 from bag_memory import Cell, Item, Unreadable
 from config import StatRule
 from layout_fakes import Scene
+from quantity_source import QuantityReader, WindowHidden
 from test_o_tam import TEMP_ICON, TEMP_LINES
 from test_bag_frida_filter import desc
 from test_owner_log_2312 import LOG, SCALE
@@ -44,8 +46,8 @@ def item(n, *, good=False):
 class Clock:
     """Thay cho module time trong các file đang thử."""
 
-    def __init__(self):
-        self.now, self.on_frame = 1000.0, lambda: None
+    def __init__(self, frame=FRAME):
+        self.now, self.on_frame, self.step = 1000.0, lambda: None, frame
 
     def perf_counter(self):
         return self.now
@@ -55,7 +57,7 @@ class Clock:
     def sleep(self, seconds):
         """Game vẫn chạy trong lúc tool ngủ: qua mỗi khung hình là game xử lý thông điệp và vẽ."""
         end = self.now + max(0.0, seconds)
-        while (frame := (int(self.now / FRAME + 1e-6) + 1) * FRAME) <= end:
+        while (frame := (int(self.now / self.step + 1e-6) + 1) * self.step) <= end:
             self.now = frame
             self.on_frame()
         self.now = max(self.now, end)
@@ -84,15 +86,20 @@ class Stop:
 class Game:
     """Túi B 130 ô, chỉ thấy 35. Mỗi ô: (loại, số món, chữ, lúc mất)."""
 
-    DELAYS = {"hint": 0.5, "held": 0.0, "box": 0.0, "close": 0.0, "life": 5.0, "sort": 0.12, "store": 0.1, "ask": 0.02, "grab": 0.09}
+    DELAYS = {"hint": 0.5, "held": 0.0, "box": 0.0, "close": 0.0, "life": 5.0, "sort": 0.12, "store": 0.1, "ask": 0.02, "grab": 0.09,
+              "popup": 0.05}
 
-    def __init__(self, items, delays=None, faults=(), keep_held=False):
+    def __init__(self, items, delays=None, faults=(), keep_held=False, shop=False, fps=22):
         self.keep_held = keep_held  # Game thật: món rời chuột ngay lúc hộp hỏi mở. True: kiểu cũ, còn cầm tới khi hộp đóng.
         self.asked, self.asked_as, self.asked_name = None, None, None  # Ô hộp đang hỏi; hai cái sau để giả hộp sai.
         self.names = {}  # {số món: (tên trên bảng thuộc tính, tên trong hộp hỏi)}; thiếu thì là NAME.
         self.numbers = {text: n for n, text in enumerate(items)}
-        self.clock, self.d = Clock(), {**self.DELAYS, **(delays or {})}
-        self.scene = Scene(LOG, SCALE, shop=False)
+        self.clock, self.d = Clock(1 / fps), {**self.DELAYS, **(delays or {})}
+        self.scene = Scene(LOG, SCALE, shop=shop)
+        self.shop = Shop(self) if shop else None
+        self.modifier = False    # Người dùng đang giữ Shift hoặc Ctrl ở game khác và hook KHÔNG chặn được.
+        self.shown = True        # Cửa sổ game đang hiện.
+        self.frames, self.ghosts, self.moved_away = 0, set(), False
         self.skills = []
         self.memory = BagInMemory(self)
         self.bag = [("món", n, text, None) for n, text in enumerate(items)] + [None] * (130 - len(items))
@@ -102,6 +109,7 @@ class Game:
         self.queue, self.events, self.dispatched = [], [], {}
         self.point, self.cell_at, self.since, self.hinted = (0, 0), None, 0.0, None
         self.box_name = "Game_DropItem"
+        self.bell_clicks = 0
         self.enters, self.closing = 0, False
         self.held, self.box, self.records = None, None, []
         self.destroyed, self.restored, self.log = [], [], []
@@ -122,9 +130,11 @@ class Game:
 
     def frame(self):
         """Tới khung hình kế tiếp: game lấy hết thông điệp rồi vẽ."""
-        self.clock.sleep((int(self.clock.now / FRAME + 1e-6) + 1) * FRAME - self.clock.now + 1e-9)
+        step = self.clock.step
+        self.clock.sleep((int(self.clock.now / step + 1e-6) + 1) * step - self.clock.now + 1e-9)
 
     def pump(self):
+        self.frames += self.shown
         queue, self.queue = self.queue, []
         for message, wparam, point in queue:
             self.dispatched[f"dispatch:{message}"] = self.dispatched.get(f"dispatch:{message}", 0) + 1
@@ -177,9 +187,14 @@ class Game:
             self.click()
         elif message == bag_cursorless.WM_KEYDOWN and wparam == bag_cursorless.VK_RETURN:
             self.enter()
+        elif self.shop and message in (bag_cursorless.WM_KEYDOWN, bag_cursorless.WM_CHAR):
+            self.shop.key(message, wparam)
 
     def click(self):
-        if self.box:
+        if self.shop and self.shop.click():
+            return
+        if self.box or any(self.over(d, self.point) for d in self.scene.dialogs if d["name"] == "Win_Chuong"):
+            self.bell_clicks += bool(not self.box)
             return
         if self.buttons["xếp"].contains(self.point):
             self.later(self.d["sort"], self.sort)
@@ -196,13 +211,25 @@ class Game:
             if at[0] == "bag" and cell and cell[0] == "tạm":
                 self.restored.append(cell[1])  # Bấm vào ô tạm là khôi phục món.
                 self.bag[at[1]] = ("món", cell[1], cell[2], None)
-            elif at[0] == "bag" and cell and cell[0] == "món" and not self.fault("nhấc"):
+            elif at[0] == "bag" and cell and cell[0] == "món" and not self.modifier and not self.fault("nhấc"):
                 self.later(self.d["held"], lambda: setattr(self, "held", at[1]))
         elif at == ("bag", self.held):
             self.held = None
         elif at[0] == "keep" and self.vault[at[1]] is None:
             source, self.held = self.held, None
             self.later(self.d["store"], lambda: self.move(source, at[1]))
+
+    def over(self, d, point):
+        """Điểm px màn hình có nằm trong hộp `d` không."""
+        x, y = ((p - o) / 1.5 for p, o in zip(point, LOG.origin))
+        return d["pos"][0] <= x < d["pos"][0] + d["size"][0] and d["pos"][1] <= y < d["pos"][1] + d["size"][1]
+
+    def bell(self, first, last, part=1.0):
+        """Biểu tượng của game đè lên các ô từ `first` tới `last`; part: phần chiều ngang bị che."""
+        a, b = (next(c["rect"] for c in self.scene.bag["controls"] if c["name"] == layout.CELL_NAMES[i]) for i in (first, last))
+        x, y = self.scene.bag["pos"]
+        return self.scene.add(None, "Win_Chuong", (x + a[0], y + a[1]),
+                              size=(round((b[0] + b[2] - a[0]) * part), b[1] + b[3] - a[1]), top=True)
 
     def move(self, source, target):
         """Máy chủ trả lời: món sang ô mới."""
@@ -245,6 +272,8 @@ class Game:
 
     def snapshot(self, _full=False):
         self.on_event("chụp")
+        if not self.shown:
+            raise WindowHidden("Mất cửa sổ game đã chọn: cửa sổ HWND=1 đang thu nhỏ.")
         self.frame()
         self.clock.sleep(self.d["ask"])
         scene = self.scene
@@ -262,13 +291,15 @@ class Game:
                                      "pos": [0, 0], "size": [1, 1],
                                      "ask": self.asked_as or {
                                          "slot": self.asked, "pack": PACK,
-                                         "text": f"Xác nhận tiêu hủy {self.asked_name or self.named(self.bag[self.asked][1])[1]}^ffffff "
+                                         "text": "" if self.asked is None else f"Xác nhận tiêu hủy {self.asked_name or self.named(self.bag[self.asked][1])[1]}^ffffff "
                                                  "không?\nXác nhận\nHủy"}})
         if self.panel_now:
             (kind, i), text = self.panel_now
             scene.panel(text, (406, 222, 165, 291), layout.CELL_NAMES[i], "Win_Inventory" if kind == "bag" else KEEP)
             scene.panels[-1]["parts"][0][1] = self.named(self.numbers.get(text))[0]
-        return scene.snapshot()
+        snap = scene.snapshot()
+        snap.frames = self.frames
+        return snap
 
     def screen(self):
         image = Image.new("RGB", LOG.size, (20, 20, 20))
@@ -282,6 +313,9 @@ class Game:
                            outline=(0, 0, 0), width=4)
             if cell[0] == "tạm":
                 image.paste(TEMP_ICON, (x - CELL_IMAGE, y - CELL_IMAGE))
+        for i in self.ghosts:
+            x, y = self.cells["bag", i].center[0] - LOG.origin[0], self.cells["bag", i].center[1] - LOG.origin[1]
+            draw.rectangle((x - 9, y - 9, x + 9, y + 9), fill=(250, 220, 90), outline=(0, 0, 0), width=3)
         if self.panel_now:
             x, y = self.point[0] - LOG.origin[0], self.point[1] - LOG.origin[1]
             draw.rectangle((x - 260, y - 10, x - 14, y + 300), fill=(0, 60, 0))
@@ -294,6 +328,141 @@ class Game:
         self.clock.sleep(self.d["grab"])
         x, y = bounds[0] - LOG.origin[0], bounds[1] - LOG.origin[1]
         return self.screen().crop((x, y, x + bounds[2], y + bounds[3]))
+
+
+class Shop:
+    """Shop J và hộp Mua. Chỉ nhận thông điệp như game: ô SL chỉ nhận chữ số, cần tiêu điểm, tối đa 4 chữ."""
+
+    def __init__(self, game):
+        self.game, self.popup, self.row = game, None, None
+        self.text, self.caret, self.focus = "1", 1, False
+        self.orders = []          # Số lượng của từng lần game nhận bấm Mua.
+        self.arrive, self.lost = 0.3, 0
+        self.money, self.wrong_name, self.takes = True, False, 0
+        self.shift = False        # Shift thật đang giữ: phím số ra ký tự khác nên ô bỏ qua.
+        self.on = lambda what: False  # on(việc) -> True: game bỏ qua việc đó.
+        self.seq = 0
+        self.new = lambda n: desc([f"Lực Đạo + {100 + n % 100}", "Sinh Lực + 8495", "Kháng Thổ+ 20%", f"Nội Lực + {20000 + n}"],
+                                  "[Hoa Sơn]Hữu Phong+3")
+        self.label(game.scene.shop_list, [(f"Txt_Name{n}", f"^ff00ffMón {n}") for n in range(1, 11)])
+
+    def label(self, dialog, names):
+        for name, text in names:
+            found = next((c for c in dialog["controls"] if c["name"] == name), None)
+            if found is None:
+                dialog["controls"].append(self.game.scene.control(dialog, 500 + len(dialog["controls"]), name, (1, 1, 1, 1)))
+                found = dialog["controls"][-1]
+            found["label"] = text
+
+    def at(self, target):
+        try:
+            return self.game.scene.snapshot().frame(target).contains(self.game.point)
+        except layout.StopProbe:
+            return False
+
+    def close(self):
+        if self.popup:
+            self.game.scene.dialogs.remove(self.popup)
+        self.popup, self.focus = None, False
+
+    def open(self, row):
+        self.close()
+        self.popup = self.game.scene.add("popup", "Win_QshopCheckSingle", (234, 60), top=True)
+        self.label(self.popup, [("Txt_Name", f"Món {row + 1 if self.wrong_name else row}")])
+        self.row, self.text, self.caret, self.focus = row, "1", 1, False
+
+    def click(self):
+        if self.popup:
+            if self.at(layout.CLOSE):
+                if not self.on("đóng"):
+                    self.close()
+            elif self.at(layout.QUANTITY):
+                self.focus, self.caret = not self.on("tiêu điểm"), len(self.text)
+            elif self.at(layout.CONFIRM):
+                if not self.on("mua"):
+                    self.buy()
+            else:
+                return False
+            return True
+        if not self.game.scene.shop["layer"]:
+            return False
+        for row in range(1, 11):
+            if self.at(layout.shop_buy(row)):
+                if not self.on("mở"):
+                    self.game.later(self.game.d["popup"], lambda: self.open(row))
+                return True
+        return False
+
+    def buy(self):
+        self.orders.append(self.text)
+        self.close()
+        if not self.money:
+            self.game.box = "Game_NoMoney"
+            return
+        count = int(self.text or 0) - self.lost
+        start = sum(map(int, self.orders[:-1]))
+
+        def come():
+            free = [i for i, c in enumerate(self.game.bag) if c is None]
+            for n, i in zip(range(count), free):
+                self.game.numbers[self.new(start + n)] = 1000 + start + n
+                self.game.bag[i] = ("món", 1000 + start + n, self.new(start + n), None)
+        self.game.later(self.arrive, come)
+
+    def key(self, message, code):
+        if message == bag_cursorless.WM_KEYDOWN:
+            if code == ord("J"):
+                self.game.scene.shop["layer"] = self.game.scene.shop_list["layer"] = not self.game.scene.shop["layer"]
+                return
+            if self.popup and not self.on("phím"):
+                if code == bag_cursorless.VK_DELETE and self.focus:
+                    self.text = self.text[:self.caret] + self.text[self.caret + 1:]
+                elif code == bag_cursorless.VK_BACK:
+                    self.char("\b")
+                elif 48 <= code <= 57:
+                    self.char("!" if self.shift else chr(code))
+        elif self.popup and not self.on("ký tự"):
+            self.char(chr(code))
+
+    def char(self, ch):
+        if not self.focus:
+            return
+        if ch == "\b":
+            self.text, self.caret = self.text[:max(0, self.caret - 1)] + self.text[self.caret:], max(0, self.caret - 1)
+        elif ch.isdigit() and len(self.text) < 4:
+            self.text, self.caret = self.text[:self.caret] + ch + self.text[self.caret:], self.caret + 1
+
+
+class Quantity(QuantityReader):
+    """Bộ đọc ô SL thật, chỉ thay agent."""
+
+    def __init__(self, game, **options):
+        super().__init__(None, 777, 1, digest="x", pos=LOG, **options)
+        self.game, self.armed, self.drawn = game, None, 0
+
+    def _open(self):
+        self._api = SimpleNamespace(take=self.take_now, reset=lambda: self.armed is None, stop=lambda: None,
+                                    arm=lambda spot: (setattr(self, "armed", spot), True)[1])
+        self.drawn = self.game.frames
+
+    def take_now(self):
+        game, shop = self.game, self.game.shop
+        if not game.shown:
+            raise AssertionError("đọc khi cửa sổ ẩn")
+        game.clock.sleep(0.003)
+        spot = None
+        if shop.popup:
+            c = next(c for c in shop.popup["controls"] if c["name"] == "Edt_InputNum")
+            spot = {"id": shop.popup["id"], "scale": SCALE,
+                    "rect": [shop.popup["pos"][0] + c["rect"][0], shop.popup["pos"][1] + c["rect"][1], *c["rect"][2:]]}
+        fresh, self.drawn = game.frames - self.drawn if spot else 0, game.frames
+        blocked = "Nhiều ô hoặc ô SL thay đổi" if self.armed and spot and spot["id"] != self.armed else None
+        rows = []
+        if self.armed and fresh and not blocked:
+            shop.seq += 1
+            rows = [dict(id=self.armed, seq=shop.seq, text=shop.text, focus=shop.focus)]
+        return dict(calls=9, editHits=9, popupHits=9, spotHits=9, fresh=fresh, errors=0, blocked=blocked, mismatch=None,
+                    spot=spot, armed=bool(self.armed), samples=rows, active=True)
 
 
 class BagInMemory:
@@ -371,6 +540,9 @@ class TextHook:
         self.game.clock.sleep(0.003)
         return {"records": list(self.game.records), "dropped": 0}
 
+    def quantity_reader(self, _hwnd, _digest, **options):
+        return Quantity(self.game, **options)
+
     def layout_reader(self, _hwnd):
         return Layout(self.game)
 
@@ -392,7 +564,7 @@ class Layout(layout.LayoutReader):
         super().__init__(None, 777, 1, digest="x", pos=LOG)
         self.game = game
 
-    def snapshot(self, _full=False):
+    def _snapshot(self, _full=False):
         return self.game.snapshot()
 
     __enter__ = lambda self: self
@@ -400,9 +572,9 @@ class Layout(layout.LayoutReader):
 
 
 def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", setup=lambda game, tab: None, limit=1500.0,
-         keep_held=False, batch=False):
-    """Chạy một lần F7 tới khi tự dừng. Trả game (kết quả, log, thời gian ảo)."""
-    game = Game(items, delays, {f: True for f in faults}, keep_held)
+         keep_held=False, batch=False, shop=False, fps=22, body=None):
+    """Chạy một lần F7 (hoặc body(game, tab) thay cho vòng F7) tới khi tự dừng. Trả game (kết quả, log, thời gian ảo)."""
+    game = Game(items, delays, {f: True for f in faults}, keep_held, shop, fps)
     game.stale = stale
     clock = game.clock
     tab = bft.BagFilterTab.__new__(bft.BagFilterTab)
@@ -451,6 +623,9 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
     tab._read_bag_usage = lambda _region: (clock.sleep(0.15), (game.used, 130))[1]
     tab._real_cursor_on_game = lambda: False
     tab._ensure_bag_and_shop_positioned = lambda **_kw: None
+    game.images = []
+    tab._save_grid_image = lambda _reg, why: game.images.append(why)
+    tab._input_diagnosis = lambda _before=None: "Chẩn đoán: (giả)."
     tab._save_move_fail_snapshot = tab._update_preview = tab._update_stats_lbl = lambda *_a: None
 
     class Input(bag_cursorless.CursorlessInput):
@@ -463,20 +638,37 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
         if pid != 777:
             raise Unreadable("sai PID")
         return bft.Batch(game.memory, lambda: setattr(game, "memory_closed", True))
+    if shop:
+        tab.config.shop_items = [bft.ShopItemTarget("món", (0.5, 0.5), 2)]
+        tab.config.auto_buy_enabled, tab.config.buy_qty_value = True, 100
+    pinned = (1, CLIENT)
+    tab._run_geometry = pinned
+    tab._game_geometry = lambda: (tab._wait_game_back("cửa sổ thu nhỏ") if tab._wait_hidden and not game.shown else 0, pinned)[1]
     setup(game, tab)
     with contextlib.ExitStack() as stack:
         for module, names in ((bag_cursorless, {"CursorlessInput": Input}),
                               (bag_counter, {"time": clock}),
                               (bft, {"time": clock, "open_wgc_window": lambda *_a: contextlib.nullcontext(wgc),
                                      "frida_problem": lambda: "", "wgc_problem": lambda: "", "window_pid": lambda _h: 777,
+                                     "supported_build": lambda _pid: "x", "get_physical_client_rect": lambda _h: CLIENT,
+                                     "hidden_reason": lambda _h: "" if game.shown else "cửa sổ HWND=1 đang thu nhỏ",
                                      "enable_thread_dpi_awareness": lambda: None,
                                      "get_monitor_rects": lambda: [(0, 0, 3000, 2000)]})):
             for name, value in names.items():
                 stack.enter_context(patch.object(module, name, value))
         stack.enter_context(patch.object(bft.Batch, "open", staticmethod(open_batch)))
+        def verify(*_a):
+            if not game.shown:
+                raise WindowHidden("Mất cửa sổ game đã chọn: cửa sổ HWND=1 đang thu nhỏ.")
+        stack.enter_context(patch.object(quantity_source, "verify", verify))
         stack.enter_context(patch.object(bft.win32gui, "IsWindow", lambda _h: True))
         stack.enter_context(patch.object(bft.win32gui, "IsIconic", lambda _h: False))
-        tab._auto_loop()
+        if body is None:
+            tab._auto_loop()
+        else:
+            with tab._cursorless_session("[Thử]"), tab._frida_text_session("[Thử]"):
+                tab._wait_hidden, tab._layout.on_hidden = True, tab._on_hidden
+                body(game, tab)
     game.seconds, game.tab = clock.now - start, tab
     return game
 

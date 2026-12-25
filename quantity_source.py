@@ -149,6 +149,10 @@ class StopProbe(Exception):
     pass
 
 
+class WindowHidden(StopProbe):
+    """Cửa sổ game còn đó nhưng đang thu nhỏ hoặc không hiện: có thể chờ nó hiện lại."""
+
+
 def executable(pid):
     # Query only the selected process, without requesting memory access or extra privileges.
     handle = win32api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
@@ -192,12 +196,20 @@ def geometry(hwnd):
                     tuple(win32gui.ClientToScreen(hwnd, (0, 0))), dpi.awareness)
 
 
+def hidden_reason(hwnd):
+    """Vì sao cửa sổ game đang không dùng được; rỗng nếu đang hiện."""
+    if win32gui.IsIconic(hwnd):
+        return f"cửa sổ HWND={hwnd} đang thu nhỏ"
+    return "" if win32gui.IsWindowVisible(hwnd) else f"Windows báo cửa sổ HWND={hwnd} đang bị ẩn"
+
+
 def verify(pid, hwnd, pos):
     if window_pid(hwnd) != pid:
         raise StopProbe("PID cửa sổ đã đổi. Đã dừng.")
-    if (win32gui.GetClassName(hwnd) != CLASS
-            or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)):
-        raise StopProbe("Mất cửa sổ game đã chọn.")
+    if (name := win32gui.GetClassName(hwnd)) != CLASS:
+        raise StopProbe(f"Mất cửa sổ game đã chọn: HWND={hwnd} giờ có lớp {name!r}.")
+    if why := hidden_reason(hwnd):
+        raise WindowHidden(f"Mất cửa sổ game đã chọn: {why}.")
     current = geometry(hwnd)
     delta = [k for k, a, b in zip(pos._fields, pos, current) if a != b]
     if delta:
@@ -258,6 +270,7 @@ class QuantityReader:
     def __init__(self, session, pid, hwnd, digest=None, pos=None, *, allowed=None, max_misses=8,
                  record=lambda row: None, unload_failed=lambda: None):
         self._unload_failed = unload_failed
+        self.on_hidden = None  # on_hidden(lỗi): chờ cửa sổ game hiện lại rồi về, hoặc ném lỗi. None: ẩn là dừng.
         self._session, self.pid, self.hwnd = session, pid, hwnd
         self._digest, self._pos = digest, pos
         self._allowed, self._max_misses, self._record = allowed, max_misses, record
@@ -321,7 +334,14 @@ class QuantityReader:
 
         opening=True: hộp đang mở ra nên ô chưa duyệt được phép đổi chỗ; tìm lại từ đầu.
         """
-        verify(self.pid, self.hwnd, self._pos)
+        try:
+            verify(self.pid, self.hwnd, self._pos)
+        except WindowHidden as exc:
+            if self.on_hidden is None:
+                raise
+            self.on_hidden(exc)
+            verify(self.pid, self.hwnd, self._pos)
+            self._misses = 0
         data = self.data = self._api.take()
         if data["blocked"]:
             if opening and self.spot_id is None and self._api.reset():
@@ -375,6 +395,14 @@ class QuantityReader:
         left, top, right, bottom = spot_corners(self.data["spot"], self._pos)
         x, y = (a - b for a, b in zip(screen_point, self._pos.origin))
         return left <= x < right and top <= y < bottom
+
+    def now(self, wait, pause=0.03):
+        """(chữ trong ô, ô có tiêu điểm không) ở lần game vẽ SAU lời gọi này."""
+        self.poll()
+        while True:
+            wait(pause)
+            if rows := self.poll():
+                return rows[-1]["text"], rows[-1]["focus"]
 
     def expect(self, value, wait, *, settle=2.0, polls=2):
         """Chờ các mẫu vẽ SAU lời gọi này bằng đúng `value` (None: bất kỳ) qua `polls` đợt liên tiếp.

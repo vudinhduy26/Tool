@@ -185,14 +185,18 @@ class FastDestroyTests(unittest.TestCase):
                 self.check(play(MIXED, faults=[fault]), MIXED)
 
     def test_item_that_cannot_be_lifted_stops(self):
-        game = self.stops(play(BAD, faults=[("nhấc", 2), ("nhấc", 3)]), BAD, "không cho nhấc món")
-        self.assertEqual(len(game.destroyed), 1)
+        """Trượt vài lần thì tự bấm lại; không bao giờ nhấc được thì để lại, thử các lượt sau rồi mới dừng."""
+        self.check(play(BAD, faults=[("nhấc", 2), ("nhấc", 3)]), BAD)
+        self.check(play(BAD, faults=[("nhấc", n) for n in range(2, 6)]), BAD)
+        game = self.check(play(BAD, faults=[("nhấc", n) for n in range(2, 999)]), BAD, finished=False)
+        self.assertIn("không còn món nào làm được", game.reason)
+        self.assertIn("game không cho nhấc món sau 4 lần bấm", game.reason)
+        self.assertEqual((len(game.destroyed), game.held), (1, None))
 
-    def test_item_lifted_too_late_stops_before_the_next_click(self):
-        for held in (0.8, 2.5):
+    def test_item_lifted_late_is_waited_for(self):
+        for held in (0.8, 2.5, 3.6):
             with self.subTest(held=held):
                 self.check(play(BAD, delays={"held": held}), BAD)
-        self.stops(play(BAD, delays={"held": 3.6}), BAD, "đang cầm món của ô #1")
 
     def test_good_item_lifted_late_is_never_destroyed(self):
         game = self.check(play(MIXED, delays={"held": 0.8}), MIXED, finished=False)

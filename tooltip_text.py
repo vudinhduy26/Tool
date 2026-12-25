@@ -528,12 +528,12 @@ class TooltipTextReader:
             except Exception as exc:
                 return {"records": [], "dropped": 0, "error": str(exc)}
 
-    def quantity_reader(self, hwnd: int, digest: str) -> QuantityReader:
+    def quantity_reader(self, hwnd: int, digest: str, **options) -> QuantityReader:
         """Bộ đọc ô SL dùng chung phiên Frida của PID này (không nạp thêm Frida vào game). Dùng với `with`."""
         with self._lock:
             if self._session is None:
                 raise VirtualHoverError("Frida chưa gắn vào game hoặc đã bị gỡ.")
-            return QuantityReader(self._session, self._pid, hwnd, digest, unload_failed=self._mark_dirty)
+            return QuantityReader(self._session, self._pid, hwnd, digest, unload_failed=self._mark_dirty, **options)
 
     def layout_reader(self, hwnd: int) -> LayoutReader:
         """Bộ tìm khung nút và ô dùng chung phiên Frida của PID này. Dùng với `with`."""

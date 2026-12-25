@@ -185,7 +185,7 @@ class BatchTests(unittest.TestCase):
         for fault in (("nhấc", 2), ("hộp", 3), ("enter", 2)):
             with self.subTest(fault):
                 self.check(run(BAD, faults=[fault]), BAD)
-        self.stops(run(BAD, faults=[("nhấc", 1), ("nhấc", 2)]), BAD, "2 lần game không cho nhấc món")
+        self.check(run(BAD, faults=[("nhấc", 1), ("nhấc", 2)]), BAD)
 
     def test_memory_that_cannot_be_read_means_hovering(self):
         def broken(game, _tab):
