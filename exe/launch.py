@@ -65,7 +65,7 @@ def _outside_runtimes() -> list:
     handle = win32api.GetCurrentProcess()
     paths = [Path(win32process.GetModuleFileNameEx(handle, m)) for m in win32process.EnumProcessModules(handle)]
     return sorted(str(p) for p in paths if p.name.lower().startswith(
-        ("mfc", "msvcp1", "vcruntime", "concrt", "vccorlib", "vcomp")) and not p.is_relative_to(BUNDLE))
+        ("mfc1", "msvcp1", "vcruntime", "concrt", "vccorlib", "vcomp")) and not p.is_relative_to(BUNDLE))
 
 
 def _install_defaults(app_dir: Path) -> None:
