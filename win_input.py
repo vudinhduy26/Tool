@@ -13,7 +13,6 @@ import win32api
 import win32con
 import win32gui
 import win32process
-import win32ui
 from PIL import Image
 
 from config import APP_DIR
@@ -562,6 +561,51 @@ def _message_client_point(hwnd: int, x: int, y: int) -> Tuple[int, int]:
     return _physical_to_logical_offset(ctypes.windll.user32, hwnd, client[:2], (x, y))
 
 
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+
+def _print_window(hwnd: int, width: int, height: int) -> Optional[Image.Image]:
+    """PrintWindow ra ảnh RGB; None nếu cả hai cờ đều lỗi.
+
+    Chỉ dùng GDI của Windows. Không dùng win32ui: nó cần mfc140u.dll, máy chưa cài Visual C++ thì không có và tool không mở được.
+    """
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)  # Bản riêng để khai báo kiểu không ảnh hưởng nơi khác.
+    gdi32.GetDIBits.argtypes = (wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, ctypes.c_void_p,
+                                ctypes.c_void_p, wintypes.UINT)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.PrintWindow.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
+    window_dc = win32gui.GetWindowDC(hwnd)
+    memory_dc = bitmap = None
+    try:
+        memory_dc = win32gui.CreateCompatibleDC(window_dc)
+        bitmap = win32gui.CreateCompatibleBitmap(window_dc, width, height)
+        previous = win32gui.SelectObject(memory_dc, bitmap)
+        try:
+            # PW_RENDERFULLCONTENT hỗ trợ chụp cả cửa sổ DirectX / DWM
+            ok = (user32.PrintWindow(hwnd, memory_dc, PW_RENDERFULLCONTENT)
+                  or user32.PrintWindow(hwnd, memory_dc, 0))
+        finally:
+            win32gui.SelectObject(memory_dc, previous)  # GetDIBits cần bitmap đã rời khỏi DC.
+        if not ok:
+            return None
+        info = _BITMAPINFOHEADER(biSize=ctypes.sizeof(_BITMAPINFOHEADER), biWidth=width, biHeight=-height,  # Từ trên xuống.
+                                 biPlanes=1, biBitCount=32)
+        pixels = ctypes.create_string_buffer(width * height * 4)
+        if gdi32.GetDIBits(memory_dc, int(bitmap), 0, height, pixels, ctypes.byref(info), 0) != height:
+            raise OSError(f"GetDIBits không đọc đủ {height} dòng")
+        return Image.frombuffer("RGB", (width, height), pixels, "raw", "BGRX", 0, 1)
+    finally:
+        if bitmap is not None:
+            win32gui.DeleteObject(bitmap)
+        if memory_dc is not None:
+            win32gui.DeleteDC(memory_dc)
+        win32gui.ReleaseDC(hwnd, window_dc)
+
+
 def capture_window_screen_region(
     hwnd: int,
     screen_region: Tuple[int, int, int, int],
@@ -587,36 +631,8 @@ def capture_window_screen_region(
         if win_w <= 0 or win_h <= 0:
             return failed(f"Khung cửa sổ không hợp lệ ({win_w}×{win_h})")
 
-        hwnd_dc = win32gui.GetWindowDC(hwnd)
-        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
-        save_dc = mfc_dc.CreateCompatibleDC()
-        bitmap = win32ui.CreateBitmap()
-        bitmap.CreateCompatibleBitmap(mfc_dc, win_w, win_h)
-        save_dc.SelectObject(bitmap)
-
-        # PW_RENDERFULLCONTENT hỗ trợ chụp cả cửa sổ DirectX / DWM
-        ok = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), PW_RENDERFULLCONTENT)
-        if not ok:
-            ok = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 0)
-
-        bmpinfo = bitmap.GetInfo()
-        bmpstr = bitmap.GetBitmapBits(True)
-        full_img = Image.frombuffer(
-            "RGB",
-            (bmpinfo["bmWidth"], bmpinfo["bmHeight"]),
-            bmpstr,
-            "raw",
-            "BGRX",
-            0,
-            1,
-        )
-
-        win32gui.DeleteObject(bitmap.GetHandle())
-        save_dc.DeleteDC()
-        mfc_dc.DeleteDC()
-        win32gui.ReleaseDC(hwnd, hwnd_dc)
-
-        if not ok:
+        full_img = _print_window(hwnd, win_w, win_h)
+        if full_img is None:
             return failed("PrintWindow trả lỗi với cả hai cờ")
 
         sx, sy, sw, sh = screen_region
