@@ -34,14 +34,17 @@ def _elevate() -> None:
 
 
 def _broken_message(exc: Exception) -> str:
-    part = getattr(exc, "name", None) or str(exc)
+    while isinstance(cause := exc.__cause__ or exc.__context__, (ImportError, OSError)):
+        exc = cause  # numpy bọc lỗi gốc trong một bài hướng dẫn dài bằng tiếng Anh.
+    detail = (str(exc).strip().splitlines() or [""])[0][:200]
+    part = getattr(exc, "name", None) or detail
     text = (f"TNGH-Tool chưa mở được vì thiếu một phần của chương trình.\n\nPhần bị thiếu: {part}\n\nCách xử lý:\n"
             "1. Giải nén lại cả file ZIP ra một thư mục mới, rồi mở TNGH-Tool.exe trong thư mục đó. "
             "Đừng mở tool ngay trong file ZIP, đừng chỉ chép riêng file TNGH-Tool.exe.\n"
             "2. Nếu phần mềm diệt virus báo đã xóa file của tool, hãy khôi phục file đó.\n")
     if part.startswith("cv2"):
         text += "3. Nếu máy dùng Windows bản N: vào Cài đặt > Ứng dụng > Tính năng tùy chọn, thêm \"Media Feature Pack\".\n"
-    return text + f"\nVẫn không được thì chụp cửa sổ này gửi lại.\nChi tiết: {exc}"
+    return text + f"\nVẫn không được thì chụp cửa sổ này gửi lại.\nChi tiết: {detail}"
 
 
 @contextmanager

@@ -73,6 +73,13 @@ class StartMessageTests(unittest.TestCase):
         self.assertIn("Media Feature Pack", self.shown(ImportError("DLL load failed", name="cv2")))
         self.assertIn("chưa mở được", self.shown(OSError(0, "thiếu", "a.dll", 126)))
 
+    def test_long_wrapped_error_shows_only_its_cause(self):
+        wrapped = ImportError("\n\nIMPORTANT: PLEASE READ THIS\n\nC:\\Users\\ai do")
+        wrapped.__cause__ = ImportError("DLL load failed while importing _umath\nthêm", name="numpy._umath")
+        text = self.shown(wrapped)
+        self.assertIn("Phần bị thiếu: numpy._umath\n", text)
+        self.assertTrue(text.endswith("Chi tiết: DLL load failed while importing _umath"))
+
     def test_other_errors_and_self_test_keep_the_original_error(self):
         with self.assertRaises(PermissionError), launch._startup_imports():
             raise PermissionError(13, "không có quyền")
