@@ -45,7 +45,7 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
 2. `config.json`, `bag_config.json`, `tu_linh_config.json`, `game_target.json`, `window_layout.json`, `logs\`, `matches\`, `templates\` và `crash.log` nằm cạnh `TNGH-Tool.exe`. Gói ZIP không chứa các tệp này nên giải nén bản mới đè lên thư mục cũ vẫn giữ cấu hình. Mẫu trống nằm trong `cau_hinh_mac_dinh\`. Muốn dùng cấu hình của bản Python, chép các tệp `*.json` và thư mục `templates` sang cạnh exe.
 3. `TNGH-Tool.exe --self-test` mở ba tab, nạp Frida, gắn thử vào `ping.exe` 32-bit, kiểm tra WGC và OCR ảnh tạo tại chỗ rồi ghi `self_test.txt`. Dòng cuối phải là `PASS`. Lệnh này không gắn vào game.
 
-Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual Studio 2022 Build Tools (thư mục `Microsoft.VC143.CRT` x64): chạy `.\build_exe.ps1` ở gốc repo. Script tạo `.venv-exe` theo `exe\requirements.lock`, tải hai mô hình RapidOCR có kiểm SHA-256 và dựng PyInstaller onedir tại `.build-exe\dist\TNGH-Tool` cùng `.build-exe\TNGH-Tool-<sha>.zip`. Thêm `-Setup -Compiler '<đường dẫn ISCC.exe>'` để tạo `TNGH-Tool-Setup-<sha>.exe` cài cho tài khoản hiện tại, không cần quyền quản trị.
+Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual Studio 2022 Build Tools (thư mục `Microsoft.VC143.CRT` x64): chạy `.\build_exe.ps1` ở gốc repo. Script tạo `.venv-exe` theo `exe\requirements.lock`, tải hai mô hình RapidOCR có kiểm SHA-256 và dựng PyInstaller onedir tại `.build-exe\dist\TNGH-Tool` cùng `.build-exe\TNGH-Tool-<sha>.zip`. Bước dựng dừng và báo tên nếu gói thiếu DLL mà Windows 10 sạch không có (`exe\kiem_dll.py`). Thêm `-Setup -Compiler '<đường dẫn ISCC.exe>'` để tạo `TNGH-Tool-Setup-<sha>.exe` cài cho tài khoản hiện tại, không cần quyền quản trị.
 
 ---
 

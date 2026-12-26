@@ -8,6 +8,9 @@ import sys
 import urllib.request
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # Chạy bằng python -I.
+from kiem_dll import check as check_dlls  # noqa: E402
+
 assert sys.prefix != sys.base_prefix and sys.maxsize > 2**32, "Cần venv Python 64-bit"
 import frida  # noqa: F401  bản EXE bắt buộc có Frida
 
@@ -74,6 +77,8 @@ if not crt:
 for dll in crt[-1].glob("*.dll"):
     if not (INTERNAL / dll.name).exists():
         shutil.copy(dll, INTERNAL)
+
+check_dlls(DIST)
 
 for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "ch_PP-OCRv5_det_mobile.onnx"):
     (INTERNAL / "rapidocr" / "models" / name).unlink(missing_ok=True)

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 SELF_TEST = "--self-test" in sys.argv[1:]
@@ -30,6 +31,41 @@ def _elevate() -> None:
     if ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, args, str(Path(sys.executable).parent), 1) > 32:
         sys.exit(0)
     # Người dùng từ chối UAC: vẫn mở tool, Frida sẽ tự báo lỗi nếu không gắn được game.
+
+
+def _broken_message(exc: Exception) -> str:
+    part = getattr(exc, "name", None) or str(exc)
+    text = (f"TNGH-Tool chưa mở được vì thiếu một phần của chương trình.\n\nPhần bị thiếu: {part}\n\nCách xử lý:\n"
+            "1. Giải nén lại cả file ZIP ra một thư mục mới, rồi mở TNGH-Tool.exe trong thư mục đó. "
+            "Đừng mở tool ngay trong file ZIP, đừng chỉ chép riêng file TNGH-Tool.exe.\n"
+            "2. Nếu phần mềm diệt virus báo đã xóa file của tool, hãy khôi phục file đó.\n")
+    if part.startswith("cv2"):
+        text += "3. Nếu máy dùng Windows bản N: vào Cài đặt > Ứng dụng > Tính năng tùy chọn, thêm \"Media Feature Pack\".\n"
+    return text + f"\nVẫn không được thì chụp cửa sổ này gửi lại.\nChi tiết: {exc}"
+
+
+@contextmanager
+def _startup_imports():
+    """Thiếu DLL hay file trong gói thì báo bằng tiếng Việt thay cho bảng lỗi kỹ thuật."""
+    try:
+        yield
+    except (ImportError, OSError) as exc:
+        quiet = SELF_TEST or CHECK_READ or TRIAL  # Có người chạy lệnh đọc lỗi gốc, không ai bấm hộp thông báo.
+        if quiet or not isinstance(exc, ImportError) and getattr(exc, "winerror", None) not in (126, 127, 193):
+            raise
+        ctypes.windll.user32.MessageBoxW(None, _broken_message(exc), "TNGH-Tool chưa mở được", 0x10 | 0x10000)
+        sys.exit(1)
+
+
+def _outside_runtimes() -> list:
+    """Thư viện Visual C++ mà tiến trình đang lấy từ ngoài gói; máy sạch không có các file này."""
+    import win32api
+    import win32process
+
+    handle = win32api.GetCurrentProcess()
+    paths = [Path(win32process.GetModuleFileNameEx(handle, m)) for m in win32process.EnumProcessModules(handle)]
+    return sorted(str(p) for p in paths if p.name.lower().startswith(
+        ("mfc", "msvcp1", "vcruntime", "concrt", "vccorlib", "vcomp")) and not p.is_relative_to(BUNDLE))
 
 
 def _install_defaults(app_dir: Path) -> None:
@@ -114,6 +150,7 @@ def _self_test(app, root, ui, report) -> None:
     result = ui.ocr._engine(img)
     print("ocr", result.txts, file=report)
     assert "123" in " ".join(result.txts)
+    print("Visual C++ ngoài gói", _outside_runtimes(), file=report)
     print("PASS", file=report)
 
 
@@ -136,7 +173,8 @@ def main() -> None:
             pid = kiem_tra_doc.pid_argument(sys.argv[1:], "--do-bo-nho" if COMPARE else kiem_tra_doc.FLAG)
         except ValueError as exc:
             sys.exit(str(exc))
-    import app
+    with _startup_imports():
+        import app
 
     os.chdir(app.APP_DIR)
     _install_defaults(app.APP_DIR)
