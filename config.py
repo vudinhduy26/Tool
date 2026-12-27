@@ -216,6 +216,7 @@ class AppConfig:
     weapon_capture_mode: str = "screen"
     weapon_change_timeout: float = DEFAULT_WEAPON_CHANGE_TIMEOUT
     weapon_change_retries: int = DEFAULT_WEAPON_CHANGE_RETRIES
+    weapon_fast: bool = False  # Tẩy nhanh (tay_nhanh.py); tắt = vòng tẩy như trước.
 
     @property
     def effective_weapon_hover_mode(self) -> str:
@@ -346,4 +347,5 @@ class AppConfig:
             weapon_capture_mode=capture_mode if capture_mode in WEAPON_CAPTURE_MODES else "screen",
             weapon_change_timeout=weapon_change_timeout(raw.get("weapon_change_timeout")),
             weapon_change_retries=weapon_change_retries(raw.get("weapon_change_retries")),
+            weapon_fast=raw.get("weapon_fast") is True,
         )

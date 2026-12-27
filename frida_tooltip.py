@@ -229,6 +229,7 @@ class FridaTabReader:
         self._panel_proven = False
         self._owners = {}           # Điểm rê -> (control, hộp, phần chữ) khi bảng khớp đúng món ở điểm đó.
         self._worn = set()          # Khóa món trên bảng so sánh (đồ đang mặc): không bao giờ là món đang rê.
+        self.last_attempts: list[dict] = []  # Từng lần rê của lần đọc vừa xong.
         self._always_shown = False  # Vùng quét luôn có chữ xanh: thôi chờ 'tắt' trước lần rê đầu.
 
     def mark(self, cursor: tuple) -> None:
@@ -265,6 +266,21 @@ class FridaTabReader:
         if not self._ask(hwnd, lambda layout: layout.artifact_open()):
             return None
         return tuple(self._layout.frames([ARTIFACT_CONFIRM, ARTIFACT_ITEM], wait, cover=True))
+
+    def snapshot(self, hwnd: int):
+        """Một bản chụp giao diện game (Snapshot); None nếu không hỏi được."""
+        return self._ask(hwnd, lambda layout: layout.fresh())
+
+    def shows(self, snap, item: TooltipItem, parse) -> Optional[bool]:
+        """Bảng chính trong bản chụp còn hiện đúng món này không; None nếu chưa được tin bảng của game."""
+        if not self._panel_proven:
+            return None
+        main = next((panel for panel in snap.panels() if not panel.compare), None)
+        return main is not None and item in board_items(main, parse).values()
+
+    def game(self) -> Optional[tuple[int, str]]:
+        """(PID, SHA-256) của game đang gắn khi bản đó đã đối chiếu; None nếu chưa biết."""
+        return (self._reader.pid, self._layout.digest) if self._layout is not None else None
 
     def _ask(self, hwnd, question):
         reader = self._reader
@@ -423,6 +439,7 @@ class FridaTabReader:
         first_timeout = FIRST_TIMEOUT_S if first_timeout is None else first_timeout
         start = clock()
         log: list[dict] = []
+        self.last_attempts = log
         last_item, image, records, panel = None, None, [], None
         total_wait = 0
         attempt = 0

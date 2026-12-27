@@ -131,6 +131,12 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
    - Khi game hiện thêm bảng so sánh với đồ đang mặc, tool chỉ lấy bảng của món đang rê. Bản game chưa hỗ trợ thì không phân biệt được hai bảng: tab Vũ Khí dừng và báo rõ, không đoán.
    - Chỉ khi hai cách trên không được mới cần **`Vẽ vùng`**: tool rê cho bảng hiện ra, chụp khung game, bạn kéo khung quanh bảng, xem phần cắt và các dòng OPT rồi mới lưu. Vùng cắt mất chữ thì không lưu được.
    - Khi bảng **Nâng cấp trang bị > Thần Khí > Đúc lại** đang mở, tool lấy nút Đúc lại và ô vũ khí từ game nên không cần chọn điểm và không phụ thuộc cỡ cửa sổ. Trước mỗi lần bấm tool hỏi lại game: bảng đóng, đổi chỗ hoặc nút bị che thì dừng, không bấm. Nếu bạn đã chọn một nút khác ở đúng cỡ cửa sổ này thì tool cũng dừng để hỏi lại.
+   - **Tẩy nhanh (thử nghiệm)**, trong *Nâng cao • Tốc độ và chuột*, mặc định tắt. Cần Rê ảo, Click ngầm, WGC và bảng Đúc lại Thần Khí đang mở; thiếu thứ nào thì tool ghi lý do và chạy cách thường. Khi bật:
+     - Tool đọc OPT và kỹ năng của món trong ô Đúc lại từ bộ nhớ game (chỉ đọc), và chỉ tin sau khi đã khớp với bảng thật. Loại món, OPT hoặc kỹ năng gặp lần đầu vẫn phải rê, nên lúc mới chạy sẽ chậm hơn rồi nhanh dần.
+     - Món đạt luôn được rê để so với bảng thật rồi mới báo trúng. Bộ nhớ lệch bảng một lần thì tool chỉ dùng cách rê tới hết lượt chạy.
+     - Kết quả giống hệt trước khi bấm, món bị đổi, bảng đóng hoặc nút bị che thì vẫn dừng, không bấm tiếp.
+     - `Test đọc` khi đang bật ô này sẽ ghi thêm vào log bộ nhớ khớp hay lệch bảng thật, không bấm gì.
+   - Log có dòng `Đo thời gian` sau mỗi 50 lần tẩy và lúc dừng: số giây mỗi lần và thời gian từng bước, ở cả hai cách.
    - Đổi kích thước cửa sổ game thì phải chọn lại nút, điểm rê và vùng đã vẽ. Tool dừng và báo, không tự đoán. Chỉ dời cửa sổ thì không cần.
 3. Bấm **`Test đọc`** để kiểm tra độ chính xác.
    - Máy mới: tool hỏi có bật **Rê ảo** không. Nên chọn **Yes** nếu chấp nhận rủi ro gắn Frida. Chọn **No** (Rê ngầm) thì khi chạy phải để chuột thật **ngoài** cửa sổ game.

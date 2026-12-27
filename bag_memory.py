@@ -328,6 +328,15 @@ class BagMemory:
         raw |= {"group": group, "flags": flags, "part": part.hex()}
         if not group:
             return Item(slot, template, True, name=name, raw=raw)
+        base, opts, skills, addons, numbers = self._decode(part)
+        raw |= {"addons": addons, "skills": numbers}
+        return Item(slot, template, True, opts, skills, base, name, raw)
+
+    def _decode(self, part: bytes) -> tuple:
+        """(dòng gốc, OPT ngẫu nhiên, kỹ năng, số gốc của OPT, số gốc của kỹ năng) của một bộ OPT dài SECTION byte."""
+        group, flags, fixed = struct.unpack_from("<IBB", part)
+        if fixed > 8 or part[0x4F] > 3:
+            raise Unreadable(f"bộ OPT sai dạng: {part.hex()}")
         ids = self._template(GROUP_SPACE, group, GROUP_KIND, GROUP_SIZE)
         fixed_opts = []
         for i in range(fixed if flags & 1 else 0):
@@ -336,17 +345,17 @@ class BagMemory:
                 break
             fixed_opts.append((number, part[6 + i]))
         random_opts = [(struct.unpack_from("<I", ids, 0xBC + 8 * i)[0], part[0x2F + i]) for i in range(32) if part[0xF + i]]
-        base, opts, skills = [], [], []
+        base, opts, skills, addons, numbers = [], [], [], [], []
         for lines, wanted in ((base, fixed_opts), (opts, random_opts)):
             for number, rand in wanted:
                 line, detail = self._addon(number, rand)
                 lines.append(line)
-                raw["addons"].append(detail | {"base": lines is base})
+                addons.append(detail | {"base": lines is base})
         for i in range(part[0x4F]):
             number, level = struct.unpack_from("<IB", part, 0x50 + 5 * i)
             skills.append(f"{self.skill(number) or f'(kỹ năng {number})'}+{level}")
-            raw["skills"].append([number, level])
-        return Item(slot, template, True, tuple(opts), tuple(skills), tuple(base), name, raw)
+            numbers.append([number, level])
+        return tuple(base), tuple(opts), tuple(skills), addons, numbers
 
     # ---- theo ô trên màn hình; dialog: hộp Túi B trong Snapshot của layout_source ----
 

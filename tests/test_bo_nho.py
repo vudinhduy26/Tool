@@ -405,7 +405,7 @@ class ProbeTests(unittest.TestCase):
         root = Path(mem.__file__).parent
         users = [p.name for p in root.glob("*.py") if "import bag_memory" in (code := p.read_text(encoding="utf-8"))
                  or "from bag_memory" in code]
-        self.assertEqual(sorted(users), ["do_bo_nho.py", "loc_loat.py"])
+        self.assertEqual(sorted(users), ["do_bo_nho.py", "loc_loat.py", "vu_khi_bo_nho.py"])
 
 
 if __name__ == "__main__":

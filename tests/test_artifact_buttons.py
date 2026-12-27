@@ -112,6 +112,21 @@ class ReaderTests(unittest.TestCase):
         self.scene.dialogs[:] = [self.scene.forge]
         self.assertIsNone(self.ask())
 
+    def test_one_snapshot_tells_the_board_and_the_shown_item(self):
+        lines = [f"Lực Đạo + {n}" for n in range(11, 16)]
+        item = ft.TooltipItem(tuple(lines), "[Hoa Sơn]Hữu Phong+3")
+        parse = lambda records: ft.parse_latest(records, opt_count=5, need_skill=True)  # noqa: E731
+        self.assertIsNone(self.reader.game())
+        self.scene.panel("^1EFF00" + "\r".join(lines) + "\r^BBBBBB" + item.skill, (400, 100, 200, 300))
+        snap = self.reader.snapshot(1)
+        self.assertEqual(self.reader.game(), (9, BUILD))
+        self.assertIsNone(self.reader.shows(snap, item, parse))   # Chưa đối chiếu bảng của game lần nào.
+        self.reader._panel_proven = True
+        self.assertTrue(self.reader.shows(snap, item, parse))
+        self.assertFalse(self.reader.shows(snap, ft.TooltipItem(item.opts, "[Hoa Sơn]Hữu Phong+1"), parse))
+        self.scene.panels.clear()
+        self.assertFalse(self.reader.shows(self.reader.snapshot(1), item, parse))
+
     def test_unreadable_snapshot_leaves_the_hand_picked_points(self):
         self.game.steps = {1: {"error": "idle"}}
         self.assertIsNone(self.ask())
