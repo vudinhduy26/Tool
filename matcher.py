@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import difflib
+import json
 import re
 import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
 from typing import List, Optional, Tuple
 
 from bag_config import ALL_12_SECTS
@@ -270,30 +272,50 @@ def _word_matches(rule_word: str, line_word: str) -> bool:
     return ratio >= 0.80
 
 
-def _name_matches_line(rule_norm: str, line_norm: str) -> bool:
+# Chữ đứng sau trị số nhưng không thuộc tên OPT: 'Kỹ năng Võ Học + 1 cấp', 'Tốc độ cưỡi + 2 mét/giây (Chưa có hiệu quả)'.
+_UNIT_TAIL_RE = re.compile(r"(?:\s*(?:điểm|cấp|lần|mét/giây))?\s*(?:\([^)]*\)\s*)?", re.IGNORECASE)
+
+
+def opt_name(line: str) -> str:
+    """Tên OPT hoặc kỹ năng của một dòng, bỏ '[Phái]', dấu, trị số và đơn vị. Tên có trị số ở giữa thì ghép hai phần lại."""
+    text = unicodedata.normalize("NFC", line).strip()
+    bracket = re.match(r"[\[(]([^\[\]()]*)[\])]\s*", text)
+    if bracket:
+        text = text[bracket.end():] if any(ch.isalpha() for ch in text[bracket.end():]) else bracket[1]
+    number = re.search(r"\s*[+\-]|(?<!\w)\d[\d.,]*(?!\w)", text)
+    if number is None:
+        return text
+    head = text[:number.start()].strip()
+    # Trị số có thể bị tách ('27 10') hoặc đọc lẫn chữ ('1 66B'): bỏ mọi từ dính số.
+    tail = re.sub(r"^[\s+\-]*(?:[^\s%]*\d[^\s%]*[\s%]*)*", "", text[number.start():])
+    return head if head and _UNIT_TAIL_RE.fullmatch(tail) else f"{head} {tail}".strip()
+
+
+@lru_cache(maxsize=2)
+def _game_opt_names(ignore_diacritics: bool) -> frozenset[str]:
+    """Tên mọi OPT của game, để cách so gần đúng không gộp hai OPT có thật ('Nội Lực ngoài...', 'Thể Lực ngoài...')."""
+    data = json.loads(Path(__file__).with_name("item_addons.json").read_text(encoding="utf-8"))
+    names = (opt_name(style.replace("%%", "%").replace("%d", "1")) for _group, style in data.values())
+    return frozenset(filter(None, (normalize_text(name, ignore_diacritics) for name in names)))
+
+
+def _name_matches_line(rule_norm: str, line_norm: str, game_names: frozenset[str] = frozenset()) -> bool:
+    """Hai TÊN đã chuẩn hóa có phải một không. So trọn tên: 'Cương Trực' không phải 'Tỷ lệ nhân vật Cương Trực'."""
     if not rule_norm or not line_norm:
         return False
-    # 1. Khớp trực tiếp chuỗi con (có dấu cách hoặc dính liền nhau như 'BátPhương' / 'HữuPhong')
-    if rule_norm in line_norm:
+    # 1. Trùng nhau, kể cả viết dính liền như 'BátPhương' / 'HữuPhong'
+    if rule_norm.replace(" ", "") == line_norm.replace(" ", ""):
         return True
-    if len(rule_norm) >= 5 and rule_norm.replace(" ", "") in line_norm.replace(" ", ""):
-        return True
-
-    # 2. Khớp theo từng từ liên tiếp (cho phép sai lệch OCR nhẹ ở từ >= 4 ký tự)
-    r_words = rule_norm.split()
-    l_words = line_norm.split()
-    if not r_words or len(l_words) < len(r_words):
+    if rule_norm in game_names and line_norm in game_names:
         return False
 
-    for start in range(len(l_words) - len(r_words) + 1):
-        window = l_words[start : start + len(r_words)]
-        matches = [_word_matches(rw, lw) for rw, lw in zip(r_words, window)]
-        if all(matches):
-            return True
-        # Với tên kỹ năng dài (>= 4 từ như 'Hữu Phượng Lai Nghi'), cho phép sai OCR tối đa 1 từ đầu (VD 'Hữu') nếu 3 từ cuối khớp
-        if len(r_words) >= 4 and sum(matches) >= len(r_words) - 1 and matches[-1] and matches[-2]:
-            return True
-    return False
+    # 2. Khớp từng từ (cho phép sai lệch OCR nhẹ ở từ >= 4 ký tự)
+    r_words, l_words = rule_norm.split(), line_norm.split()
+    if len(r_words) != len(l_words):
+        return False
+    matches = [_word_matches(rw, lw) for rw, lw in zip(r_words, l_words)]
+    # Với tên kỹ năng dài (>= 4 từ như 'Hữu Phượng Lai Nghi'), cho phép sai OCR tối đa 1 từ đầu (VD 'Hữu') nếu 3 từ cuối khớp
+    return all(matches) or len(r_words) >= 4 and all(matches[1:])
 
 
 @dataclass
@@ -344,7 +366,8 @@ def evaluate_ocr_lines(
         )
     )
 
-    norm_lines = [normalize_text(line, ignore_diacritics) for line in ocr_lines]
+    line_names = [normalize_text(opt_name(line), ignore_diacritics) for line in ocr_lines]
+    game_names = _game_opt_names(ignore_diacritics)
     line_numbers = [extract_numbers(line) for line in ocr_lines]
 
     used_line_indices: set[int] = set()
@@ -354,16 +377,16 @@ def evaluate_ocr_lines(
     for rule_idx, rule in indexed_rules:
         # Hỗ trợ dấu '|' để lọc kiểu HOẶC trên cùng 1 dòng (VD: 'Hữu Phong | Cuồng Phong' >= 3, Bắt buộc)
         rule_variants = [
-            normalize_text(part, ignore_diacritics)
+            normalize_text(opt_name(part), ignore_diacritics)
             for part in rule.name.split("|")
             if part.strip()
         ]
         best_candidate: Optional[Tuple[int, Optional[float]]] = None
 
-        for line_idx, line_norm in enumerate(norm_lines):
+        for line_idx, line_name in enumerate(line_names):
             if line_idx in used_line_indices:
                 continue
-            if not any(_name_matches_line(rv, line_norm) for rv in rule_variants):
+            if not any(_name_matches_line(rv, line_name, game_names) for rv in rule_variants):
                 continue
 
             nums = line_numbers[line_idx]

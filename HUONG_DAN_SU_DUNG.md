@@ -47,6 +47,7 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 - **Bộ OPT thuộc tính (Mục 5)**:
   - Chỉnh **`Số dòng tối thiểu cần đạt`** (VD: `3` hoặc `4`).
   - Thêm/bật các dòng cần lấy (VD: `Lực Đạo`, `Ngoại Công`, `Thể Phách`, `Sinh Lực`, `Giảm Kháng Thổ`...).
+  - Mỗi dòng chỉ khớp đúng OPT mang tên đó, ở cả ba tab: `Cương Trực` không tính `Tỷ lệ nhân vật Cương Trực`, `Kháng Thổ` không tính `Giảm kháng Thổ`. Gõ đủ tên OPT; không phân biệt chữ hoa và khoảng trắng.
   - Hỗ trợ dấu **`|`** để lọc **HOẶC** trong 1 dòng (VD: `Sát Thương Thổ|Giảm Kháng Thổ`).
   - Có thể đặt **`Giá trị >=`** (để trống nếu lấy bất kỳ) và tick **`Bắt buộc`** cho dòng không thể thiếu.
 - **Lọc theo 12 Môn Phái & Kỹ năng dame chính (Mục 4)**:
