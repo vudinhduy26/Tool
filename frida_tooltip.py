@@ -271,6 +271,10 @@ class FridaTabReader:
         """Một bản chụp giao diện game (Snapshot); None nếu không hỏi được."""
         return self._ask(hwnd, lambda layout: layout.fresh())
 
+    def rolls(self, hwnd: int):
+        """(phiên, lần gắn, số yêu cầu tẩy game đã gửi lên máy chủ); None nếu không đếm được."""
+        return self._ask(hwnd, lambda layout: layout.rolls())
+
     def shows(self, snap, item: TooltipItem, parse) -> Optional[bool]:
         """Bảng chính trong bản chụp còn hiện đúng món này không; None nếu chưa được tin bảng của game."""
         if not self._panel_proven:

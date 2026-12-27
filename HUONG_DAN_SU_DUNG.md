@@ -139,6 +139,7 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
      - Tool đọc OPT và kỹ năng của món trong ô Đúc lại từ bộ nhớ game (chỉ đọc), và chỉ tin sau khi đã khớp với bảng thật. Loại món, OPT hoặc kỹ năng gặp lần đầu vẫn phải rê, nên lúc mới chạy sẽ chậm hơn rồi nhanh dần.
      - Món đạt luôn được rê để so với bảng thật rồi mới báo trúng. Bộ nhớ lệch bảng một lần thì tool chỉ dùng cách rê tới hết lượt chạy.
      - Kết quả giống hệt trước khi bấm, món bị đổi, bảng đóng hoặc nút bị che thì vẫn dừng, không bấm tiếp.
+     - Game bỏ lỡ cú bấm thì tool tự bấm lại, tối đa 2 lần cho một lần tẩy và không tính vào số lần tẩy tối đa. Chỉ bấm lại khi game chưa gửi yêu cầu tẩy nào lên máy chủ, món còn y nguyên cả trong bộ nhớ lẫn trên bảng vừa rê, không có hộp mới hiện và còn đủ nguyên liệu. Game đã gửi yêu cầu mà chưa có kết quả thì dừng, vì bấm nữa có thể thành hai lần tẩy.
      - `Test đọc` khi đang bật ô này sẽ ghi thêm vào log bộ nhớ khớp hay lệch bảng thật, không bấm gì.
    - Log có dòng `Đo thời gian` sau mỗi 50 lần tẩy và lúc dừng: số giây mỗi lần và thời gian từng bước, ở cả hai cách.
    - Đổi kích thước cửa sổ game thì phải chọn lại nút, điểm rê và vùng đã vẽ. Tool dừng và báo, không tự đoán. Chỉ dời cửa sổ thì không cần.

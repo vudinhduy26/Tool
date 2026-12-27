@@ -1776,7 +1776,8 @@ class AutoTayLuyenApp:
             raise ValueError("WGC: tooltip đã mất hoặc thay đổi trước khi bấm tẩy. Hãy chạy lại Test đọc.")
         wgc.verify()
 
-    def _press_weapon_button(self, cfg: AppConfig, stop: threading.Event, hwnd: int, point) -> None:
+    def _press_weapon_button(self, cfg: AppConfig, stop: threading.Event, hwnd: int, point, *, again="", ready=None) -> bool:
+        """again: nhãn của lần bấm lại. ready: hỏi lần cuối ngay trước khi bấm; trả False thì không bấm."""
         if cfg.effective_weapon_hover_mode == "virtual":
             # Chuột thật ở nút Tẩy Luyện khi bấm: game thấy chuột giả ở đó, hoặc chuột thật nếu click thật.
             if cfg.click_mode == "background":
@@ -1788,13 +1789,16 @@ class AutoTayLuyenApp:
         reader = getattr(self, "_frida_weapon", None)
         if reader is not None:
             reader.mark(cursor_state(hwnd))  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
+        if ready is not None and not ready():
+            return False
         if cfg.click_mode == "background":
             message = weapon_background_click(hwnd, *point)
             if not message:
                 raise ValueError("Không gửi được thao tác tẩy luyện vào game.")
-            self._post_weapon_run(stop, self._log, f"Lần #{self._click_count + 1}: {message}")
+            self._post_weapon_run(stop, self._log, f"{again or f'Lần #{self._click_count + 1}'}: {message}")
         else:
             click_at(*point, mode=cfg.click_mode, hwnd=hwnd)
+        return True
 
     def _auto_loop(self, cfg: AppConfig, target, stop: threading.Event, *, wgc=None) -> None:
         steps = None

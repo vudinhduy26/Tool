@@ -7,6 +7,10 @@ Hai mức, tự chọn trong lúc chạy:
      món đạt luôn phải rê để đối chiếu. Bộ nhớ lệch bảng một lần là về mức 1 tới hết lượt chạy.
 
 Không nới gì so với cách thường: không có kết quả MỚI, đủ dòng và chắc chắn thì dừng, không bấm tiếp.
+
+Bấm lại: game có lúc nhận cú bấm mà nút không chạy. Tool đếm số yêu cầu tẩy game tự gửi lên máy chủ (LayoutReader.rolls).
+Đếm không tăng nghĩa là cú bấm đó chưa thành yêu cầu nào, nên không thể có kết quả tới muộn: chỉ khi đó, và món còn y
+nguyên cả trong bộ nhớ lẫn trên bảng vừa rê, mới bấm lại. Đã gửi mà chưa có kết quả thì không bao giờ bấm lại.
 """
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ from PIL import Image
 import app_logger
 from frida_tooltip import TooltipItem, parse_latest
 from loc_loat import plain
+from layout_source import artifact_material
 from quantity_source import StopProbe
 from vu_khi_bo_nho import StepTimer, WeaponMemory, check_board
 from weapon_scan import OPT_COUNT, WeaponReading, parse_weapon_skill
@@ -26,8 +31,16 @@ UP = "dispatch:514"      # Bộ đếm WM_LBUTTONUP mà game đã nhận, trong 
 FRAMES_S = 0.035         # Thêm khoảng hai khung hình để game xử lý xong cú bấm.
 SETTLE_S = 0.0           # Chờ thêm trước khi rê ở mức 1; tự tăng nếu rê sớm quá toàn gặp kết quả cũ.
 SETTLE_STEP_S = 0.15
+MAX_AGAIN = 2            # Số lần bấm lại liên tiếp cho một lần tẩy.
+MAX_LATE = 3             # Số lần đọc lại khi món đổi đúng lúc sắp bấm lại.
+CHANGED = object()       # Món đã đổi: đọc và xét như kết quả bình thường.
 OLD = ("vẫn đọc ra kết quả cũ (giống trước khi bấm): có thể chưa bấm được, hết nguyên liệu hoặc có hộp thoại che. "
        "Đã dừng, không bấm tẩy tiếp.")
+
+
+def open_boxes(snap) -> set[tuple]:
+    """Các hộp đang hiện, trừ bảng thuộc tính và hình món dính chuột."""
+    return {(d["id"], d["name"]) for d in snap.dialogs if d["layer"] and d["kind"] not in ("hint", "drag")}
 
 
 def parse(records):
@@ -92,6 +105,7 @@ class FastRun:
         self.settle = SETTLE_S
         self.memory = None
         self.control = 0
+        self.boxes: set[tuple] = set()   # Các hộp đang hiện lúc sắp bấm.
 
     # ---- đọc ----
 
@@ -100,6 +114,8 @@ class FastRun:
             self.memory = open_memory(self.app, self.hwnd)
             self.control = self.memory.control(self._snapshot())
             self.log("Tẩy nhanh: đọc được bộ nhớ game, đang đối chiếu với bảng thật trước khi dùng.")
+            if self.reader.rolls(self.hwnd) is None:
+                self.log("Tẩy nhanh: không đếm được yêu cầu tẩy game gửi, nên sẽ không tự bấm lại khi game bỏ lỡ cú bấm.")
         except (OSError, ValueError, StopProbe) as exc:
             self.memory = None
             self.log(f"Tẩy nhanh: không đọc được bộ nhớ game ({exc}). Vẫn rê để đọc, chỉ bỏ các khoảng chờ thừa.")
@@ -211,6 +227,98 @@ class FastRun:
                 return True
         return self.stop.is_set()
 
+    # ---- bấm lại khi game bỏ lỡ cú bấm ----
+
+    def _result(self, previous, before, ups: int, sent):
+        """Như _after_click, và bấm lại khi chắc chắn game chưa gửi yêu cầu nào cho cú bấm vừa rồi."""
+        again = late = 0
+        while True:
+            reading, state = self._after_click(previous, before, ups)
+            if reading is None or self.stop.is_set():
+                return None, None
+            if again:
+                now = self.reader.rolls(self.hwnd)
+                if sent is None or now is None or now[:-1] != sent[:-1] or now[-1] - sent[-1] > 1:
+                    # Không được xảy ra: mỗi lần bấm lại chỉ khi chưa có yêu cầu nào. Có thì món còn có thể đổi thêm.
+                    return replace(reading, issue="Sau khi bấm lại không chắc game chỉ gửi một yêu cầu tẩy "
+                                                  f"({sent} -> {now}). Đã dừng, không bấm tẩy tiếp."), None
+            if reading.issue != OLD:
+                return reading, state
+            why = self._why_not_again(reading, before, ups, sent)
+            if why is CHANGED and late < MAX_LATE:
+                late += 1
+                self.log(f"Lần #{self.app._click_count}: món đã đổi trong lúc kiểm để bấm lại, xét món mới, không bấm.")
+                continue
+            if why is CHANGED:
+                why = "món đổi liên tục trong lúc kiểm"
+            if why:
+                return replace(reading, issue=f"{OLD} Không tự bấm lại vì {why}."), None
+            if again >= MAX_AGAIN:
+                return replace(reading, issue=f"{OLD} Đã tự bấm lại {again} lần mà game vẫn không gửi yêu cầu tẩy."), None
+            mark = f"Lần #{self.app._click_count}, bấm lại {again + 1}/{MAX_AGAIN}"
+            self.log(f"{mark}: game chưa gửi yêu cầu tẩy nào cho cú bấm trước, món còn y nguyên trong bộ nhớ và trên bảng.")
+            handled = self._ups()
+            if self.stop.is_set():
+                return None, None
+            if self.app._press_weapon_button(self.cfg, self.stop, self.hwnd, self.point, again=mark,
+                                             ready=lambda: self._untouched(before, sent)):
+                again, ups = again + 1, handled
+            else:
+                late += 1
+                self.log(f"{mark}: đổi ngay trước khi bấm nên không bấm, đọc lại món.")
+                if late > MAX_LATE:
+                    return replace(reading, issue=f"{OLD} Không tự bấm lại vì không chắc món còn đứng yên."), None
+            self.steps.mark("bấm lại")
+
+    def _untouched(self, before, sent) -> bool:
+        """Câu hỏi cuối, sát lúc bấm: chưa có yêu cầu tẩy nào và món trong bộ nhớ còn y nguyên."""
+        try:
+            return self.memory.same(self.memory.read(self.control), before) and self.reader.rolls(self.hwnd) == sent
+        except StopProbe:
+            return False
+
+    def _why_not_again(self, reading, before, ups: int, sent):
+        """Vì sao không được bấm lại; rỗng = được. CHANGED: món đã đổi."""
+        if self.memory is None or before is None:
+            return "không đọc được bộ nhớ game để chắc món chưa đổi"
+        try:
+            state = self.memory.read(self.control)
+            if not self.memory.same(state, before):
+                return CHANGED
+            problem = self.memory.compare(state, board_lines(reading))
+            if problem:
+                self.memory.save_mismatch(app_logger.LOGS_DIR, state, board_lines(reading))
+                return f"bộ nhớ và bảng thật không khớp nhau: {problem}"
+            if self.memory.lines(state) is None:
+                return "chưa đọc đủ dòng và kỹ năng"
+            if self._ups() <= ups:
+                return "game chưa xử lý xong cú bấm trước"
+            now = self.reader.rolls(self.hwnd)
+            if sent is None or now is None or now[:-1] != sent[:-1]:
+                return "không đếm được yêu cầu tẩy game gửi"
+            if now != sent:
+                return "game đã gửi yêu cầu tẩy lên máy chủ mà chưa thấy kết quả, bấm lại có thể thành hai lần tẩy"
+            self.wgc.verify()
+            self.app._check_weapon_view(self.hwnd, self.client, (*self.point, 1, 1), require_foreground=False)
+            problem = self.reader.problem(self.hwnd)
+            if problem:
+                return problem
+            snap = self._snapshot()
+            check_board(snap, self.point, self.hover)
+            new = sorted(name or "không tên" for _id, name in open_boxes(snap) - self.boxes)
+            if new:
+                return f"có hộp mới hiện: {', '.join(new)}"
+            have, need = artifact_material(snap)
+            if have < need:
+                return f"hết nguyên liệu ({have}/{need})"
+            *opts, skill = board_lines(reading)
+            if self.reader.shows(snap, TooltipItem(tuple(opts), skill), parse) is not True:
+                return "bảng thuộc tính của món không còn hiện"
+            self.control = self.memory.control(snap)
+            return "" if self.memory.same(self.memory.read(self.control), before) else CHANGED
+        except (StopProbe, OSError) as exc:
+            return str(exc).rstrip(".")
+
     # ---- bấm ----
 
     def _ready(self, reading, state) -> None:
@@ -224,6 +332,7 @@ class FastRun:
         try:
             snap = self._snapshot()
             check_board(snap, self.point, self.hover)
+            self.boxes = open_boxes(snap)
             if state is not None:
                 self.control = self.memory.control(snap)
                 if not self.memory.same(self.memory.read(self.control), state):
@@ -262,7 +371,7 @@ class FastRun:
             app._post_weapon_run(stop, app._on_iteration_ui, reading, found, app._click_count)
             if found.issue:
                 tail = (" Dừng vì chưa đọc chắc thuộc tính sau khi chờ. Có thể hết nguyên liệu, có hộp thoại che hoặc game "
-                        "lag nặng." if previous is not None and reading.issue else "")
+                        "lag nặng." if previous is not None and reading.issue and not reading.issue.startswith(OLD) else "")
                 app._post_weapon_run(stop, app.stop_auto, found.issue + tail)
                 return
             app._fast_pending = None
@@ -279,7 +388,7 @@ class FastRun:
                     return
                 self.steps.mark("nghỉ vòng")
             self._ready(reading, state)
-            ups = self._ups()
+            ups, sent = self._ups(), self.reader.rolls(self.hwnd)
             self.steps.mark("kiểm lại trước khi bấm")
             if stop.is_set():
                 return
@@ -288,6 +397,6 @@ class FastRun:
             app._fast_pending = previous = reading
             self.steps.mark("bấm")
             self.steps.end_roll()
-            reading, state = self._after_click(previous, state, ups)
+            reading, state = self._result(previous, state, ups, sent)
             if reading is None or stop.is_set():
                 return
