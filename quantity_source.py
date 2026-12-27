@@ -15,6 +15,7 @@ import win32api
 import win32gui
 
 from dpi_scale import measure_game_dpi
+from sandboxie import split_class
 from virtual_hover import window_pid
 
 CLASS = "XAJHElementClient Web Window"
@@ -206,7 +207,7 @@ def hidden_reason(hwnd):
 def verify(pid, hwnd, pos):
     if window_pid(hwnd) != pid:
         raise StopProbe("PID cửa sổ đã đổi. Đã dừng.")
-    if (name := win32gui.GetClassName(hwnd)) != CLASS:
+    if split_class(name := win32gui.GetClassName(hwnd))[1] != CLASS:  # Game trong Sandboxie có thêm tiền tố tên hộp.
         raise StopProbe(f"Mất cửa sổ game đã chọn: HWND={hwnd} giờ có lớp {name!r}.")
     if why := hidden_reason(hwnd):
         raise WindowHidden(f"Mất cửa sổ game đã chọn: {why}.")

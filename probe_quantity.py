@@ -9,6 +9,7 @@ import win32gui
 
 from quantity_source import (BUILDS, CLASS, QuantityReader, StopProbe, denied_error, geometry, identify,
                              missing_reason, verify)
+from sandboxie import split_class
 from virtual_hover import load_frida, window_pid
 from win_input import enable_thread_dpi_awareness
 
@@ -21,7 +22,7 @@ def game_windows(pid=None):
     handles = []
     win32gui.EnumWindows(lambda hwnd, _: handles.append(hwnd) or True, None)
     return [(window_pid(hwnd), hwnd) for hwnd in handles
-            if win32gui.GetClassName(hwnd) == CLASS and win32gui.IsWindowVisible(hwnd)
+            if split_class(win32gui.GetClassName(hwnd))[1] == CLASS and win32gui.IsWindowVisible(hwnd)
             and not win32gui.IsIconic(hwnd) and pid in (None, window_pid(hwnd))]
 
 

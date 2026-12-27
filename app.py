@@ -49,7 +49,7 @@ from weapon_scan import (
     skill_filter_error, weapon_search_region, weapon_skill_rule_warning,
 )
 from weapon_skill_catalog import weapon_skill_catalog
-from game_target import GameTarget, list_game_processes, window_pid
+from game_target import GameTarget, box_note, game_problems, list_game_processes, why_no_game, window_pid
 from dpi_scale import describe_game_dpi, describe_tooltip_image, interface_scale, scale_image, scale_rect, tooltip_scale
 from wgc_capture import WindowGeometryChanged, open_wgc_window
 from win_input import (
@@ -2056,7 +2056,7 @@ class AutoTayLuyenApp:
         if game is None:
             msg = "Đã bỏ chọn game: các tab tự dò cửa sổ xajh.exe đầu tiên như trước."
         else:
-            msg = (f"Đã chọn game PID {game.pid} (HWND {game.hwnd}, '{game.title}', {game.exe}) cho cả 3 tab: "
+            msg = (f"Đã chọn game PID {game.pid}{box_note(game.box)} (HWND {game.hwnd}, '{game.title}', {game.exe}) cho cả 3 tab: "
                    "hook, cửa sổ, chụp WGC và click ngầm đều dùng đúng game này.")
             # Tab Vũ Khí cũng trỏ đúng cửa sổ của game vừa chọn.
             self._refresh_windows()
@@ -2072,16 +2072,16 @@ class AutoTayLuyenApp:
         win = tk.Toplevel(self.root)
         win.title("Chọn game (PID xajh.exe)")
         win.transient(self.root)
-        win.geometry("860x440")
-        win.minsize(650, 350)
+        win.geometry("860x480")
+        win.minsize(650, 440)
         tk.Label(win, wraplength=615, justify="left", text=f"Đang dùng: {self.game_target.describe()}", anchor="w",
                  font=("Segoe UI", 9, "bold")).pack(fill=tk.X, padx=8, pady=(8, 2))
-        tree = ttk.Treeview(win, columns=("pid", "title", "size", "exe"), show="headings", height=7)
-        for col, text, width in (("pid", "PID", 70), ("title", "Tiêu đề cửa sổ", 260), ("size", "Khung", 90),
-                                 ("exe", "Đường dẫn", 420)):
+        tree = ttk.Treeview(win, columns=("pid", "box", "title", "size", "exe"), show="headings", height=7)
+        for col, text, width in (("pid", "PID", 70), ("box", "Hộp Sandboxie", 150), ("title", "Tiêu đề cửa sổ", 250),
+                                 ("size", "Khung", 90), ("exe", "Đường dẫn", 280)):
             tree.heading(col, text=text)
             tree.column(col, width=width, anchor="w")
-        tree.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+        lbl_problems = tk.Label(win, wraplength=615, justify="left", anchor="w", fg="#b91c1c")
         games: dict[str, object] = {}
 
         def refresh() -> None:
@@ -2090,11 +2090,13 @@ class AutoTayLuyenApp:
             for game in list_game_processes():
                 iid = str(game.pid)
                 games[iid] = game
-                tree.insert("", tk.END, iid=iid, values=(game.pid, game.title, f"{game.size[0]}×{game.size[1]}", game.exe))
+                tree.insert("", tk.END, iid=iid, values=(game.pid, game.box, game.title, f"{game.size[0]}×{game.size[1]}",
+                                                               game.exe))
                 if game.pid == self.game_target.pid:
                     tree.selection_set(iid)
             if not games:
-                tree.insert("", tk.END, values=("", "Không thấy game xajh.exe nào đang mở", "", ""))
+                tree.insert("", tk.END, values=("", "", "Không thấy game xajh.exe nào đang mở", "", ""))
+            lbl_problems.configure(text="\n".join(game_problems(list(games.values())).values()))
 
         def use_selected() -> None:
             sel = [iid for iid in tree.selection() if iid in games]
@@ -2104,11 +2106,15 @@ class AutoTayLuyenApp:
             self._apply_game_target(games[sel[0]])
             win.destroy()
 
+        def problem_of(pid) -> str:
+            return next((why for key, why in game_problems().items() if str(key) == str(pid) and key), "")
+
         def use_typed_pid() -> None:
             raw = var_pid.get().strip()
             game = next((g for g in list_game_processes() if str(g.pid) == raw), None)
             if game is None:
-                messagebox.showwarning("Không thấy PID", f"Không có game xajh.exe nào đang mở với PID '{raw}'.", parent=win)
+                messagebox.showwarning("Không thấy PID", problem_of(raw) or f"Không có game xajh.exe nào đang mở với PID '{raw}'.",
+                                       parent=win)
                 return
             self._apply_game_target(game)
             win.destroy()
@@ -2121,7 +2127,8 @@ class AutoTayLuyenApp:
                 pid = window_pid(hwnd) if hwnd else 0
                 game = next((g for g in list_game_processes() if g.pid == pid), None)
                 if game is None:
-                    lbl_hint.configure(text=f"Cửa sổ dưới chuột (HWND {hwnd}, PID {pid}) không phải game xajh.exe.")
+                    lbl_hint.configure(text=problem_of(pid)
+                                       or f"Cửa sổ dưới chuột (HWND {hwnd}, PID {pid}) không phải game xajh.exe.")
                     return
                 var_pid.set(str(game.pid))
                 refresh()
@@ -2130,8 +2137,7 @@ class AutoTayLuyenApp:
 
             win.after(3000, grab)
 
-        row = tk.Frame(win)
-        row.pack(fill=tk.X, padx=8, pady=4)
+        first = row = tk.Frame(win)
         ttk.Button(row, text="Làm mới", command=refresh).pack(side=tk.LEFT)
         ttk.Button(row, text="Lấy dưới chuột (3 giây)", command=pick_under_mouse).pack(side=tk.LEFT, padx=4)
         tk.Label(row, text="PID:").pack(side=tk.LEFT, padx=(12, 2))
@@ -2139,18 +2145,22 @@ class AutoTayLuyenApp:
         ttk.Entry(row, textvariable=var_pid, width=8).pack(side=tk.LEFT)
         ttk.Button(row, text="Dùng PID này", command=use_typed_pid).pack(side=tk.LEFT, padx=4)
         row = ttk.Frame(win)
-        row.pack(fill=tk.X, padx=8, pady=4)
         ttk.Button(row, text="Tự dò (bỏ chọn)", command=lambda: (self._apply_game_target(None), win.destroy())).pack(side=tk.RIGHT)
         ttk.Button(row, text="Dùng game đã chọn", command=use_selected).pack(side=tk.RIGHT, padx=4)
-        lbl_hint = tk.Label(win, wraplength=615, justify="left", text="Chọn game rồi bấm 'Dùng game đã chọn'. Game mở lại (PID mới) cùng đường dẫn exe "
+        lbl_hint = tk.Label(win, wraplength=615, justify="left", text="Chọn game rồi bấm 'Dùng game đã chọn'. Game mở lại (PID mới) cùng đường dẫn exe và cùng hộp "
                                       "sẽ được nhận lại nếu chỉ có một game như vậy.", anchor="w", fg="#475569")
-        lbl_hint.pack(fill=tk.X, padx=8, pady=(0, 8))
+        # Danh sách xếp sau cùng nên khi cửa sổ thấp chỉ nó co lại, các nút luôn còn đủ.
+        lbl_hint.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(0, 8))
+        row.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=4)
+        first.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=4)
+        lbl_problems.pack(side=tk.BOTTOM, fill=tk.X, padx=8)
+        tree.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
         refresh()
 
     def _on_save_game_window(self) -> None:
         hwnd = find_tngh_game_hwnd()
         if not hwnd:
-            messagebox.showwarning("Chưa mở game", "Không tìm thấy cửa sổ game TNGH (LouLx Game) đang chạy.")
+            messagebox.showwarning("Chưa mở game", "Không tìm thấy cửa sổ game TNGH (LouLx Game) đang chạy.\n" + why_no_game())
             return
         rect = get_window_rect(hwnd)
         if not rect:

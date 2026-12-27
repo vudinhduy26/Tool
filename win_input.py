@@ -17,6 +17,7 @@ import win32ui
 from PIL import Image
 
 from config import APP_DIR
+from sandboxie import window_box
 
 
 def enable_dpi_awareness() -> None:
@@ -177,19 +178,14 @@ def list_visible_windows() -> List[Tuple[int, str]]:
 
 
 def find_window_by_title(title: str) -> Optional[int]:
+    """Cửa sổ có đúng tiêu đề, không có thì cửa sổ chứa tiêu đề đó. Nhiều cửa sổ trùng tiêu đề thì None, không đoán."""
     if not title:
         return None
     title_low = title.strip().lower()
-    exact: Optional[int] = None
-    partial: Optional[int] = None
-    for hwnd, win_title in list_visible_windows():
-        wt = win_title.lower()
-        if wt == title_low:
-            exact = hwnd
-            break
-        if title_low in wt and partial is None:
-            partial = hwnd
-    return exact or partial
+    windows = [(hwnd, win_title.lower()) for hwnd, win_title in list_visible_windows()]
+    exact = [hwnd for hwnd, name in windows if name == title_low]
+    found = exact or [hwnd for hwnd, name in windows if title_low in name]
+    return found[0] if len(found) == 1 else None
 
 
 def is_valid_window(hwnd: Optional[int]) -> bool:
@@ -296,10 +292,13 @@ def auto_detect_tngh_game_hwnd() -> Optional[int]:
     """
     visible = list_visible_windows()
     # Ưu tiên 1 (chính xác 100%): đúng tiến trình client game xajh.exe
-    for hwnd, _title in visible:
-        proc = get_window_process_name(hwnd)
-        if proc == "xajh.exe":
-            return hwnd
+    games = [(hwnd, title) for hwnd, title in visible if get_window_process_name(hwnd) == "xajh.exe"]
+    if games:
+        # Nhiều game mà có game trong Sandboxie: tiêu đề và đường dẫn exe có thể giống hệt nhau, người dùng phải tự chọn.
+        if (any(window_box(hwnd, title) for hwnd, title in games)
+                and len({win32process.GetWindowThreadProcessId(hwnd)[1] for hwnd, _title in games}) > 1):
+            return None
+        return games[0][0]
 
     # Ưu tiên 2 (dự phòng nếu server đổi tên file exe): khớp tiêu đề đặc trưng & loại trừ app thường
     for hwnd, title in visible:
