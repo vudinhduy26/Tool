@@ -5,7 +5,7 @@ const src = fs.readFileSync(process.argv[2], 'utf8');
 const { digest, profile, members, scene } = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 const BASE = 0x400000, GAME = 0x4000000, TOP = 0x4100000;
 const STACK = 0x3000000;
-let mem, hook, panel, timers, detached, next;
+let mem, hook, panel, roll, timers, detached, next;
 class P {
   constructor(a) { this.a = Number(a); }
   toString() { return '0x' + this.a.toString(16); }
@@ -24,7 +24,8 @@ P.prototype.readUtf16String = function (n) { return this.get().slice(0, n); };
 for (const name of ['readS32', 'readU32', 'readU8', 'readUtf8String'])
   P.prototype[name] = function () { return this.get(); };
 global.Process = { id: 1, arch: 'ia32', enumerateModules: () => [{ base: new P(BASE), path: 'xajh.exe' }] };
-global.Interceptor = { attach: (_, cb) => {
+global.Interceptor = { attach: (at, cb) => {
+  if (at.a === BASE + profile.roll) { roll = cb; return { detach() { roll = null; detached++; } }; }
   // Hàm: điểm dò giữa hàm (vẽ bảng thuộc tính). Đối tượng: đầu hàm Render.
   if (typeof cb === 'function') { panel = cb; return { detach() { panel = null; detached++; } }; }
   hook = cb;
@@ -81,10 +82,11 @@ function manager(p, kind, dialogs) {
     0x90: chain(made.slice(0, half), 0, 8), 0xb0: chain(made.slice(half), 0, 8) });
 }
 function setup() {
-  mem = new Map(); hook = null; panel = null; timers = []; detached = 0; next = 0x8000000;
+  mem = new Map(); hook = null; panel = null; roll = null; timers = []; detached = 0; next = 0x8000000;
   const render = BASE + profile.render;
   profile.bytes.match(/../g).forEach((h, i) => mem.set(render + i, parseInt(h, 16)));
   profile.panel_bytes.match(/../g).forEach((h, i) => mem.set(BASE + profile.panel + i, parseInt(h, 16)));
+  profile.roll_bytes.match(/../g).forEach((h, i) => mem.set(BASE + profile.roll + i, parseInt(h, 16)));
   mem.set(BASE + profile.classes.base[0] + 0x24, render);
   for (const [rva, rtti] of Object.values(profile.classes)) {
     const col = alloc(32), type = alloc(128);
@@ -180,6 +182,23 @@ async function shot(change, ...managers) {
     wait = api.snapshot(1000);
     api.stop();
     out.lifecycle = { during, idle, again, stopped: (await wait).error, hooked: api.hooked(), detached };
+  }
+  {
+    // Bộ đếm yêu cầu tẩy: gắn ở lần hỏi đầu, sống qua lúc bộ chụp tự gỡ, dừng rồi gắn lại thì đổi số lần gắn.
+    const api = boot();
+    api.start(digest);
+    const first = api.rolls();
+    roll(); roll();
+    const wait = api.snapshot(1000); draw(GAME, TOP); await wait;
+    fire(5000);
+    roll();
+    const second = api.rolls();
+    api.stop();
+    const left = [roll === null, api.hooked()];
+    out.rolls = { first, second, left, again: api.rolls() };
+    const other = boot(); other.start(digest);
+    mem.set(BASE + profile.roll + 3, 0x90);
+    try { other.rolls(); out.badRoll = 'đếm'; } catch (e) { out.badRoll = [e.message, roll === null]; }
   }
   try { const api = boot(); api.start('khác'); out.unknown = 'started'; } catch (e) { out.unknown = e.message; }
   console.log(JSON.stringify(out));

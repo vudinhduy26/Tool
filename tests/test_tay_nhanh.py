@@ -46,7 +46,9 @@ class Game:
     def __init__(self, results, *, part=0x8, delay=0.02):
         self.results, self.part, self.delay = list(results), part, delay
         self.clicks, self.hovers, self.due = 0, 0, None
+        self.sent, self.dropped, self.ups_lost, self.last = 0, set(), 0, None   # dropped: các lần bấm game bỏ lỡ.
         self.scene = forge()
+        self.scene.material(self.scene.artifact, 500, 10)
         control = next(c for c in self.scene.artifact["controls"] if c["name"] == "Img_Equip")
         self.control = int(control["id"], 16)
         self.lie = {}                 # Số thứ tự lần rê -> kết quả mà bảng hiện, khác bộ nhớ.
@@ -84,12 +86,19 @@ class Game:
         self.serve()
         return self.memory(address, size)
 
-    def click(self, *_args):
+    def click(self, *_args, again="", ready=None):
+        if self.last:
+            self.last(self)
+        if ready is not None and not ready():
+            return False
         if self.due is not None:
             raise AssertionError("Bấm tiếp khi máy chủ chưa trả kết quả lần trước")
         self.clicks += 1
-        if self.results:
-            self.due = time.perf_counter() + self.delay
+        if self.clicks not in self.dropped:
+            self.sent += 1
+            if self.results:
+                self.due = time.perf_counter() + self.delay
+        return True
 
     def lines(self, result):
         rands, skill, level = result
@@ -115,7 +124,7 @@ class FastTests(unittest.TestCase):
         self.stop = app._stop_event = threading.Event()
         app.stop_auto = Mock()
         app._virtual_hover = Mock()
-        app._virtual_hover.stats.side_effect = lambda: {"msgs": {tay_nhanh.UP: game.clicks}}
+        app._virtual_hover.stats.side_effect = lambda: {"msgs": {tay_nhanh.UP: game.clicks - game.ups_lost}}
         app._check_weapon_view = Mock()
         app._confirm_weapon_wgc = self.confirm = Mock()
         self.wgc = Mock()
@@ -124,6 +133,7 @@ class FastTests(unittest.TestCase):
         reader.problem.return_value = ""
         reader.shows.return_value = True
         reader.last_attempts = []
+        reader.rolls.side_effect = lambda _hwnd: (1, 1, game.sent)
         snap = game.scene.snapshot()
         frames = [snap.frame(t).center for t in (layout.ARTIFACT_CONFIRM, layout.ARTIFACT_ITEM)]
         app._weapon_game_click = frames[0]
@@ -255,6 +265,132 @@ class MemoryLoopTests(FastTests):
         game.memory.put(game.address, other)
         with self.assertRaisesRegex(StopProbe, "không còn là món"):
             memory.wait_new(game.control, before, 0.1, time.sleep)
+
+
+class MissedClickTests(FastTests):
+    """Game bỏ lỡ cú bấm: chỉ bấm lại khi chưa có yêu cầu tẩy nào được gửi và món chắc chắn còn y nguyên."""
+
+    def run_missed(self, change=None, results=(SECOND, WANTED), dropped=(1,), at_hover=2, **kwargs):
+        """change(game) chạy lúc rê để kiểm sau cú bấm bị rơi."""
+        game = Game(results)
+        game.dropped = set(dropped)
+        lines = game.lines
+
+        def look(result):
+            if change and game.hovers == at_hover:
+                change(game)
+            return lines(result)
+        game.lines = look
+        return self.start(game, **kwargs)
+
+    def test_a_dropped_click_is_pressed_again_and_does_not_count_as_a_roll(self):
+        game = self.run_missed(results=(SECOND, THIRD, SECOND), dropped=(1, 3), max_clicks=2)
+        self.assertEqual((game.clicks, game.sent, self.app._click_count), (4, 2, 2))
+        self.assertEqual(self.stops, ["Đã đạt giới hạn 2 lần bấm."])
+        self.assertTrue(self.said("Lần #1, bấm lại 1/2") and self.said("Lần #2, bấm lại 1/2"))
+
+    def test_two_drops_in_a_row_are_pressed_twice_and_a_third_stops(self):
+        game = self.run_missed(dropped=(1, 2), max_clicks=1)
+        self.assertEqual((game.clicks, game.sent), (3, 1))
+        game = self.run_missed(dropped=range(1, 9))
+        self.assertEqual((game.clicks, game.sent, self.app._click_count), (3, 0, 1))
+        self.assertIn("Đã tự bấm lại 2 lần", self.stops[-1])
+
+    def test_a_request_already_sent_is_never_pressed_again(self):
+        game = self.run_missed(results=(), dropped=())
+        self.assertEqual((game.clicks, game.sent), (1, 1))
+        self.assertIn("đã gửi yêu cầu tẩy", self.stops[-1])
+
+    def test_a_wanted_result_that_arrives_late_is_kept(self):
+        # Máy chủ trả món đạt đúng lúc đang rê để kiểm: rê xong bảng còn dòng cũ, bộ nhớ đã là món mới.
+        game = Game([WANTED], delay=0.35)
+        hover = game.lines
+
+        def late(result):
+            lines = hover(result)
+            if game.hovers == 2 and game.due is not None:
+                time.sleep(0.2)
+            return lines
+        game.lines = late
+        self.start(game)
+        self.assertEqual((game.clicks, len(self.hits), self.stops), (1, 1, []))
+        self.assertTrue(self.said("món đã đổi trong lúc kiểm"))
+
+    def test_item_changed_at_the_last_moment_is_not_pressed(self):
+        # Món đổi sau mọi bước kiểm, ngay trước cú bấm lại: _untouched phải chặn.
+        def last(game):
+            if game.clicks == 1 and game.now != WANTED:
+                game.show(WANTED)
+        game = Game([SECOND])
+        game.dropped, game.last = {1}, last
+        self.start(game)
+        self.assertEqual((game.clicks, len(self.hits)), (1, 1))
+        self.assertTrue(self.said("không bấm, đọc lại món"))
+
+    def test_request_sent_at_the_last_moment_is_not_pressed(self):
+        def last(game):
+            if game.clicks == 1:
+                game.sent += 1
+        game = Game([SECOND])
+        game.dropped, game.last = {1}, last
+        self.start(game)
+        self.assertEqual((game.clicks, self.hits), (1, []))
+        self.assertIn("đã gửi yêu cầu tẩy", self.stops[-1])
+
+    def test_two_requests_after_pressing_again_stop(self):
+        game = Game([SECOND, THIRD])
+        game.dropped = {1}
+        press = game.click
+
+        def both(*args, **kwargs):
+            done = press(*args, **kwargs)
+            game.sent += done and game.clicks == 2
+            return done
+        game.click = both
+        self.start(game)
+        self.assertEqual((game.clicks, self.hits), (2, []))
+        self.assertIn("chỉ gửi một yêu cầu", self.stops[-1])
+
+    def test_any_doubt_stops_without_pressing_again(self):
+        def reader(): return self.app._frida_weapon
+        def out_of_material(game): game.scene.material(game.scene.artifact, 9, 10)
+        def unreadable_material(game): game.scene.artifact["controls"][-1]["material"] = None
+        def new_box(game): game.scene.add(None, "Game_Holy", (600, 400), size=(200, 100), top=True)
+        def covered(game): game.scene.add(None, "Win_MessageBox", (200, 240), size=(200, 100), top=True)
+        def stalled(_game): reader().snapshot.side_effect = lambda _hwnd: None
+        def pending(game): game.ups_lost = 1
+        def no_counter(_game): reader().rolls.side_effect = lambda _hwnd: None
+        def other_script(_game): reader().rolls.side_effect = lambda _hwnd: (2, 1, 0)
+        def no_panel(_game): reader().shows.return_value = False
+        def other_pid(_game): reader().problem.return_value = "Frida đang gắn PID khác"
+        for change, reason in ((out_of_material, "hết nguyên liệu (9/10)"), (unreadable_material, "nguyên liệu"),
+                               (new_box, "Game_Holy"), (covered, "che"), (stalled, "không hỏi được"),
+                               (pending, "chưa xử lý xong"), (no_counter, "không đếm được"), (other_script, "không đếm được"),
+                               (no_panel, "không còn hiện"), (other_pid, "PID khác")):
+            with self.subTest(change.__name__):
+                game = self.run_missed(change)
+                self.assertEqual((game.clicks, self.hits), (1, []))
+                self.assertIn("Không tự bấm lại", self.stops[-1])
+                self.assertIn(reason, self.stops[-1])
+
+    def test_minimised_window_stops(self):
+        def minimised(_game): self.app._check_weapon_view.side_effect = ValueError("Cửa sổ game đã thay đổi")
+        with patch("app.AutoTayLuyenApp.stop_auto", create=True):
+            self.assertEqual(self.run_missed(minimised).clicks, 1)
+        self.assertIn("Cửa sổ game đã thay đổi", self.stops[-1])
+
+    def test_board_and_memory_that_disagree_stop(self):
+        # Bảng khác món cũ, bộ nhớ thì chưa đổi: không biết nguồn nào đúng.
+        game = Game([SECOND])
+        game.dropped, game.lie[2] = {1}, THIRD
+        self.start(game)
+        self.assertEqual((game.clicks, self.hits), (1, []))
+        self.assertIn("không chắc", self.stops[-1])
+
+    def test_without_memory_a_missed_click_still_stops(self):
+        game = self.run_missed(memory=False)
+        self.assertEqual(game.clicks, 1)
+        self.assertIn("kết quả cũ", self.stops[-1])
 
 
 class BeforeClickTests(FastTests):

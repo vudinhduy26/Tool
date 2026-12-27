@@ -36,6 +36,25 @@ def forge(pos=LOG, scale=0.78125, at=(0, 0)):
 
 
 class LayoutTests(unittest.TestCase):
+    def test_roll_counts_of_two_sessions_never_look_the_same(self):
+        seen = []
+        for _ in range(2):
+            game = FakeLayoutGame(forge(), 9, Path("xajh.exe"))
+            reader = layout.LayoutReader(game, 9, 1, BUILD, LOG)
+            with patch("layout_source.verify"), patch.object(Path, "read_bytes", return_value=b""), \
+                    patch("layout_source.hashlib.sha256") as sha:
+                sha.return_value.hexdigest.return_value = BUILD
+                with reader:
+                    first, game.sent = reader.rolls(), 2
+                    self.assertEqual((reader.rolls()[:-1], reader.rolls()[-1] - first[-1]), (first[:-1], 2))
+                    game.rolls = Mock(side_effect=RuntimeError("Sai hàm"))
+                    with self.assertRaisesRegex(StopProbe, "không đếm được"):
+                        reader.rolls()
+            with self.assertRaises(StopProbe):
+                reader.rolls()
+            seen.append(first)
+        self.assertNotEqual(*seen)
+
     def test_numbers_match_the_owner_log(self):
         scene = forge()
         self.assertEqual((scene.artifact["pos"], scene.artifact["size"], scene.artifact["base"]),

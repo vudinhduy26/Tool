@@ -9,6 +9,7 @@ Không xác minh được thì ném StopProbe; không bao giờ trả vị trí 
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 from contextlib import contextmanager
@@ -34,6 +35,10 @@ BUILDS = {
         # nghĩa là đang hiện. Gợi ý chữ ngắn đi đường khác (AUIManager::RenderHint) và không bao giờ tới đây.
         "panel": 0x5b1170,
         "panel_bytes": "80b9da03000000c681d8030000007405e9bbc9530032c0c3",
+        # Hàm gửi yêu cầu của các bảng nâng cấp Thần Khí lên máy chủ (gói 0xce). Nút Đúc lại (0x69eed0) chỉ tới đây sau khi
+        # game đã nhận cú bấm và thấy đủ nguyên liệu, tiền. Tool chỉ đếm số lần game tự gọi, không gọi hàm này.
+        "roll": 0x8c92d0,
+        "roll_bytes": "51807c24080b538a5c2410558b6c24187408",
         "classes": {
             "game": [0xe69b9c, ".?AVCECGameUIMan@@"],    # chứa Túi B, Shop J, hộp Mua
             "top": [0xe739cc, ".?AVCECUIManager@@"],     # vẽ sau cùng nên nằm trên
@@ -111,6 +116,7 @@ const builds = __BUILDS__, members = __MEMBERS__, named = __NAMED__;
 let profile = null, listener = null, idle = null, pending = null, lower = null;
 let panelProbe = null, panels = [], panelError = null;
 let calls = 0, frames = 0, drawnAt = 0;
+let rollProbe = null, rollId = 0, rolls = 0;
 const kinds = new Map();
 function detach() {
   if (idle) clearTimeout(idle);
@@ -303,8 +309,26 @@ rpc.exports = {
       }});
     });
   },
-  hooked() { return listener !== null; },
-  stop() { finish({error: 'stopped'}); detach(); }
+  // [số thứ tự lần gắn, số yêu cầu tẩy game đã gửi từ lần gắn đó]. Chỉ so được hai lần hỏi cùng lần gắn.
+  rolls() {
+    if (!profile) throw Error('Chưa đối chiếu bản game');
+    if (!rollProbe) {
+      const at = main.base.add(profile.roll);
+      if (!profile.roll_bytes.match(/../g).every((h, i) => at.add(i).readU8() === parseInt(h, 16)))
+        throw Error('Sai hàm gửi yêu cầu tẩy');
+      rolls = 0;
+      rollProbe = Interceptor.attach(at, function () { rolls++; });
+      rollId++;
+    }
+    return [rollId, rolls];
+  },
+  hooked() { return listener !== null || rollProbe !== null; },
+  stop() {
+    finish({error: 'stopped'});
+    detach();
+    if (rollProbe) rollProbe.detach();
+    rollProbe = null;
+  }
 };
 """.replace("__BUILDS__", json.dumps(BUILDS, ensure_ascii=False)).replace("__NAMED__", json.dumps(NAMED)).replace("__MEMBERS__", json.dumps(
     {kind: {name: spec.offset for name, spec in controls.items() if spec.offset is not None}
@@ -701,6 +725,9 @@ def supported_layout(pid):
     return digest
 
 
+SCRIPTS = itertools.count(1)  # Số thứ tự mỗi lần nạp agent, để không so bộ đếm của hai phiên khác nhau.
+
+
 class LayoutReader:
     """Tìm khung trong MỘT cửa sổ của MỘT PID, dùng phiên Frida có sẵn. Thoát `with` là gỡ hook và script."""
     TIMEOUT_MS = 1000
@@ -739,6 +766,7 @@ class LayoutReader:
         verify(self.pid, self.hwnd, self._pos)
         self._trace({"step": "create_script"})
         self._script = self._session.create_script(SOURCE)
+        self._serial = next(SCRIPTS)
         self._script.on("message", lambda message, _data: self._trace({"script_message": message}))
         self._trace({"step": "load"})
         self._script.load()
@@ -820,6 +848,16 @@ class LayoutReader:
                 raise GameStalled(why + (f"; {load}" if load else "") + ". Đã dừng.")
             raise StopProbe(why + ". Đã dừng.")
         return Snapshot(data, self._pos)
+
+    def rolls(self):
+        """(lần gắn, số yêu cầu tẩy game đã gửi lên máy chủ), chỉ so được khi cùng lần gắn. Không đếm được thì StopProbe."""
+        if self._api is None:
+            raise StopProbe("Bộ dò khung chưa mở hoặc đã đóng.")
+        try:
+            attached, sent = self._api.rolls()
+        except Exception as exc:
+            raise StopProbe(f"không đếm được yêu cầu tẩy game gửi: {exc}") from exc
+        return self._serial, attached, sent
 
     def panels(self):
         """Bảng thuộc tính đang hiện lúc này. Đo lại cửa sổ mỗi lần: đổi cỡ hay dời cửa sổ thì khung mới vẫn đúng."""

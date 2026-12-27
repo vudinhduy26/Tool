@@ -765,6 +765,10 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([self.out[k] for k in ("wrongBytes", "wrongPanel", "wrongSlot", "wrongClass", "unknown")],
                          ["Sai bản Render"] * 3 + ["Sai lớp bag", "Unknown build"])
 
+    def test_roll_requests_are_only_counted(self):
+        self.assertEqual(self.out["rolls"], {"first": [1, 0], "second": [1, 3], "left": [True, False], "again": [2, 0]})
+        self.assertEqual(self.out["badRoll"], ["Sai hàm gửi yêu cầu tẩy", True])
+
     def test_hook_only_lives_while_needed(self):
         self.assertFalse(self.out["lazy"])
         self.assertEqual(self.out["lifecycle"], {"during": True, "idle": False, "again": True, "stopped": "stopped",

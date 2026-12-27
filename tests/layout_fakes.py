@@ -135,7 +135,7 @@ class FakeLayoutGame:
     def __init__(self, scene, pid, path):
         self.scene, self.pid, self.path = scene, pid, path
         self.steps, self.shots, self.live, self.stopped, self.scripts = {}, 0, set(), 0, 0
-        self.start = Mock()
+        self.start, self.sent = Mock(), 0
 
     def create_script(self, _source):
         self.scripts += 1
@@ -147,6 +147,9 @@ class FakeLayoutGame:
 
     def stop(self):
         self.stopped += 1
+
+    def rolls(self):
+        return [1, self.sent]
 
     def snapshot(self, _timeout, _full=False):
         self.shots += 1
