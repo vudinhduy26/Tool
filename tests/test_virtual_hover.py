@@ -193,7 +193,7 @@ class VirtualHoverHookTests(unittest.TestCase):
 
     def test_attach_failure_cleans_up_and_explains(self):
         hook, frida, logs = make_hook(FakeFrida(fail_load=True))
-        with self.assertRaisesRegex(vh.VirtualHoverError, "PID=4321.*access denied.*Giữ kiểu rê cũ"):
+        with self.assertRaisesRegex(vh.VirtualHoverError, "PID=4321.*access denied.*thiếu quyền Admin"):
             hook.attach(77)
         self.assertFalse(hook.attached)
         self.assertTrue(frida.sessions[0].detached)
@@ -254,7 +254,6 @@ class VirtualHoverAppTests(unittest.TestCase):
         self.app._virtual_hover = Mock()
         self.app._virtual_hover.hover.return_value = "Rê ảo: ..."
         self.app._virtual_hover.point.return_value = ((1, 2), (300, 400))
-        self.app._hover_mode_before_virtual = "background"
         self.app.var_weapon_hover_mode = Mock()
         self.app.config = AppConfig(weapon_hover_mode="quick_restore")
         self.app.config.save_weapon_hover_mode = Mock(side_effect=self._save_mode)
@@ -283,7 +282,6 @@ class VirtualHoverAppTests(unittest.TestCase):
             box.askokcancel.return_value = True
             self.app._save_weapon_hover_mode()
         self.assertEqual(self.app.config.weapon_hover_mode, "virtual")
-        self.assertEqual(self.app._hover_mode_before_virtual, "quick_restore")
         self.app._virtual_hover.attach.assert_not_called()
 
     def test_leaving_virtual_mode_detaches_hook(self):
@@ -293,16 +291,59 @@ class VirtualHoverAppTests(unittest.TestCase):
         self.app._virtual_hover.detach.assert_called_once_with("Tắt chế độ Rê ảo.")
         self.assertEqual(self.app.config.weapon_hover_mode, "foreground")
 
-    def test_attach_failure_reverts_to_previous_mode(self):
+    def test_attach_failure_keeps_the_chosen_mode_and_saves_nothing(self):
         self.app.config.weapon_hover_mode = "virtual"
-        self.app._hover_mode_before_virtual = "quick_restore"
         self.app._virtual_hover.attach.side_effect = vh.VirtualHoverError("Gắn hook thất bại: bị chặn")
         with patch("app.messagebox") as box:
             self.assertFalse(self.app._attach_virtual_hover(123, "[F9]"))
         box.showerror.assert_called_once()
-        self.assertEqual(self.app.config.weapon_hover_mode, "quick_restore")
-        self.app.var_weapon_hover_mode.set.assert_called_with(WEAPON_HOVER_LABELS["quick_restore"])
+        self.assertEqual(self.app.config.weapon_hover_mode, "virtual")
+        self.app.config.save_weapon_hover_mode.assert_not_called()
+        self.app.var_weapon_hover_mode.set.assert_not_called()
         self.app._log.assert_any_call("[F9] Gắn hook thất bại: bị chặn")
+
+    def test_low_memory_says_restart_the_game_and_the_next_f9_still_uses_virtual(self):
+        self.app.config.weapon_hover_mode = "virtual"
+        frida = FakeFrida()
+        frida.attach = Mock(side_effect=RuntimeError("unable to allocate target memory"))
+        self.app._virtual_hover = make_hook(frida)[0]
+        for label, action in (("[F9]", "bấm F9"), ("[Test rê ảo]", "bấm thử lại")):
+            with patch("app.messagebox") as box:
+                self.assertFalse(self.app._attach_virtual_hover(77, label))
+            shown = box.showerror.call_args.args[1]
+            self.assertIn(f"khởi động lại game, chọn lại PID rồi {action}.", shown)
+            self.assertNotIn("RuntimeError", shown)
+            self.assertNotIn("quyền Admin", shown)
+        self.assertTrue(any("unable to allocate target memory" in c.args[0] for c in self.app._log.call_args_list))
+        self.assertEqual(self.app.config.weapon_hover_mode, "virtual")
+        self.app.config.save_weapon_hover_mode.assert_not_called()
+
+    def start_f9(self, fast, mode):
+        cfg = AppConfig(weapon_fast=fast, weapon_hover_mode=mode)
+        app = self.app
+        app._running = app._weapon_testing = False
+        app._worker_thread = None
+        app._offer_first_hover_mode = Mock()
+        app._weapon_config_snapshot = Mock(return_value=cfg)
+        # Điểm dừng ngay sau các bước kiểm tra: tới đây nghĩa là F9 được phép chạy.
+        app._weapon_configured_hwnd = Mock(side_effect=ValueError("tới bước chọn cửa sổ"))
+        with patch("app.messagebox") as box, patch("app.skill_filter_error", return_value=""), \
+                patch("app.weapon_skill_rule_warning", return_value=""):
+            app.start_auto()
+        self.assertFalse(app._running)
+        return box.showwarning.call_args.args
+
+    def test_f9_with_fast_mode_needs_virtual_hover(self):
+        for mode in ("background", "quick_restore", "foreground"):
+            title, text = self.start_f9(True, mode)
+            self.assertEqual(title, "Tẩy nhanh cần Rê ảo")
+            self.assertIn(WEAPON_HOVER_LABELS[mode], text)
+            self.assertIn(f"chọn '{WEAPON_HOVER_LABELS['virtual']}'", text)
+            self.assertIn("bấm F9 lại", text)
+            self.app._weapon_configured_hwnd.assert_not_called()
+        for fast, mode in ((True, "virtual"), (False, "background")):
+            self.assertIn("tới bước chọn cửa sổ", self.start_f9(fast, mode)[1])
+        self.app.config.save_weapon_hover_mode.assert_not_called()
 
     def test_background_click_moves_fake_cursor_to_button_first(self):
         image = Image.new("RGB", (120, 120), "#142a48")

@@ -39,7 +39,7 @@ from region_picker import RegionPicker, to_client
 from screen_selector import ScreenOverlaySelector
 from tu_linh_tab import TuLinhTab
 from virtual_hover import VirtualHoverError, VirtualHoverHook, frida_problem
-from frida_session import SHARED
+from frida_session import SHARED, out_of_memory
 from quantity_source import StopProbe
 from cursor_guard import OFF_GAME, OWNED, STILL, RealCursorGuard, cursor_state
 from bag_cursorless import wgc_problem
@@ -101,7 +101,7 @@ VIRTUAL_HOVER_WARNING = (
     "để game thấy chuột ở biểu tượng vũ khí.\n\n"
     "RỦI RO: thư mục game có kèm phần mềm chống hack Perfect Protector (bin\\pp). Gắn hook vào game có thể "
     "bị phát hiện, làm game thoát hoặc khóa tài khoản. Chỉ dùng trên game/server bạn tự quản lý.\n\n"
-    "Tool không né hay che giấu gì; nếu bị chặn sẽ báo lỗi và giữ kiểu rê cũ. "
+    "Tool không né hay che giấu gì; nếu bị chặn sẽ báo lỗi và dừng. "
     "Hook chỉ gắn khi chạy F9 hoặc Test rê ảo, và được gỡ khi xong, khi dừng hoặc khi đóng tool.\n\n"
     "Bật Rê ảo?"
 )
@@ -118,6 +118,16 @@ LABEL_TO_WEAPON_HOVER = {label: mode for mode, label in WEAPON_HOVER_LABELS.item
 WEAPON_CAPTURE_LABELS = {"screen": "Màn hình (tiền cảnh)", "wgc": "Windows Graphics Capture (HWND)"}
 LABEL_TO_WEAPON_CAPTURE = {label: mode for mode, label in WEAPON_CAPTURE_LABELS.items()}
 WEAPON_MAX_RETARGETS = 10
+
+
+def hover_problem(cfg) -> str:
+    """Đã bật Tẩy nhanh nhưng Kiểu rê không phải Rê ảo: lời báo lúc bấm F9; rỗng = chạy được."""
+    if not cfg.weapon_fast or cfg.effective_weapon_hover_mode == "virtual":
+        return ""
+    return (f"Đang bật Tẩy nhanh nhưng Kiểu rê là '{WEAPON_HOVER_LABELS[cfg.effective_weapon_hover_mode]}'. "
+            f"Tẩy nhanh cần '{WEAPON_HOVER_LABELS['virtual']}'.\n\n"
+            f"Hãy mở ô 'Kiểu rê' ở tab Vũ Khí, chọn '{WEAPON_HOVER_LABELS['virtual']}', bấm OK rồi bấm F9 lại. "
+            "Nếu muốn chạy cách thường thì bỏ chọn 'Tẩy nhanh'.")
 
 
 class AutoTayLuyenApp:
@@ -150,7 +160,6 @@ class AutoTayLuyenApp:
         self._window_map: dict[str, int] = {}
         self._virtual_hover = VirtualHoverHook(self._log_from_thread, sessions=SHARED)
         self._frida_weapon: Optional[FridaTabReader] = None
-        self._hover_mode_before_virtual = "background"
         # Game cả 3 tab điều khiển (chọn PID ở nút 🎮 trên cùng; trống = tự dò như cũ).
         self.game_target = GameTarget.load(auto_detect=auto_detect_tngh_game_hwnd)
         set_default_game_target(self.game_target)
@@ -662,7 +671,6 @@ class AutoTayLuyenApp:
                     self._log(f"Không bật Rê ảo: {problem} Giữ kiểu rê {WEAPON_HOVER_LABELS[current]}.")
                     messagebox.showerror("Chưa dùng được Rê ảo", problem)
                 return
-            self._hover_mode_before_virtual = current
         elif mode != "virtual" and current == "virtual":
             self._virtual_hover.detach("Tắt chế độ Rê ảo.")
         try:
@@ -1402,26 +1410,23 @@ class AutoTayLuyenApp:
             write_log("tay-vu-khi", msg)
 
     def _attach_virtual_hover(self, hwnd: int, label: str) -> bool:
-        """Gắn hook trên luồng worker; thất bại thì báo rõ và trả về kiểu rê cũ."""
+        """Gắn hook trên luồng worker; thất bại thì báo rõ, không đổi Kiểu rê đã chọn."""
         try:
             self._virtual_hover.attach(hwnd)
             return True
         except (VirtualHoverError, OSError) as exc:
-            self.root.after(0, self._virtual_hover_failed, f"{label} {exc}")
+            self.root.after(0, self._virtual_hover_failed, label, str(exc), out_of_memory(exc))
             return False
 
-    def _virtual_hover_failed(self, error: str) -> None:
-        self._log(error)
-        if self.config.effective_weapon_hover_mode == "virtual":
-            previous = self._hover_mode_before_virtual
-            try:
-                self.config.save_weapon_hover_mode(previous)
-            except (OSError, ValueError) as exc:
-                self._log(f"Không lưu lại được kiểu rê cũ: {exc}")
-            self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[self.config.effective_weapon_hover_mode])
-            self._log(f"Đã trả kiểu rê về: {WEAPON_HOVER_LABELS[self.config.effective_weapon_hover_mode]}.")
-        self._set_status("Gắn Rê ảo thất bại, giữ kiểu rê cũ.", "#b91c1c")
+    def _virtual_hover_failed(self, label: str, error: str, no_memory: bool = False) -> None:
+        """Chỉ báo lỗi. Kiểu rê là lựa chọn của người dùng, một lần gắn hỏng không được đổi hay lưu đè."""
+        self._log(f"{label} {error}")
+        self._log("Đã dừng. Kiểu rê đã chọn được giữ nguyên.")
+        self._set_status("Gắn Rê ảo thất bại, đã dừng. Giữ nguyên Kiểu rê.", "#b91c1c")
         self._restore_weapon_ui()
+        if no_memory:
+            again = "bấm F9" if label == "[F9]" else "bấm thử lại"
+            error = f"Game không còn đủ bộ nhớ để gắn Rê ảo.\n\nHãy khởi động lại game, chọn lại PID rồi {again}."
         messagebox.showerror("Rê ảo thất bại", error)
 
     def _test_click(self) -> None:
@@ -1653,6 +1658,10 @@ class AutoTayLuyenApp:
             messagebox.showwarning("Chưa thể đọc cấu hình Vũ Khí", str(exc))
             return
 
+        if problem := hover_problem(cfg):
+            self._log("[F9] Không chạy: " + problem.replace("\n\n", " "))
+            messagebox.showwarning("Tẩy nhanh cần Rê ảo", problem)
+            return
         error = skill_filter_error(cfg.weapon_skill_filter)
         if error:
             messagebox.showwarning("Bộ lọc kỹ năng", error)
@@ -1698,7 +1707,7 @@ class AutoTayLuyenApp:
             virtual = cfg.effective_weapon_hover_mode == "virtual"
             try:
                 if virtual and not self._attach_virtual_hover(hwnd, "[F9]"):
-                    self._post_weapon_run(stop, self.stop_auto, "Gắn Rê ảo thất bại, đã trả về kiểu rê cũ.")
+                    self._post_weapon_run(stop, self.stop_auto, "Gắn Rê ảo thất bại, đã dừng. Giữ nguyên Kiểu rê.")
                     return
                 moves = 0
                 target = self._wait_for_weapon_game(cfg, hwnd, stop)
