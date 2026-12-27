@@ -782,6 +782,11 @@ class LayoutReader:
         self._pos = geometry(self.hwnd)
         return bool(self.snapshot().shown("artifact"))
 
+    def fresh(self):
+        """Một bản chụp với vị trí cửa sổ vừa đo lại."""
+        self._pos = geometry(self.hwnd)
+        return self.snapshot()
+
     def frames(self, targets, wait, *, cover=False, timeout=2.0):
         """Khung của các target, giống hệt nhau qua hai bản chụp liên tiếp. Hết giờ thì dừng kèm lý do cuối."""
         def look(snap):

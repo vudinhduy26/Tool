@@ -26,6 +26,8 @@ from bag_filter_tab import BagFilterTab
 from app_logger import LOGS_DIR, write_log
 from bag_config import ALL_12_SECTS, SCAN_ONLY_FORCED
 from scan_only import SCAN_ONLY_TITLE
+from tay_nhanh import FastRun, compare_once, fast_problem
+from vu_khi_bo_nho import StepTimer
 from config import (
     APP_DIR, CONFIG_PATH, CURSORLESS_HOVER_MODES, DEFAULT_WEAPON_CHANGE_TIMEOUT, MATCHES_DIR,
     WEAPON_CHANGE_POLL_INTERVAL, WEAPON_HOVER_MODES, AppConfig, StatRule, TNGH_STAT_PRESETS, WeaponSkillFilter,
@@ -415,6 +417,12 @@ class AutoTayLuyenApp:
                     textvariable=self.var_weapon_change_timeout).pack(side=tk.LEFT, padx=(4, 12))
         ttk.Label(row_change, text="Vẫn ra kết quả cũ thì dừng, không bấm lại.", foreground="#475569").pack(side=tk.LEFT)
 
+        row_fast = ttk.Frame(cfg_frame)
+        row_fast.pack(fill=tk.X, pady=2)
+        self.var_weapon_fast = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row_fast, text="Tẩy nhanh (thử nghiệm): cần Rê ảo, Click ngầm, WGC và bảng Đúc lại Thần Khí",
+                        variable=self.var_weapon_fast).pack(side=tk.LEFT)
+
         row_b = ttk.Frame(cfg_frame)
         row_b.pack(fill=tk.X, pady=4)
         ttk.Label(row_b, text="Đọc OPT và kỹ năng bằng Frida (chuỗi của game), không dùng OCR.",
@@ -587,6 +595,7 @@ class AutoTayLuyenApp:
         self.var_delay_loop.set(c.delay_between_loops)
         self.var_max_clicks.set(c.max_clicks)
         self.var_weapon_change_timeout.set(c.weapon_change_timeout)
+        self.var_weapon_fast.set(c.weapon_fast)
         self.var_click_mode.set(CLICK_MODE_TO_LABEL.get(c.click_mode, CLICK_MODE_TO_LABEL["background"]))
         self.var_weapon_hover_mode.set(WEAPON_HOVER_LABELS[c.effective_weapon_hover_mode])
         self.var_weapon_capture_mode.set(WEAPON_CAPTURE_LABELS[c.weapon_capture_mode])
@@ -621,6 +630,7 @@ class AutoTayLuyenApp:
         except Exception:
             c.max_clicks = 0
         c.weapon_change_timeout = weapon_change_timeout(self.var_weapon_change_timeout.get())
+        c.weapon_fast = bool(self.var_weapon_fast.get())
         c.click_mode = LABEL_TO_CLICK_MODE.get(self.var_click_mode.get(), "background")
         c.beep_on_match = bool(self.var_beep.get())
         c.save_match_screenshot = bool(self.var_save_ss.get())
@@ -1243,7 +1253,9 @@ class AutoTayLuyenApp:
             if quick_cursor is not None:
                 quick_cursor[1]()
             if wgc is not None:
+                started = time.perf_counter()
                 raw = wgc.grab(bounds, stop)
+                self._capture_s = getattr(self, "_capture_s", 0.0) + time.perf_counter() - started
             else:
                 self._check_weapon_view(hwnd, client, bounds)
                 try:
@@ -1583,6 +1595,8 @@ class AutoTayLuyenApp:
                                                 require_foreground=wgc is None)
                         if wgc is not None:
                             wgc.verify()
+                        if cfg.weapon_fast and not reading.issue:
+                            self._log_from_thread(f"{label} {compare_once(self, hwnd, reading)}")
                 if watch is not None:
                     watch.check()
                 done(reading, "", scan_target[2], scan_target[1])
@@ -1672,6 +1686,7 @@ class AutoTayLuyenApp:
         self._running = True
         self._stop_event = threading.Event()
         self._click_count = 0
+        self._fast_pending = None
         self._weapon_reading = None
         self.btn_start.configure(state=tk.DISABLED)
         self.btn_stop.configure(state=tk.NORMAL, bg="#c62f37")
@@ -1761,16 +1776,47 @@ class AutoTayLuyenApp:
             raise ValueError("WGC: tooltip đã mất hoặc thay đổi trước khi bấm tẩy. Hãy chạy lại Test đọc.")
         wgc.verify()
 
+    def _press_weapon_button(self, cfg: AppConfig, stop: threading.Event, hwnd: int, point) -> None:
+        if cfg.effective_weapon_hover_mode == "virtual":
+            # Chuột thật ở nút Tẩy Luyện khi bấm: game thấy chuột giả ở đó, hoặc chuột thật nếu click thật.
+            if cfg.click_mode == "background":
+                _client, fake = self._virtual_hover.point(hwnd, point)
+                self._post_weapon_run(stop, self._log, f"Rê ảo: chuyển chuột giả sang nút Tẩy Luyện, "
+                                      f"GetCursorPos trả={fake}.")
+            else:
+                self._virtual_hover.release()
+        reader = getattr(self, "_frida_weapon", None)
+        if reader is not None:
+            reader.mark(cursor_state(hwnd))  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
+        if cfg.click_mode == "background":
+            message = weapon_background_click(hwnd, *point)
+            if not message:
+                raise ValueError("Không gửi được thao tác tẩy luyện vào game.")
+            self._post_weapon_run(stop, self._log, f"Lần #{self._click_count + 1}: {message}")
+        else:
+            click_at(*point, mode=cfg.click_mode, hwnd=hwnd)
+
     def _auto_loop(self, cfg: AppConfig, target, stop: threading.Event, *, wgc=None) -> None:
+        steps = None
         try:
             hwnd, client, region, hover = target
             game_click = getattr(self, "_weapon_game_click", None)
             point = game_click or self._weapon_click_point(cfg, client, hover)
             if game_click:
                 self._post_weapon_run(stop, self._log, f"Nút Đúc lại Thần Khí theo game: {point} px, ô vũ khí {hover} px.")
+            if cfg.weapon_fast:
+                problem = fast_problem(cfg, game_click, wgc)
+                if not problem:
+                    FastRun(self, cfg, target, stop, wgc, point).run()
+                    return
+                self._post_weapon_run(stop, self._log, f"Không tẩy nhanh được: {problem}. Dùng cách thường.")
+            steps = StepTimer(self._log_from_thread, "cách thường")
             previous = None
             while not stop.is_set():
+                self._capture_s = 0.0
                 reading = self._scan_weapon(cfg, target, stop, previous, wgc=wgc)
+                steps.mark("rê và đọc bảng", {"chờ game hiện bảng": getattr(reading, "elapsed", 0.0),
+                                              "chụp ảnh": self._capture_s})
                 if reading is None or stop.is_set():
                     return
                 self._check_weapon_view(hwnd, client, region, require_foreground=wgc is None)
@@ -1792,8 +1838,10 @@ class AutoTayLuyenApp:
                 if cfg.max_clicks > 0 and self._click_count >= cfg.max_clicks:
                     self._post_weapon_run(stop, self.stop_auto, f"Đã đạt giới hạn {cfg.max_clicks} lần bấm.")
                     return
+                steps.mark("xét kết quả")
                 if previous is not None and stop.wait(cfg.delay_between_loops):
                     return
+                steps.mark("nghỉ vòng")
                 if wgc is None:
                     self._check_weapon_view(hwnd, client, region)
                 else:
@@ -1807,36 +1855,26 @@ class AutoTayLuyenApp:
                 # Hỏi lại game ngay trước khi bấm: bảng đóng, nút dời hoặc bị che thì không bấm.
                 if game_click and self._weapon_game_points(cfg, hwnd, client) != (point, hover):
                     raise ValueError("Bảng Đúc lại Thần Khí đã đóng hoặc đổi chỗ. Không bấm.")
+                steps.mark("kiểm lại trước khi bấm")
                 if stop.is_set():
                     return
-                if cfg.effective_weapon_hover_mode == "virtual":
-                    # Chuột thật ở nút Tẩy Luyện khi bấm: game thấy chuột giả ở đó, hoặc chuột thật nếu click thật.
-                    if cfg.click_mode == "background":
-                        _client, fake = self._virtual_hover.point(hwnd, point)
-                        self._post_weapon_run(stop, self._log, f"Rê ảo: chuyển chuột giả sang nút Tẩy Luyện, "
-                                              f"GetCursorPos trả={fake}.")
-                    else:
-                        self._virtual_hover.release()
-                reader = getattr(self, "_frida_weapon", None)
-                if reader is not None:
-                    reader.mark(cursor_state(hwnd))  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
-                if cfg.click_mode == "background":
-                    message = weapon_background_click(hwnd, *point)
-                    if not message:
-                        raise ValueError("Không gửi được thao tác tẩy luyện vào game.")
-                    self._post_weapon_run(stop, self._log, f"Lần #{self._click_count + 1}: {message}")
-                else:
-                    click_at(*point, mode=cfg.click_mode, hwnd=hwnd)
+                self._press_weapon_button(cfg, stop, hwnd, point)
                 self._click_count += 1
+                steps.mark("bấm")
+                steps.end_roll()
                 previous = reading
                 if stop.wait(cfg.delay_after_click):
                     return
+                steps.mark("chờ sau khi bấm")
         except WindowGeometryChanged:
             if stop.is_set():
                 return
             raise
         except Exception as exc:
             self._post_weapon_run(stop, self.stop_auto, f"Lỗi: {exc}")
+        finally:
+            if steps is not None:
+                steps.report()
 
     @staticmethod
     def _wait_weapon_window_settled(hwnd: int, stop: threading.Event) -> bool:
