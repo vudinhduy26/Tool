@@ -1,6 +1,6 @@
 # HƯỚNG DẪN SỬ DỤNG TOOL AUTO TIẾU NGẠO GIANG HỒ (TNGH)
 
-Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ tooltip qua hook **Frida chỉ đọc** (Túi B, Tứ Linh, Vũ Khí; RapidOCR chỉ còn dùng ở Túi B cho dòng 'Dùng', và ô số lượng khi mua nếu đã tắt Frida), **không sửa bộ nhớ game**, gồm 3 tính năng chính:
+Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ, số ngay trong game qua **Frida và bộ nhớ, chỉ đọc** (không dùng OCR), **không sửa bộ nhớ game**, gồm 3 tính năng chính:
 1. **Mua Thương Thành (`J`) & Lọc Túi `B`** (mua đồ theo hàng đợi, lọc OPT xanh + kỹ năng 12 môn phái, cất đồ ngon vào Túi Đế Vương, tự hủy đồ rác & sắp xếp).
 2. **Tẩy Luyện Tứ Linh (`Đúc lại Truyền Kỳ`)**: tự mở bảng Đúc lại, tẩy lần lượt cả **4 món Tứ Linh** với 4 bộ OPT riêng biệt, xong món này tự click phải đổi sang món tiếp theo.
 3. **Tẩy Luyện Vũ Khí**: tự bấm tẩy và dừng khi ra đủ dòng thuộc tính mong muốn.
@@ -12,14 +12,14 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 ## Bố cục và thao tác an toàn
 
 - Chọn PID trên thanh đầu. Nút chạy, dừng và trạng thái luôn hiện khi cuộn. Bấm **Xem chi tiết** để đọc hết thông báo dài.
-- Khi cửa sổ hẹp, dùng **Thiết lập**, **Hiệu chỉnh & thử** hoặc **OCR & nhật ký** để cuộn nhanh đến từng nhóm. Dấu **+** mở các mục tọa độ, thử thao tác và nâng cao.
+- Khi cửa sổ hẹp, dùng **Thiết lập**, **Hiệu chỉnh & thử** hoặc **Kết quả & nhật ký** để cuộn nhanh đến từng nhóm. Dấu **+** mở các mục tọa độ, thử thao tác và nâng cao.
 - Trong **Mua & lọc Túi B**, chọn **Tọa độ mua và thử nhập số lượng**. **Thử nhập SL • Không mua** chỉ thử nhập và đọc lại số lượng. **Mua thật…** hỏi xác nhận trước khi thực hiện giao dịch với món có dấu ▶.
 - **F7 chạy thật**, có thể hủy đồ và tự mua khi bật **Tự mua thật**. Hộp xác nhận ở nút mua thủ công không áp dụng cho F7. Kiểm tra PID, số lượng, điều kiện giữ đồ và tọa độ trước khi chạy. Dừng bằng F8 hoặc Esc.
 
 ## Nhiều màn hình, mỗi màn một mức Scale
 
 - Game không hỗ trợ DPI cao nên Windows phóng to cả cửa sổ game theo mức **Scale** (Display settings) của màn hình đang chứa game. Ví dụ màn chính 150%, màn phụ 100%: cùng một game nhưng trên màn phụ chữ tooltip nhỏ hơn 1,5 lần.
-- Tool đưa ảnh tooltip của cả 3 tab về đúng cỡ như khi game nằm trên **màn chính** trước khi tách dòng và OCR (hệ số = DPI màn chính / DPI màn chứa game). Tab Túi B đổi luôn **Rộng/Cao tooltip** và các lề cố định theo hệ số đó. Trên màn chính hệ số luôn là ×1.00, không đổi gì.
+- Tool đưa ảnh tooltip của cả 3 tab về đúng cỡ như khi game nằm trên **màn chính** trước khi xét tooltip đã hiện hay chưa (hệ số = DPI màn chính / DPI màn chứa game). Tab Túi B đổi luôn **Rộng/Cao tooltip** và các lề cố định theo hệ số đó. Trên màn chính hệ số luôn là ×1.00, không đổi gì.
 - Nhật ký có dòng `[DPI] màn chứa game=… DPI=… | màn chính DPI=… | game không hỗ trợ DPI, DPI cửa sổ=96 | client=… | hệ số chuẩn hóa tooltip=×…` và `ảnh tooltip W×H px → chuẩn hóa … px`. Nếu vẫn đọc sai, gửi lại các dòng này cùng mức Scale và độ phân giải của từng màn hình.
 - Tab Vũ Khí (F9): kéo game sang màn khác khi đang chạy thì tool không bấm theo tọa độ cũ, chờ game đứng yên 0,6 giây rồi đo lại và đọc lại từ đầu. Nếu khung game đổi kích thước (kể cả do màn kia khác DPI) thì tool dừng và báo chọn lại. Tab Túi B và Tứ Linh: khi chạy với chế độ Không chiếm chuột (WGC) hoặc khi Túi B đã khóa vị trí game, tool dừng và báo đổi vị trí; bấm chạy lại sau khi kéo xong.
 - Nên chọn vùng và điểm (Test đọc, lưới Túi B…) khi game đang ở **màn chính**.
@@ -28,14 +28,14 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 
 1. Dùng Windows 10 x64 từ build 19041 hoặc Windows 11 x64 có Internet. Giải nén đầy đủ vào thư mục có quyền ghi. Nếu dùng bản main cũ tại bac1c4e, chỉ cần thêm hai file mới `CaiDat.bat` và `ChayTool.bat` bên cạnh `app.py`.
 2. Nháy đúp **CaiDat.bat** bằng tài khoản thường. Tool ưu tiên Python 3.12 rồi 3.11 x64 có Tk và pip. Khi thiếu, tool tải Python 3.12.10 từ python.org, đối chiếu SHA-256 rồi cài cho tài khoản hiện tại, giữ nguyên PATH. Nếu Python 3.12 đã đăng ký nhưng hỏng, hãy dùng Modify/Repair trước.
-3. Chờ báo thành công sau khi cài ba nhóm thư viện trong `.venv-tngh`, kiểm tra pip, Frida, WGC và chạy thử OCR. Cho phép tải từ PyPI và ModelScope. Nếu lỗi DLL, kiểm tra Microsoft Visual C++ Redistributable x64. Có thể chạy lại bộ cài. Khi chuyển máy, bỏ qua thư mục `.venv-tngh` và cài lại.
+3. Chờ báo thành công sau khi cài ba nhóm thư viện trong `.venv-tngh`, kiểm tra pip, Frida và WGC. Cho phép tải từ PyPI. Nếu lỗi DLL, kiểm tra Microsoft Visual C++ Redistributable x64. Có thể chạy lại bộ cài. Khi chuyển máy, bỏ qua thư mục `.venv-tngh` và cài lại.
 4. Nháy đúp **ChayTool.bat** và đồng ý yêu cầu quyền quản trị khi muốn dùng tool. Với bản main cũ, các shortcut cũ vẫn gọi Python hệ thống. Mở game ở chế độ cửa sổ (khuyên dùng 1440×900 hoặc tỷ lệ 16:10).
 
 ### Cấu hình trên máy mới
 
 Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hiện có nếu muốn giữ thiết lập. Khi các tệp này vắng mặt, tool dùng mặc định và tạo lại từng tệp khi bạn lưu thiết lập tương ứng. Bạn cũng có thể sao chép các tệp `*.example.json` bên dưới và bỏ chữ `.example` trong tên.
 
-- [config.example.json](config.example.json) dùng mặc định cho tab Vũ Khí. Chọn lại cửa sổ, nút và vùng OCR trên máy mới.
+- [config.example.json](config.example.json) dùng mặc định cho tab Vũ Khí. Chọn lại cửa sổ, nút và vùng quét trên máy mới.
 - [bag_config.example.json](bag_config.example.json) dùng mặc định cho tab Túi B. Chọn lưới Túi B, các nút và vùng khác theo chế độ lọc bạn dùng.
 - [window_layout.example.json](window_layout.example.json) khởi tạo vị trí cửa sổ trống. Bấm **Lưu vị trí game** nếu cần lưu vị trí trên máy hiện tại.
 
@@ -43,9 +43,9 @@ Sao lưu các tệp `config.json`, `bag_config.json` và `window_layout.json` hi
 
 1. Giải nén `TNGH-Tool-<sha>.zip` vào thư mục có quyền ghi rồi mở `TNGH-Tool\TNGH-Tool.exe`. Tool tự xin quyền quản trị như **ChayTool.bat** để Frida gắn được game. Bản EXE giữ nguyên Frida, rê ảo, click ngầm và WGC.
 2. `config.json`, `bag_config.json`, `tu_linh_config.json`, `game_target.json`, `window_layout.json`, `logs\`, `matches\`, `templates\` và `crash.log` nằm cạnh `TNGH-Tool.exe`. Gói ZIP không chứa các tệp này nên giải nén bản mới đè lên thư mục cũ vẫn giữ cấu hình. Mẫu trống nằm trong `cau_hinh_mac_dinh\`. Muốn dùng cấu hình của bản Python, chép các tệp `*.json` và thư mục `templates` sang cạnh exe.
-3. `TNGH-Tool.exe --self-test` mở ba tab, nạp Frida, gắn thử vào `ping.exe` 32-bit, kiểm tra WGC và OCR ảnh tạo tại chỗ rồi ghi `self_test.txt`. Dòng cuối phải là `PASS`. Lệnh này không gắn vào game.
+3. `TNGH-Tool.exe --self-test` mở ba tab, nạp Frida, gắn thử vào `ping.exe` 32-bit, kiểm tra WGC, xác nhận gói không còn thư viện OCR rồi ghi `self_test.txt`. Dòng cuối phải là `PASS`. Lệnh này không gắn vào game.
 
-Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual Studio 2022 Build Tools (thư mục `Microsoft.VC143.CRT` x64): chạy `.\build_exe.ps1` ở gốc repo. Script tạo `.venv-exe` theo `exe\requirements.lock`, tải hai mô hình RapidOCR có kiểm SHA-256 và dựng PyInstaller onedir tại `.build-exe\dist\TNGH-Tool` cùng `.build-exe\TNGH-Tool-<sha>.zip`. Thêm `-Setup -Compiler '<đường dẫn ISCC.exe>'` để tạo `TNGH-Tool-Setup-<sha>.exe` cài cho tài khoản hiện tại, không cần quyền quản trị.
+Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual Studio 2022 Build Tools (thư mục `Microsoft.VC143.CRT` x64): chạy `.\build_exe.ps1` ở gốc repo. Script tạo `.venv-exe` theo `exe\requirements.lock` và dựng PyInstaller onedir tại `.build-exe\dist\TNGH-Tool` cùng `.build-exe\TNGH-Tool-<sha>.zip`. Thêm `-Setup -Compiler '<đường dẫn ISCC.exe>'` để tạo `TNGH-Tool-Setup-<sha>.exe` cài cho tài khoản hiện tại, không cần quyền quản trị.
 
 ---
 
@@ -106,7 +106,7 @@ Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual
 
 - Tích **`Không chiếm chuột (rê ảo + click ngầm + WGC)`** (mặc định tắt). Khi bật: rê ô bằng vị trí giả của hook + `WM_MOUSEMOVE`; click, chuột phải, kéo, lăn bằng `PostMessage` với vị trí giả trùng điểm thao tác; phím Enter/B/J và số lượng bằng `WM_KEYDOWN/WM_CHAR/WM_KEYUP`; mọi ảnh chụp bằng WGC theo HWND game. Tool không ẩn mình, không đưa game lên trước, bỏ **Tự nhường chuột**. Game bị thu nhỏ hoặc đóng thì tool dừng và báo rõ.
 - Thử từng bước trước khi chạy F7, mỗi nút chỉ làm đúng một việc rồi gỡ hook:
-  1. **`Rê ảo ô #1`**: rê ô #1, chụp, OCR. Xem dòng `chênh lệch=…, chữ xanh=… → tooltip ĐÃ hiện/đổi` và ảnh xem trước.
+  1. **`Rê ảo ô #1`**: rê ô #1, chụp, đọc chữ bằng Frida. Xem dòng `chênh lệch=…, chữ xanh=… → tooltip ĐÃ hiện/đổi` và ảnh xem trước.
   2. **`Thử sắp xếp ngầm`**: chỉ bấm nút Sắp xếp. Để trống xen vài ô đầu trước khi bấm để thấy `lưới Túi B ĐÃ đổi`.
   3. **`Thử chuyển ô`**: chuột phải ở dòng `Dùng` rồi chuyển món ở ô #1 sang ô trống đầu tiên của Túi Đế Vương. Xem `THÀNH CÔNG` hoặc cảnh báo.
   - `Test ô #1`, `Test lăn`, `Test căn B & J`, `Mua thật…` cũng chạy ngầm khi chế độ đang bật.
@@ -116,8 +116,9 @@ Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual
   - Chuột thật nằm trên cửa sổ game thì tool tạm không rê/đọc/hủy cho tới khi chuột rời đi, vì game nhận cả chuột thật.
   - Chuyển đồ ngon lỗi thì tool dừng khẩn cấp ngay, không bấm thử lại. Nếu game hiện hộp xác nhận Hủy, bấm **Hủy/Không**.
   - Bấm phím B/J hay kéo bảng không ăn thì tool dừng trước khi bấm vào lưới.
-- **Đọc ô SL bằng Frida (mặc định, khi bật `Đọc tooltip bằng Frida`)**: tool đọc thẳng chữ trong ô `Edt_InputNum` của hộp Mua thương thành, không OCR. Ô phải trống sau khi xóa, đúng SL sau khi gõ, và đúng lần nữa ngay trước khi bấm Mua. Đọc ra số khác, ô trống, mẫu cũ, hộp đóng/đổi hoặc mất Frida thì dừng, **không bấm Mua** và không chuyển sang OCR. Hiện chỉ hỗ trợ bản game TNGH_FREE đã đối chiếu; bản khác dừng trước khi click, muốn dùng OCR thì bỏ tick Frida. Log ghi `[SL Frida PID=…]` kèm các giá trị đọc được. Dòng `Nguyên Bảo` trong hộp Mua là tổng tiền của lần mua, không phải số dư.
-- **Mua khi đã tắt Frida, đọc SL bằng OCR (F7, `Mua thật…`, `Thử nhập SL • Không mua`)**: tool click món, click Ô Số lượng, **xóa sạch** giá trị cũ (kể cả số 1 game điền sẵn), đọc lại ô phải **trống**, rồi mới gõ SL, sau đó đọc lại **hai lần** và chỉ bấm Mua khi cả hai lần ô chỉ có đúng một số bằng SL. Xóa không được (game tự điền lại), đọc ra số khác (ví dụ `1100` khi SL 100), hai số, hoặc không đọc được số thì tool dừng, **không bấm Mua**. Chưa chọn Ô Số lượng thì tool không mua. Gõ phím số xong mà ô vẫn trống (game nhận phím nhưng không ra chữ số, thường do bộ gõ/ngôn ngữ bàn phím của game) thì tool chờ thêm, đọc lại, rồi chọn lại ô, xóa, xác nhận trống và gõ lại bằng ký tự; vẫn phải đọc đúng hai lần mới bấm Mua. Phím ngầm chỉ gửi `WM_KEYDOWN`/`WM_KEYUP` như bàn phím thật; game tự sinh ký tự (trước đây gửi thêm `WM_CHAR` nên mỗi số vào hai lần: `100` thành `1100`). F7 bấm Mua một lần mỗi đợt; nếu 15 giây chưa thấy đồ về thì dừng và báo, **không tự mua lại**. `Thử nhập SL • Không mua` làm đủ các bước trên trừ bấm Mua, để thử an toàn không tiêu tiền; xong hãy tự đóng hộp mua trong game.
+- **Đọc ô SL bằng Frida (F7, `Mua thật…`, `Thử nhập SL • Không mua`)**: tool đọc thẳng chữ trong ô `Edt_InputNum` của hộp Mua thương thành. Ô phải trống sau khi xóa, đúng SL sau khi gõ, và đúng lần nữa ngay trước khi bấm Mua. Đọc ra số khác, ô trống, mẫu cũ, hộp đóng/đổi hoặc mất Frida thì dừng, **không bấm Mua**. Chưa chọn Ô Số lượng thì tool không mua. Hiện chỉ hỗ trợ bản game TNGH_FREE đã đối chiếu; bản khác dừng trước khi click. Log ghi `[SL Frida PID=…]` kèm các giá trị đọc được. Dòng `Nguyên Bảo` trong hộp Mua là tổng tiền của lần mua, không phải số dư.
+- **Mua mỗi đợt một lần**: phím ngầm chỉ gửi `WM_KEYDOWN`/`WM_KEYUP` như bàn phím thật; game tự sinh ký tự. F7 bấm Mua một lần mỗi đợt; nếu 15 giây chưa thấy đồ về thì dừng và báo, **không tự mua lại**. `Thử nhập SL • Không mua` làm đủ các bước trên trừ bấm Mua, để thử an toàn không tiêu tiền; xong hãy tự đóng hộp mua trong game.
+- **Dòng `Dùng X/130` của Túi B**: số game đang vẽ phải khớp số ô có đồ đếm trong bộ nhớ túi. Hai số không khớp trong 2 giây, hoặc thiếu một số, thì F7 dừng, **không hủy và không mua**. Bản game lạ (tệp `xajh.exe` khác bản đã đối chiếu) cũng dừng như vậy.
   - Sắp xếp không ăn thì tool dừng như khi Túi B bị kẹt.
   - Game khựng/lag không vẽ frame mới thì tool chờ thêm tới khoảng 4 giây rồi chụp lại, quá lâu mới dừng. Game bị che kín hoặc thu nhỏ có thể ngừng vẽ: để game hiện ít nhất một phần trên màn hình.
   - Hook mất kết nối với game giữa chừng thì tool tự gắn lại (tối đa 2 lần mỗi lượt) rồi làm lại đúng thao tác đó; gắn lại không được thì dừng, không thao tác tiếp.
@@ -132,7 +133,7 @@ Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual
 
 ## 4. Hướng dẫn Tab 2: Tẩy Luyện Tứ Linh (`F5` / `F6`)
 
-> **Đọc bằng Frida (PR #18):** tab Tứ Linh và Vũ Khí đọc OPT và kỹ năng từ chuỗi chữ của game qua hook Frida chỉ đọc, không dùng OCR. Cần mở tool bằng quyền Admin. Đọc thiếu, ra kết quả cũ sau khi bấm, mất hook hoặc sai PID thì tool dừng, không bấm tiếp. Ảnh chụp vùng quét chỉ dùng để xác nhận tooltip đang hiện.
+> **Đọc bằng Frida (PR #18):** tab Tứ Linh và Vũ Khí đọc OPT và kỹ năng từ chuỗi chữ của game qua hook Frida chỉ đọc. Cần mở tool bằng quyền Admin. Đọc thiếu, ra kết quả cũ sau khi bấm, mất hook hoặc sai PID thì tool dừng, không bấm tiếp. Ảnh chụp vùng quét chỉ dùng để xác nhận tooltip đang hiện.
 
 Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `Cấp T.Bị` → `Truyền Kỳ` → `Đúc lại Truyền Kỳ` → tẩy lần lượt từng món Tứ Linh → xong món này tự click phải đổi sang món tiếp theo**.
 
@@ -216,8 +217,6 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
   - Chắc chắn bạn đã bấm **Yes** ở hộp thoại UAC (góc trên bên phải tool phải hiện xanh **`✔ Đang chạy quyền Admin`**).
 - **Báo "Frida không bắt được tooltip đủ dòng" hoặc "unable to allocate target memory":**
   - Mở tool bằng `run_tool_admin.bat` (cần quyền Admin). Nếu vẫn báo thiếu bộ nhớ, khởi động lại game rồi chạy lại. Tool luôn dừng, không hủy/tẩy/rèn khi đọc chưa chắc.
-- **Túi B đang đọc bằng OCR (đã bỏ tick Frida) mà tooltip hiện chậm:**
-  - Tăng **`Đợi tooltip(s)`** ở Túi B lên khoảng `0.6s – 1.1s`.
 - **Hủy đồ rác bằng `Nhấn Enter` không ăn ở một số bản game:**
   - Bấm **`Chọn điểm`** ở dòng **`Nút Xác nhận hủy:`** (Tab 1, Mục 2) rồi chấm thẳng vào nút **`✔ Xác nhận`** trên hộp thoại hỏi hủy — tool sẽ click trực tiếp vào nút đó.
 - **Đang chạy mà không dừng được:**

@@ -10,7 +10,7 @@ from win_input import get_physical_cursor_pos, get_virtual_screen_rect
 
 
 class ScreenOverlaySelector:
-    """Lớp phủ toàn màn hình giúp kéo chọn vùng quét OCR hoặc click chọn điểm nút Tẩy Luyện."""
+    """Lớp phủ toàn màn hình giúp kéo chọn vùng đọc hoặc click chọn điểm nút Tẩy Luyện."""
 
     def __init__(self, parent: tk.Misc, mode: str = "region", *, prompt: str | None = None) -> None:
         self.parent = parent

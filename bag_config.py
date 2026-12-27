@@ -168,7 +168,7 @@ class BagFilterConfig:
     scroll_notches: int = 7
     scroll_pages: int = 4
 
-    # Tooltip OCR (mặc định 240x460 chỉ lấy đúng khung 1 của vật phẩm, tránh dính khung Thuộc tính bộ bên cạnh)
+    # Vùng ảnh tooltip (mặc định 240x460 chỉ lấy đúng khung 1 của vật phẩm, tránh dính khung Thuộc tính bộ bên cạnh)
     tooltip_mode: str = "right"  # "left" | "right" | "fixed"
     tooltip_width: int = 240
     tooltip_height: int = 460
@@ -216,20 +216,15 @@ class BagFilterConfig:
     no_mouse_click_style_version: int = 2
     target_window_title: str = ""
 
-    # Tốc độ & OCR (tối ưu tốc độ cao: ~0.22s/OCR + bỏ qua ô trống tức thì)
+    # Tốc độ
     hover_delay: float = 0.35
     action_delay: float = 0.12
     # Hủy theo tín hiệu game (fast_destroy.py). Tắt = tốc độ cũ, chờ cố định theo action_delay.
     fast_destroy: bool = True
     # Lọc loạt (loc_loat.py, đang thử nên mặc định tắt): đọc OPT cả lưới từ bộ nhớ rồi mới cất và hủy. Cần fast_destroy.
     batch_filter: bool = False
-    upscale_factor: float = 1.8
-    invert_image: bool = True
-    fast_skill_first: bool = True
-    # Đọc tooltip Túi B bằng hook Frida chỉ đọc (mặc định). F7 KHÔNG dùng OCR thay thế: Frida lỗi/không chắc thì dừng.
-    # Tắt = đọc bằng OCR như bản cũ (chủ tự chọn).
-    frida_text_mode: bool = True
-    # Đọc 'Dùng X/130' của Túi B bằng bộ đếm Frida (chỉ đọc, kiểm chứng với OCR trước khi tin). Tắt = chỉ OCR.
+    # Bộ đếm 'Dùng X/130' theo từng khung hình (chỉ đọc, kiểm chứng trước khi tin). Tắt = mỗi lần cần thì đọc thẳng từ giao
+    # diện và bộ nhớ túi, chậm hơn khi chờ số ổn định.
     frida_usage_counter: bool = True
     # Thử nghiệm, mặc định tắt: lấy vị trí nút Mua, ô Túi B, nút Hủy, Sắp xếp từ giao diện game thay cho vị trí đã lưu.
     # Khi bật, không xác minh được là dừng, KHÔNG quay về vị trí đã lưu.
@@ -237,13 +232,8 @@ class BagFilterConfig:
     # Cỡ khung game (theo game, không phụ thuộc DPI) lúc chọn từng chỗ. Cấu hình cũ không có thì không kiểm được.
     picked_sizes: dict = field(default_factory=dict)
     keep_layout_bag: str = ""  # Túi Đế Vương để cất đồ: Win_InventoryExtra1 hoặc Win_InventoryExtra2
-    # 1: lựa chọn Frida/OCR do người dùng lưu. Cấu hình cũ (không có số này) được chuyển sang Frida.
-    tooltip_reader_version: int = 1
-    # Chỉ dùng khi Chỉ quét thử: chạy thêm OCR để so với Frida và ghi log (chậm như OCR).
-    frida_text_compare: bool = True
-    # Chỉ quét thử: rê từng ô, đọc Frida + OCR, ghi quyết định DỰ KIẾN; không hủy, không chuyển, không mua.
+    # Chỉ quét thử: rê từng ô, đọc bằng Frida, ghi quyết định DỰ KIẾN; không hủy, không chuyển, không mua.
     scan_only: bool = False
-    only_green_opts: bool = True  # Chỉ đọc dòng OPT xanh lá ngẫu nhiên + dòng Kỹ năng (bỏ qua dòng mặc định màu trắng/xanh dương)
     ignore_diacritics: bool = True
     min_matched_rules: int = 3
     beep_on_match: bool = True
@@ -371,18 +361,11 @@ class BagFilterConfig:
             action_delay=max(0.08, float(raw.get("action_delay", 0.25))),
             fast_destroy=bool(raw.get("fast_destroy", True)),
             batch_filter=bool(raw.get("batch_filter", False)),
-            upscale_factor=min(4.0, max(1.0, float(raw.get("upscale_factor", 2.0)))),
-            invert_image=bool(raw.get("invert_image", True)),
-            fast_skill_first=bool(raw.get("fast_skill_first", True)),
-            frida_text_mode=(bool(raw.get("frida_text_mode", True)) if raw.get("tooltip_reader_version") == 1
-                             else True),
             frida_layout_mode=raw.get("frida_layout_mode") is True,
             picked_sizes={k: size for k, v in (raw.get("picked_sizes") or {}).items() if (size := _size(v))},
             keep_layout_bag=str(raw.get("keep_layout_bag", "")),
-            frida_text_compare=bool(raw.get("frida_text_compare", True)),
             frida_usage_counter=bool(raw.get("frida_usage_counter", True)),
             scan_only=bool(raw.get("scan_only", False)) or SCAN_ONLY_FORCED,
-            only_green_opts=bool(raw.get("only_green_opts", True)),
             ignore_diacritics=bool(raw.get("ignore_diacritics", True)),
             min_matched_rules=max(1, int(raw.get("min_matched_rules", 3))),
             beep_on_match=bool(raw.get("beep_on_match", True)),

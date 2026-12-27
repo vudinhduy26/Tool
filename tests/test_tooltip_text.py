@@ -88,19 +88,6 @@ class ParseBagTooltipTests(unittest.TestCase):
         self.assertIsNone(tt.parse_bag_tooltip(records))
 
 
-class CompareTests(unittest.TestCase):
-    def test_ignores_accents_and_spaces(self):
-        ocr = ["Luc Dao + 206", "Nội Lực + 442", "Sinh Luc+111", "Ngoai Cong + 255", "[Hoa Son]Huu Phong+3"]
-        self.assertEqual(tt.compare_lines(OPTS + [SKILL], ocr), (5, 5, []))
-
-    def test_reports_differences(self):
-        ocr = ["Luc Dao + 208"] + OPTS[1:] + ["[Hoa Son]Bat Phuong+3"]
-        matched, total, diffs = tt.compare_lines(OPTS + [SKILL], ocr)
-        self.assertEqual((matched, total), (3, 5))
-        self.assertEqual(diffs, ["Lực Đạo +206", SKILL])
-        self.assertIn("khớp 3/5 dòng", tt.describe_comparison(OPTS + [SKILL], ocr))
-
-
 class FakeApi:
     def __init__(self, records=()):
         self.records = list(records)
@@ -179,59 +166,29 @@ class ReaderTests(unittest.TestCase):
         self.assertFalse(reader.attached)
 
 
-def make_tab(records, ocr_lines, compare=True):
+def make_tab(records):
     tab = BagFilterTab.__new__(BagFilterTab)
-    tab.config = BagFilterConfig(frida_text_mode=True, frida_text_compare=compare, sect_filter_enabled=True,
-                                 selected_sects=["Hoa Sơn"], rules=[StatRule(name="Lực Đạo", min_value=200)],
-                                 min_matched_rules=1)
+    tab.config = BagFilterConfig(sect_filter_enabled=True, selected_sects=["Hoa Sơn"], min_matched_rules=1,
+                                 rules=[StatRule(name="Lực Đạo", min_value=200)])
     tab._frida_text_active = True
     tab._text_reader = Mock()
     tab._text_reader.take.return_value = {"records": records, "dropped": 0}
-    tab._read_bag_tooltip = Mock(return_value=(ocr_lines, "dự phòng"))
-    tab._dump_frida_text = Mock()
-    tab._log_from_thread = Mock()
     return tab
 
 
 class ReadTooltipTextTests(unittest.TestCase):
     def test_real_game_description_keeps_good_item(self):
-        tab = make_tab([rec(GAME_DESC)], [], compare=False)
-        lines, mode = tab._read_tooltip_text(None, "[Ô #1]")
+        tab = make_tab([rec(GAME_DESC)])
+        lines, mode = tab._read_tooltip_text()
         self.assertEqual((lines, mode), (GAME_LINES, tt.HOOK_SOURCE_LABEL))
         tab.config.sect_min_level = 2
         tab.config.sect_skills = {"Hoa Sơn": ""}  # Mặc định chỉ nhận Hữu Phong; món dò được là Tiêu Sử.
         self.assertTrue(tab._evaluate_tooltip_lines(lines).is_match)
 
-    def test_uses_frida_lines_when_they_agree_with_ocr(self):
-        tab = make_tab([rec(line) for line in OPTS + [SKILL]], OPTS + [SKILL])
-        lines, mode = tab._read_tooltip_text(None, "[Ô #1]")
-        self.assertEqual(lines, OPTS + [SKILL])
-        self.assertEqual(mode, "Frida text, OCR khớp 5/5 dòng")
-
-    def test_without_compare_skips_ocr(self):
-        tab = make_tab([rec(line) for line in OPTS + [SKILL]], [], compare=False)
-        self.assertEqual(tab._read_tooltip_text(None, "[Ô #1]"), (OPTS + [SKILL], tt.HOOK_SOURCE_LABEL))
-        tab._read_bag_tooltip.assert_not_called()
-
-    def test_falls_back_to_ocr_when_nothing_captured(self):
-        tab = make_tab([rec("Kênh Thế Giới")], OPTS + [SKILL], compare=False)
-        self.assertEqual(tab._read_tooltip_text(None, "[Ô #1]"), (OPTS + [SKILL], "dự phòng"))
-        self.assertIn("dùng OCR", tab._log_from_thread.call_args.args[0])
-
-    def test_disagreement_keeps_the_item(self):
-        bad_skill = "[Hoa Sơn] Hữu Phong +1"  # Dưới cấp 3 tối thiểu → Frida nói hủy, OCR nói giữ.
-        tab = make_tab([rec(line) for line in OPTS + [bad_skill]], OPTS + [SKILL])
-        tab.config.sect_min_level = 3
-        lines, mode = tab._read_tooltip_text(None, "[Ô #1]")
-        self.assertEqual(lines, OPTS + [SKILL])
-        self.assertIn("giữ", mode)
-        self.assertTrue(tab._evaluate_tooltip_lines(lines).is_match)
-        self.assertIn("GIỮ cho an toàn", tab._log_from_thread.call_args.args[0])
-
-    def test_inactive_hook_reads_ocr(self):
-        tab = make_tab([], OPTS + [SKILL])
-        tab._frida_text_active = False
-        self.assertEqual(tab._read_tooltip_text(None, "[Ô #1]"), (OPTS + [SKILL], "dự phòng"))
+    def test_missing_lines_raise_with_a_reason_instead_of_guessing(self):
+        for records in ([], [rec("Kênh Thế Giới")], [rec(line) for line in OPTS[:3] + [SKILL]]):
+            with self.assertRaisesRegex(ValueError, r"chưa nhận ra tooltip của món \(.+\)"):
+                make_tab(records)._read_tooltip_text()
 
 
 if __name__ == "__main__":

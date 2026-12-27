@@ -297,7 +297,7 @@ class FastDestroyTests(unittest.TestCase):
         self.assertTrue(BagFilterConfig().fast_destroy)
         tab = bft.BagFilterTab.__new__(bft.BagFilterTab)
         tab._layout = tab._cursorless = object()
-        good = dict(no_mouse_mode=True, frida_text_mode=True, frida_layout_mode=True, destroy_order="item_then_btn")
+        good = dict(no_mouse_mode=True, frida_layout_mode=True, destroy_order="item_then_btn")
         for change, ok in (({}, True), ({"fast_destroy": False}, False), ({"no_mouse_mode": False}, False),
                            ({"frida_layout_mode": False}, False), ({"destroy_order": "btn_then_item"}, False),
                            ({"destroy_press_enter": False}, False), ({"destroy_confirm_point": (0.1, 0.1)}, False)):

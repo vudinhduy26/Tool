@@ -35,8 +35,7 @@ class Game:
         self.scene = forge()
         if case == "thiếu ngay":
             self.material = [0, 10]
-        self.frida_text = case not in ("không đọc được nguyên liệu", "chủ xác nhận", "chủ xác nhận thiếu", "chỉ OCR")
-        self.ocr_text = case in ("chỉ OCR",)
+        self.frida_text = case not in ("không đọc được nguyên liệu", "chủ xác nhận", "chủ xác nhận thiếu")
 
     def click(self, _hwnd, x, y):
         self.clicks.append((x, y))
@@ -130,11 +129,6 @@ def main(case, folder):
     ui._scan_weapon, ui._confirm_weapon_wgc = scan, lambda *_a: None
     app_module.VirtualHoverHook = lambda *_a, **_kw: Mock(point=lambda _h, p: (p, p))
 
-    class Ocr:
-        ensure_loaded = lambda self: None
-        recognize_image = lambda self, *_a, **_kw: (["{}/{}".format(*game.material)] if game.ocr_text else [], None, 0)
-
-    app_module.VietnameseOCREngine = Ocr
     thu_that.AFTER_CLICK_S, thu_that.PAUSE_S = 0.02, 0.0
     thu_that.listen_for_stop = lambda guard: setattr(game, "guard", guard) or (lambda: None)
     args = ["--thu", "vu-khi", "--pid", "778" if case == "sai PID" else "777", "--nhan-vat", "Nhên", "--cau-hinh", str(source)]

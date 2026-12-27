@@ -55,7 +55,7 @@ class Bag:
 def run(bag, *, keep_mode="leave", reads=None, max_batches=1):
     tab = Mock()
     c = tab.config = BagFilterConfig(
-        frida_text_mode=True, bag_grid_region=(0, 0, 200, 280), sort_btn_point=(300, 300), page_mode="sort",
+        bag_grid_region=(0, 0, 200, 280), sort_btn_point=(300, 300), page_mode="sort",
         auto_buy_enabled=True, buy_qty_value=100, max_batches=max_batches, hover_delay=0, keep_move_mode=keep_mode,
         sect_filter_enabled=True, selected_sects=["Hoa Sơn"], sect_skills={"Hoa Sơn": "Hữu Phong"}, sect_min_level=3,
         rules=[StatRule(name="Lực Đạo", min_value=200, required=True)], min_matched_rules=1, save_match_screenshot=False, beep_on_match=False)
@@ -70,18 +70,17 @@ def run(bag, *, keep_mode="leave", reads=None, max_batches=1):
         return tab._stop_event.is_set.return_value
 
     tab._stop_event.wait.side_effect = wait
-    tab._yield_if_user_active.return_value = tab._sleep_with_yield.return_value = False
+    tab._yield_if_user_active.return_value = False
     tab.root.after.side_effect = lambda delay, callback, *args: callback(*args)
     tab._reg.side_effect = tab._pt.side_effect = lambda point: point
     tab._game_geometry.return_value = (None, None)
     tab._grab_region.return_value = Image.new("RGB", (1, 1))
     tab._px.side_effect = round
     tab._count_filled_visible_slots.side_effect = lambda *args: bag.visible_empty().count(False)
-    tab._read_bag_usage.side_effect = lambda reg: (bag.used(), CAP)
+    tab._read_bag_usage.side_effect = lambda: (bag.used(), CAP)
     tab._frida_text_active = True
     tab._frida_text_session.return_value = nullcontext()
     tab._frida_guard_problem.return_value = None
-    tab._read_bag_tooltip.side_effect = AssertionError("không được dùng OCR")
     tab._random_opt_indices = BagFilterTab._random_opt_indices
     tab._check_sect_skill_match.side_effect = lambda lines: BagFilterTab._check_sect_skill_match(tab, lines)
     tab._evaluate_tooltip_lines.side_effect = lambda lines: BagFilterTab._evaluate_tooltip_lines(tab, lines)

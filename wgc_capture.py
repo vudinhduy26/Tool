@@ -130,7 +130,7 @@ class WgcWindowCapture:
         self._content = self._surface = None
 
     def verify(self) -> None:
-        message = f"WGC: HWND={self.hwnd} đã đóng hoặc đổi vị trí, kích thước hay DPI. Hãy chạy lại Test OCR."
+        message = f"WGC: HWND={self.hwnd} đã đóng hoặc đổi vị trí, kích thước hay DPI. Hãy chạy lại nút thử."
         if self._closed.is_set():
             raise WgcCaptureError(message)
         if _geometry(self.hwnd) != self.geometry:
@@ -239,7 +239,7 @@ class WgcWindowCapture:
             if not _usable_frame(timestamp, newer_than, time.perf_counter_ns()):
                 continue
             if max(high for _, high in image.getextrema()) <= 8:
-                problem = _Transient("WGC: vùng chụp đen hoặc gần đen. Kiểm tra game và vùng OCR.")
+                problem = _Transient("WGC: vùng chụp đen hoặc gần đen. Kiểm tra game và vùng đọc.")
                 continue
             self._last_timestamp = timestamp
             return image
@@ -277,7 +277,7 @@ def open_wgc_window(hwnd: int, client: Rect | None = None):
         resources.callback(set_dpi_context, previous_context)
         geometry = _geometry(hwnd)
         if client is not None and not _matches_client(hwnd, client, geometry.client):
-            raise WgcCaptureError("WGC: khung client đã đổi hoặc tọa độ OCR không cùng tỷ lệ DPI.")
+            raise WgcCaptureError("WGC: khung client đã đổi hoặc tọa độ vùng đọc không cùng tỷ lệ DPI.")
         init_apartment(ApartmentType.MULTI_THREADED)
         resources.callback(uninit_apartment)
         if not GraphicsCaptureSession.is_supported():

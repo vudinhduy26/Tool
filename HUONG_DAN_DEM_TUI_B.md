@@ -37,7 +37,7 @@ Bấm Ctrl+C (hoặc đóng cửa sổ) để dừng. Frida tự gỡ khỏi gam
 Gửi file `logs\dem_tui_b_<giờ>.jsonl`, ảnh chụp dòng "Dùng" của game ở từng bước, và giờ thực hiện từng bước.
 
 ## Trong F7 (tool chính, sau khi PR được merge)
-- **Kiểm chứng trước khi tin:** lúc bắt đầu, F7 tự dò nguồn `%d/%d`. Nó chỉ tin bộ đếm khi đúng **một** nguồn chỉ vẽ đúng số mà OCR "Dùng X/130" đọc được, trước và sau lúc dò. Khi đó log ghi `Bộ đếm Frida: đã kiểm chứng nguồn Túi B ...`.
-- **Không tin được thì dùng OCR như cũ:** khi không khớp, nhiều nguồn cùng số, hoặc không đọc được OCR, log ghi `chưa kiểm chứng ...; dùng OCR`.
+- **Kiểm chứng trước khi tin:** lúc bắt đầu, F7 tự dò nguồn `%d/%d`. Nó chỉ tin bộ đếm khi đúng **một** nguồn chỉ vẽ đúng số của dòng "Dùng X/130" đọc thẳng từ game (chữ game đang vẽ khớp số ô có đồ trong bộ nhớ túi), trước và sau lúc dò. Khi đó log ghi `Bộ đếm Frida: đã kiểm chứng nguồn Túi B ...`.
+- **Không tin được thì không dùng bộ đếm:** khi không khớp hoặc nhiều nguồn cùng số, log ghi `chưa kiểm chứng ...; đọc thẳng từ game` và F7 dùng số đọc thẳng. Không đọc thẳng được thì F7 dừng, không hủy, không mua.
 - **Mất số giữa chừng thì dừng:** sau khi đã tin bộ đếm, nếu số ngừng được vẽ (túi đóng, game thu nhỏ, sai PID), F7 dừng an toàn, không dùng số cũ, không mua và không hủy.
 - **Tắt bộ đếm:** đặt `"frida_usage_counter": false` trong `bag_config.json`.

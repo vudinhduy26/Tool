@@ -97,11 +97,11 @@ if (!(Test-Path "$venv\Scripts\pythonw.exe")) { throw 'Thiếu pythonw.exe trong
 Run-Checked 'Môi trường không cô lập.' @('-I','-c','import sys;sys.exit(sys.prefix == sys.base_prefix)')
 Run-Checked 'Không cài đủ thư viện. Kiểm tra Internet, dung lượng và lỗi pip ở trên.' @('-I','-m','pip','--isolated','install','--disable-pip-version-check','--prefer-binary','-r','requirements.txt','-r','requirements-hook.txt','-r','requirements-wgc.txt')
 Run-Checked 'Thư viện bị xung đột.' @('-I','-m','pip','check')
-Write-Host 'Kiểm tra ba tab, Frida, WGC và tải mô hình OCR...'
+Write-Host 'Kiểm tra ba tab, Frida và WGC...'
 $check = @"
 import sys
 sys.path.insert(0, '.')
-import app, cv2, frida, onnxruntime, win32ui, win32event
+import app, cv2, frida, win32ui, win32event
 from winrt.runtime import ApartmentType, init_apartment, uninit_apartment
 from winrt.windows.foundation import AsyncStatus
 from winrt.windows.graphics.capture import Direct3D11CaptureFramePool, GraphicsCaptureSession
@@ -116,13 +116,6 @@ for name in ('bag','shop','forge'):
         image.verify()
 if not app.weapon_skill_catalog():
     raise ValueError('weapon_skills.json')
-import numpy as np
-ocr = app.VietnameseOCREngine()
-ocr.ensure_loaded()
-sample = np.full((80, 320, 3), 255, dtype=np.uint8)
-cv2.putText(sample, 'TNGH 123', (15,55), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0,0,0), 3)
-ocr._engine(sample, use_det=True, use_cls=False, use_rec=False)
-ocr._engine.recognize_txt([sample])
 "@
-Run-Checked 'Kiểm tra thất bại. Kiểm tra mạng tải OCR và Microsoft Visual C++ Redistributable x64 nếu lỗi DLL.' @('-I','-c',$check)
+Run-Checked 'Kiểm tra thất bại. Kiểm tra Microsoft Visual C++ Redistributable x64 nếu lỗi DLL.' @('-I','-c',$check)
 Write-Host 'Cài đặt thành công. Nháy đúp ChayTool.bat để mở tool.' -ForegroundColor Green

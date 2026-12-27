@@ -23,9 +23,9 @@ class InterfaceTests(unittest.TestCase):
         for model in (app.AppConfig, BagFilterConfig, TuLinhConfig, app.GameTarget):
             mocks.enter_context(patch.object(model, "load", return_value=model()))
             mocks.enter_context(patch.object(model, "save", side_effect=AssertionError("unexpected write")))
-        for name in ("_start_hotkey_listener", "_warmup_ocr_async", "_refresh_windows"):
+        for name in ("_start_hotkey_listener", "_refresh_windows"):
             mocks.enter_context(patch.object(app.AutoTayLuyenApp, name))
-        for name in ("set_default_game_target", "VietnameseOCREngine", "load_game_window_rect",
+        for name in ("set_default_game_target", "load_game_window_rect",
                      "is_admin", "find_window_by_title"):
             mocks.enter_context(patch.object(app, name, return_value=None))
         self.root = tk.Tk()

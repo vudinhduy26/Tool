@@ -42,20 +42,10 @@ def _install_defaults(app_dir: Path) -> None:
             shutil.copy2(f, dest / f.name)
 
 
-def _block_model_download() -> None:
-    from rapidocr.utils.download_file import DownloadFile
-
-    def missing_model(*args, **kwargs):
-        raise RuntimeError("Thiếu mô hình OCR trong _internal. Hãy giải nén lại bản EXE.")
-
-    DownloadFile._make_http_request = staticmethod(missing_model)
-
-
 def _self_test(app, root, ui, report) -> None:
+    import importlib.util
     import json
     import socket
-
-    from PIL import Image, ImageDraw, ImageFont
 
     def offline(*args):
         raise RuntimeError("Unexpected network access")
@@ -108,12 +98,10 @@ def _self_test(app, root, ui, report) -> None:
     import weapon_skill_catalog
     assert weapon_skill_catalog.CATALOG_PATH.exists()
 
-    ui.ocr.ensure_loaded()
-    img = Image.new("RGB", (420, 90), "white")
-    ImageDraw.Draw(img).text((15, 10), "TEST 123", font=ImageFont.truetype("arial.ttf", 46), fill="black")
-    result = ui.ocr._engine(img)
-    print("ocr", result.txts, file=report)
-    assert "123" in " ".join(result.txts)
+    # Bản không còn OCR: thư viện của nó không được lọt vào gói.
+    left = [name for name in ("rapidocr", "onnxruntime", "shapely", "pyclipper") if importlib.util.find_spec(name)]
+    print("ocr", left or "không có trong gói", file=report)
+    assert not left, left
     print("PASS", file=report)
 
 
@@ -140,7 +128,6 @@ def main() -> None:
 
     os.chdir(app.APP_DIR)
     _install_defaults(app.APP_DIR)
-    _block_model_download()
     app._setup_crash_logging()
     app.enable_dpi_awareness()
     if CHECK_READ or TRIAL and not SELF_TEST:
@@ -154,7 +141,6 @@ def main() -> None:
         os._exit(code)  # Luồng nền còn lại không được giữ tiến trình.
     if SELF_TEST:
         app.AutoTayLuyenApp._start_hotkey_listener = lambda self: None
-        app.AutoTayLuyenApp._warmup_ocr_async = lambda self: None
     root = app.tk.Tk()
     ui = app.AutoTayLuyenApp(root)
     if not SELF_TEST:

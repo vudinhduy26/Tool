@@ -14,9 +14,11 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from bag_config import BagFilterConfig, compute_grid_centers
-from bag_counter import BagCounter, parse_pair, pick_source
+from bag_counter import USAGE_WAIT_S, BagCounter, BagUsage, parse_pair, pick_source
 from bag_filter_tab import BagFilterTab
+from bag_memory import Unreadable
 from config import StatRule
+from layout_source import StopProbe
 from test_bag_frida_filter import GOOD, LOW_SKILL
 from tooltip_text import AGENT_SOURCE, TooltipTextReader, parse_bag_tooltip
 
@@ -44,7 +46,7 @@ class GameBag:
         self.hidden_counted = []      # Thời điểm hết đếm của món đã biến mất khỏi lưới nhưng 'Dùng' còn tính.
         self.count_lag = {}           # idx -> số giây 'Dùng' còn tính sau khi món biến mất khỏi lưới.
         self.count_freeze_at = None   # Game ngừng vẽ số (đơ) từ lúc này.
-        self.ocr_offset = 0           # OCR đọc lệch.
+        self.direct_offset = 0        # Số đọc thẳng lệch bộ đếm.
 
     def advance(self, seconds):
         self.now += seconds
@@ -169,11 +171,11 @@ class FakeAgent:
 
 
 def run(bag, *, keep_mode="leave", reads=None, max_batches=1, agent=None, guard=lambda: None, buy_items=None,
-        counter_on=True, pending=None, page_mode="sort"):
+        counter_on=True, pending=None, page_mode="sort", direct=lambda real: real):
     tab = Mock()
     tab._wait_hidden = False  # Không có bộ tìm khung.
     c = tab.config = BagFilterConfig(
-        frida_text_mode=True, frida_usage_counter=counter_on, bag_grid_region=(0, 0, 200, 280),
+        frida_usage_counter=counter_on, bag_grid_region=(0, 0, 200, 280),
         sort_btn_point=(300, 300), page_mode=page_mode, scroll_pages=1, auto_buy_enabled=True, buy_qty_value=100,
         max_batches=max_batches, hover_delay=0, keep_move_mode=keep_mode, no_mouse_mode=True,
         auto_arrange_windows=False, sect_filter_enabled=True, selected_sects=["Hoa Sơn"],
@@ -193,7 +195,7 @@ def run(bag, *, keep_mode="leave", reads=None, max_batches=1, agent=None, guard=
         return tab._stop_event.is_set.return_value
 
     tab._stop_event.wait.side_effect = wait
-    tab._yield_if_user_active.return_value = tab._sleep_with_yield.return_value = False
+    tab._yield_if_user_active.return_value = False
     tab._cursorless_session.return_value = nullcontext()
     tab._real_cursor_on_game.return_value = False
 
@@ -212,16 +214,16 @@ def run(bag, *, keep_mode="leave", reads=None, max_batches=1, agent=None, guard=
     tab._px.side_effect = round
     tab._count_filled_visible_slots.side_effect = lambda *args: bag.visible_empty().count(False)
 
-    def ocr(reg):
-        ev.append(("ocr_usage", bag.now))
-        return (bag.used() + bag.ocr_offset, CAP) if bag.open else None
+    def direct_usage():
+        ev.append(("direct_usage", bag.now))
+        return direct((bag.used() + bag.direct_offset, CAP)) if bag.open else None
 
-    tab._read_bag_usage.side_effect = ocr
+    tab._read_bag_usage.side_effect = direct_usage
+    tab._usage_problem = "lý do giả"
     tab._frida_text_active = True
     tab._frida_text_session.return_value = nullcontext()
     tab._text_hook.return_value = agent
     tab._frida_guard_problem.side_effect = lambda: guard()
-    tab._read_bag_tooltip.side_effect = AssertionError("không được dùng OCR tooltip")
     tab._random_opt_indices = BagFilterTab._random_opt_indices
     tab._check_sect_skill_match.side_effect = lambda lines: BagFilterTab._check_sect_skill_match(tab, lines)
     tab._evaluate_tooltip_lines.side_effect = lambda lines: BagFilterTab._evaluate_tooltip_lines(tab, lines)
@@ -295,27 +297,109 @@ def kinds(bag, *names):
     return [e for e in bag.events if e[0] in names]
 
 
+class BagUsageTests(unittest.TestCase):
+    """Chữ trên giao diện và bộ nhớ túi phải ra cùng một số, nếu không thì không có số nào."""
+
+    def read(self, labels, counts):
+        labels, counts, clock = list(labels), list(counts), {"now": 0.0}
+        step = lambda values: values.pop(0) if len(values) > 1 else values[0]  # noqa: E731
+
+        def usage(_dialog):
+            if isinstance(found := step(counts), Exception):
+                raise found
+            return found
+
+        def wait(seconds):
+            clock["now"] += seconds
+            return False
+
+        snap = Mock()
+        snap.label.side_effect = lambda kind, name: step(labels) if (kind, name) == ("bag", "Txt_BagNum") else ""
+        with patch("bag_counter.time.monotonic", lambda: clock["now"]):
+            found = BagUsage(Mock(snapshot=lambda: snap), Mock(usage=usage)).read(wait)
+        return found, clock["now"]
+
+    def test_two_sources_that_agree_give_the_number_at_once(self):
+        self.assertEqual(self.read(["0/130"], [(0, 130)]), (((0, 130), ""), 0.0))
+
+    def test_a_late_label_is_waited_for(self):
+        (found, why), took = self.read(["12/130", "12/130", "13/130"], [(13, 130)])
+        self.assertEqual((found, why), ((13, 130), ""))
+        self.assertGreater(took, 0)
+
+    def test_no_number_when_a_source_is_missing_or_they_never_agree(self):
+        for label, count, text in (("12/130", (13, 130), "giao diện ghi 12/130 mà bộ nhớ túi đếm 13/130"), ("", (0, 130), "dòng 'Dùng'"),
+                                   ("0/130", Unreadable("không đọc được"), "bộ nhớ túi: không đọc được"),
+                                   ("13/100", (13, 130), "13/100"), ("abc", (0, 130), "'abc'")):
+            with self.subTest(label=label, count=count):
+                (found, why), took = self.read([label], [count])
+                self.assertIsNone(found)
+                self.assertIn(text, why)
+                self.assertGreaterEqual(took, USAGE_WAIT_S)
+
+    def test_stop_ends_the_wait_and_a_closed_bag_is_an_error(self):
+        snap = Mock()
+        snap.label.return_value = ""
+        usage = BagUsage(Mock(snapshot=lambda: snap), Mock(usage=lambda _d: (0, 130)))
+        self.assertIsNone(usage.read(lambda _s: True)[0])
+        snap.dialog.side_effect = StopProbe("Túi B chưa mở")
+        with self.assertRaises(StopProbe):
+            usage.read(lambda _s: False)
+
+
+class ReadBagUsageTests(unittest.TestCase):
+    def tab(self):
+        tab = BagFilterTab.__new__(BagFilterTab)
+        tab._log_from_thread, tab._boards, tab._stop_event = Mock(), Mock(), Mock()
+        tab._stop_event.is_set.return_value = False
+        return tab
+
+    def test_every_failure_gives_none_with_a_reason(self):
+        tab = self.tab()
+        tab._boards = None
+        self.assertIsNone(tab._read_bag_usage())
+        self.assertIn("chưa mở được", tab._usage_problem)
+        tab = self.tab()
+        with patch("bag_filter_tab.BagUsage.open", side_effect=Unreadable("bản game chưa đối chiếu.")):
+            self.assertIsNone(tab._read_bag_usage())
+        self.assertEqual(tab._usage_problem, "bản game chưa đối chiếu")
+        tab._usage = Mock()
+        tab._usage.read.side_effect = StopProbe("Túi B chưa mở")
+        self.assertIsNone(tab._read_bag_usage())
+        self.assertIn("Túi B chưa mở", tab._log_from_thread.call_args.args[0])
+
+    def test_reader_is_opened_once_and_closed_with_the_session(self):
+        tab, usage = self.tab(), Mock()
+        usage.read.return_value = ((5, 130), "")
+        with patch("bag_filter_tab.BagUsage.open", return_value=usage) as opened:
+            self.assertEqual([tab._read_bag_usage() for _ in range(3)], [(5, 130)] * 3)
+        opened.assert_called_once_with(tab._boards)
+        tab._close_usage()
+        tab._close_usage()
+        usage.close.assert_called_once_with()
+
+
 class PickSourceTests(unittest.TestCase):
     def src(self, addr, *values, n=40):
         return {"ra": "xajh.exe+" + addr, "addr": addr, "out": values[-1], "n": n, "values": {v: n for v in values}}
 
-    def test_only_the_source_matching_ocr_is_trusted(self):
+    def test_only_the_source_matching_the_direct_reading_is_trusted(self):
         found, why = pick_source([self.src(BAG_B, "13/130"), self.src(DE_VUONG, "0/100", "9/100")], (13, 130))
         self.assertEqual(found["addr"], BAG_B)
         self.assertEqual(why, "")
 
     def test_rejects_unverifiable_sources(self):
         cases = {
-            "OCR không đọc được": ([self.src(BAG_B, "13/130")], None),
-            "không khớp OCR (nguồn khác/ô SL mua)": ([self.src(BAG_B, "100/130")], (13, 130)),
+            "không đọc thẳng được": ([self.src(BAG_B, "13/130")], None),
+            "không khớp số đọc thẳng (nguồn khác/ô SL mua)": ([self.src(BAG_B, "100/130")], (13, 130)),
             "một chỗ gọi vẽ nhiều số cùng sức chứa": ([self.src(BAG_B, "13/130", "12/130")], (13, 130)),
             "hai nguồn cùng số": ([self.src(BAG_B, "13/130"), self.src(DE_VUONG, "13/130")], (13, 130)),
             "vẽ quá ít lần (túi vừa đóng)": ([self.src(BAG_B, "13/130", n=1)], (13, 130)),
             "không có nguồn": ([], (0, 130)),
         }
-        for name, (sources, ocr) in cases.items():
+        for name, (sources, direct) in cases.items():
             with self.subTest(name):
-                found, why = pick_source(sources, ocr)
+                found, why = pick_source(sources, direct)
                 self.assertIsNone(found)
                 self.assertTrue(why)
 
@@ -340,7 +424,7 @@ class BagCounterTests(unittest.TestCase):
             return False
         counter = BagCounter(agent, logs.append, wait)
         with patch("bag_counter.time.monotonic", lambda: bag.now):
-            counter.verify(lambda: (bag.used() + bag.ocr_offset, CAP) if bag.open else None)
+            counter.verify(lambda: (bag.used() + bag.direct_offset, CAP) if bag.open else None)
         return counter, logs, agent
 
     def read(self, counter, bag):
@@ -370,9 +454,9 @@ class BagCounterTests(unittest.TestCase):
         bag.advance(2.0)
         self.assertIsNone(self.read(counter, bag))
 
-    def test_not_trusted_when_ocr_disagrees_or_agent_missing(self):
+    def test_not_trusted_when_the_direct_reading_disagrees_or_agent_missing(self):
         bag = GameBag([LOW_SKILL] * 13)
-        bag.ocr_offset = 1
+        bag.direct_offset = 1
         counter, logs, _agent = self.make(bag)
         self.assertFalse(counter.verified)
         self.assertIn("chưa kiểm chứng", logs[-1])
@@ -502,8 +586,8 @@ class F7CounterTests(unittest.TestCase):
                 summary = [line for line in logs if "| Quét" in line]
                 self.assertEqual([s.split("Dùng: ")[1].split(" |")[0] for s in summary],
                                  ["100/130 → 65/130", "65/130 → 30/130", "30/130 → 0/130"])
-                # OCR 'Dùng' chỉ dùng để kiểm chứng (đọc trước/sau lúc dò), không đọc lại mỗi lượt.
-                self.assertLessEqual(len(kinds(bag, "ocr_usage")), 3)
+                # Số đọc thẳng chỉ dùng để kiểm chứng (đọc trước/sau lúc dò), không đọc lại mỗi lượt.
+                self.assertLessEqual(len(kinds(bag, "direct_usage")), 3)
 
     def test_last_7_pending_with_kept_items_between_any_sort_behaviour(self):
         for mode in ("stay", "top", "end"):
@@ -607,7 +691,7 @@ class F7CounterTests(unittest.TestCase):
         self.assertEqual(kinds(bag, "buy"), [])
         self.assertIn("không còn số mới", reason)
 
-    def test_unverified_counter_falls_back_to_ocr(self):
+    def test_unverified_counter_uses_the_direct_reading(self):
         bag = GameBag([LOW_SKILL] * 40)
         agent = FakeAgent(bag, extra=[(DE_VUONG, lambda: f"{bag.used()}/{CAP}")])  # Hai nguồn cùng số → không tin.
         reason, logs, _tab = run(bag, agent=agent)
@@ -729,6 +813,21 @@ class F7CounterTests(unittest.TestCase):
         self.assertEqual(len(kinds(bag, "buy")), 1)
         self.assertEqual(kinds(bag, "read", "sort"), [])
 
+    def test_direct_reading_must_agree_with_the_counter_right_before_buying(self):
+        for wrong in ((1, CAP), None):
+            with self.subTest(direct=wrong):
+                bag = GameBag([])
+                seen = []
+
+                def direct(real, seen=seen, wrong=wrong):  # Hai lần đầu là lúc kiểm chứng bộ đếm, sau đó tới bước trước khi mua.
+                    seen.append(real)
+                    return real if len(seen) <= 2 else wrong
+                reason, logs, tab = run(bag, max_batches=0, direct=direct)
+                self.assertTrue(any("đã kiểm chứng nguồn Túi B" in line for line in logs))
+                self.assertEqual(kinds(bag, "buy", "destroy", "sort"), [])
+                self.assertIn("KHÔNG mua", reason)
+                self.assertIn("Trước khi mua", reason)
+
     def test_13_25_empty_bag_with_two_de_vuong_bags_buys(self):
         # Lỗi 13:25: Túi B 0/130, hai Túi Đế Vương 9/100 và 0/100 → phải kiểm chứng, đọc được 0 và mua bình thường.
         bag = GameBag([])
@@ -759,7 +858,7 @@ class F7CounterTests(unittest.TestCase):
         bag.sort = sort_then_gap
         agent = FakeAgent(bag)
         reason, logs, _tab = run(bag, agent=agent)
-        self.assertTrue(any("kiểm chứng lại nguồn với OCR (còn 1 lần)" in line for line in logs))
+        self.assertTrue(any("kiểm chứng lại nguồn (còn 1 lần)" in line for line in logs))
         self.assertIn("Đã hoàn thành 1 đợt", reason)
         self.assertEqual(kinds(bag, "double_destroy", "read_pending", "buy"), [])
 

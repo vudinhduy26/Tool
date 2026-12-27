@@ -1,4 +1,4 @@
-"""Đọc chữ tooltip bằng Frida (thử nghiệm): ghi lại chuỗi Lua game tạo khi tooltip hiện, thay cho OCR.
+"""Đọc chữ tooltip bằng Frida (thử nghiệm): ghi lại chuỗi Lua game tạo khi tooltip hiện.
 
 Game (engine Angelica) vẽ chữ bằng Direct3D + font FreeType riêng (FTDriver3.dll), không qua DrawText/TextOut
 của Windows. Mô tả món đồ được dựng bằng script Lua 5.1 (UTF-8): 4 dòng OPT ghép bằng toán tử '..', chỉ số
@@ -7,12 +7,11 @@ năng và từng con số, không thấy dòng OPT; MultiByteToWideChar chỉ th
 (hàm Lua tạo mọi chuỗi, kể cả kết quả '..' và string.format), tìm theo chữ ký byte ở luaV_concat.
 
 Hook chỉ ĐỌC (không sửa bộ nhớ, không đổi kết quả), chỉ gắn trong lúc tool rê một ô (arm → take) và tự gỡ sau
-ARM_TTL_MS. Không bắt được tooltip hợp lệ thì tool dùng OCR như cũ.
+ARM_TTL_MS. Không bắt được tooltip hợp lệ thì tool dừng, không đoán.
 """
 from __future__ import annotations
 
 import atexit
-import json
 import re
 import threading
 import unicodedata
@@ -88,7 +87,7 @@ function onEnter(args) {
 // Giao diện túi (mã C++) ghép số ô bằng _vswprintf(buf, L"%%d/%%d", va_list) của msvcr80 MỖI KHUNG HÌNH khi cửa sổ
 // đang vẽ (bản dò 22/12: "13/130" tại xajh.exe+0x98c55, Túi Đế Vương "0/100" tại chỗ gọi khác). Hai số đọc thẳng từ
 // va_list ngay lúc vào hàm: không cần onLeave, không sửa gì. Chỉ gắn khi tool hỏi và tự gỡ sau ttl không hỏi.
-// Nguồn (chỗ gọi) phải được Python đối chiếu với 'Dùng' OCR trước khi tin.
+// Nguồn (chỗ gọi) phải được Python đối chiếu với 'Dùng' của BagUsage trước khi tin.
 const CRT = Process.findModuleByName('msvcr80.dll');
 let VSWP = null;
 try { if (CRT) VSWP = CRT.getExportByName('_vswprintf'); } catch (e) {}
@@ -420,32 +419,6 @@ def _norm(line: str) -> str:
     return re.sub(r"[^0-9a-z%+\[\]]", "", text)
 
 
-def compare_lines(frida: list[str], ocr: list[str]) -> tuple[int, int, list[str]]:
-    """So từng dòng Frida với dòng OCR gần giống nhất (bỏ dấu, bỏ khoảng trắng).
-
-    Trả (số dòng khớp, số dòng Frida, mô tả các dòng khác).
-    """
-    pool = [_norm(line) for line in ocr]
-    matched = 0
-    diffs = []
-    for line in frida:
-        key = _norm(line)
-        if key in pool:
-            pool.remove(key)
-            matched += 1
-        else:
-            diffs.append(line)
-    return matched, len(frida), diffs
-
-
-def describe_comparison(frida: list[str], ocr: list[str]) -> str:
-    matched, total, diffs = compare_lines(frida, ocr)
-    text = f"khớp {matched}/{total} dòng"
-    if diffs:
-        text += "; Frida khác OCR: " + " ; ".join(diffs)
-    return text
-
-
 # ---------------- Phiên hook trong game ----------------
 
 class TooltipTextReader:
@@ -505,7 +478,7 @@ class TooltipTextReader:
             self._close_session(session, script, watcher)
             raise VirtualHoverError(
                 f"Gắn Frida text vào {self._describe(pid)} thất bại: {type(exc).__name__}: {exc}."
-                f"{attach_hint(exc)} Dùng OCR."
+                f"{attach_hint(exc)}"
             ) from exc
         with self._lock:
             self._session, self._script, self._pid, self._watcher = session, script, pid, watcher
@@ -601,12 +574,5 @@ class TooltipTextReader:
                 return
             pid = self._pid
             self._session = self._script = self._pid = None
-        self._log(f"Frida text: mất kết nối với PID={pid} ({reason}); dùng OCR.")
+        self._log(f"Frida text: mất kết nối với PID={pid} ({reason}).")
 
-
-def dump_line(slot: str, capture: dict, frida_lines: Optional[list[str]], ocr_lines: Optional[list[str]]) -> str:
-    """Một dòng JSONL để chẩn đoán: chuỗi thô (kèm hàm, format, địa chỉ gọi) + kết quả phân tích + OCR."""
-    # Chỉ chuỗi tooltip; chat và chuỗi giao diện khác chỉ được đếm.
-    return json.dumps({"slot": slot, "dropped": capture.get("dropped", 0), "error": capture.get("error"),
-                       "records": records_for_log(capture.get("records") or []), "frida": frida_lines, "ocr": ocr_lines},
-                      ensure_ascii=False)

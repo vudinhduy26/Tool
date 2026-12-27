@@ -28,13 +28,13 @@ SLOTS = compute_grid_centers(REG, 7, 5)
 class Bag:
     """Túi giả đúng hành vi thật: Hủy → món mờ đi, bản sao vào ô trống đầu tiên, tất cả tự mất sau `life` giây."""
 
-    def __init__(self, items, *, life=5.0, moves=True, frida=True, mode="click", delay=0.0):
+    def __init__(self, items, *, life=5.0, moves=True, mode="click", delay=0.0):
         self.cells = [("món", item) for item in items] + [None] * (130 - len(items))
         self.now, self.life, self.delay, self.events, self.logs = 0.0, life, delay, [], []
         self.queue = []
         tab = self.tab = Mock()
         tab.config = BagFilterConfig(
-            frida_text_mode=frida, bag_grid_region=REG, sort_btn_point=(300, 300), keep_grid_region=(300, 0, 100, 100),
+            bag_grid_region=REG, sort_btn_point=(300, 300), keep_grid_region=(300, 0, 100, 100),
             page_mode="sort", auto_buy_enabled=False, hover_delay=0, keep_move_mode=mode, sect_filter_enabled=True,
             selected_sects=["Hoa Sơn"], sect_skills={"Hoa Sơn": "Hữu Phong"}, sect_min_level=3, min_matched_rules=1,
             rules=[StatRule(name="Lực Đạo", min_value=200, required=True)], save_match_screenshot=False, beep_on_match=False)
@@ -43,7 +43,7 @@ class Bag:
         tab._stop_event.is_set.side_effect = lambda: self.stopped
         tab._stop_event.set.side_effect = lambda: setattr(self, "stopped", True)
         tab._stop_event.wait.side_effect = self.wait
-        tab._yield_if_user_active.return_value = tab._sleep_with_yield.return_value = False
+        tab._yield_if_user_active.return_value = False
         tab._wait_real_cursor_off_game.return_value = tab._real_cursor_on_game.return_value = False
         tab.root.after.side_effect = lambda delay, callback, *args: callback(*args)
         tab._log.side_effect = lambda text, *a: self.logs.append(text)
@@ -52,7 +52,7 @@ class Bag:
         tab._px.side_effect = round
         tab._grab_region.side_effect = self.picture
         tab._grab_tooltip.side_effect = lambda reg: Image.new("RGB", (4, 4))
-        tab._read_bag_usage.side_effect = lambda reg: (sum(c is not None for c in self.tick()), 130)
+        tab._read_bag_usage.side_effect = lambda: (sum(c is not None for c in self.tick()), 130)
         tab._frida_text_active = True
         tab._frida_text_session.return_value = nullcontext()
         tab._frida_guard_problem.return_value = None
@@ -61,7 +61,6 @@ class Bag:
                      "_check_sect_skill_match", "_evaluate_tooltip_lines"):
             getattr(tab, name).side_effect = lambda *a, _f=getattr(Tab, name), **k: _f(tab, *a, **k)
         tab._frida_read_slot.side_effect = self.read
-        tab._read_bag_tooltip.side_effect = self.read_ocr
         tab._perform_destroy_slot.side_effect = self.destroy
         tab._handle_good_item.side_effect = self.move
         tab._do_click.side_effect = self.sort
@@ -101,10 +100,6 @@ class Bag:
         if cell is None:
             return {**base, "lines": None, "confirmed": False, "empty": suspect_empty}
         return {**base, "lines": parse_bag_tooltip([{"out": cell[1]}]), "empty": False, "being_destroyed": cell[0] == "tạm"}
-
-    def read_ocr(self, image):
-        x, y = self.tab._do_move.call_args.args
-        return self.read(SLOTS.index((x, y)), x, y, None)["lines"], "full"
 
     def destroy(self, x, y):
         self.now += 0.7
@@ -154,12 +149,11 @@ class TemporaryCellTests(unittest.TestCase):
         self.assertFalse([c for c in bag.tick() if c and c[0] == "món"])
 
     def test_filter_never_touches_the_temporary_cell(self):
-        for frida in (True, False):
-            for mode in ("click", "leave"):
-                for delay in (0.0, 1.5, 4.0):
-                    for count in (1, 5, 34, 60):
-                        with self.subTest(frida=frida, mode=mode, delay=delay, count=count):
-                            self.check(Bag([LOW_SKILL] * count, frida=frida, mode=mode, delay=delay), count)
+        for mode in ("click", "leave"):
+            for delay in (0.0, 1.5, 4.0):
+                for count in (1, 5, 34, 60):
+                    with self.subTest(mode=mode, delay=delay, count=count):
+                        self.check(Bag([LOW_SKILL] * count, mode=mode, delay=delay), count)
 
     def test_good_items_are_moved_while_temporary_cells_come_and_go(self):
         self.check(Bag([LOW_SKILL, LOW_SKILL, GOOD, LOW_SKILL, GOOD, LOW_SKILL]), 4, 2)
@@ -180,12 +174,10 @@ class TemporaryCellTests(unittest.TestCase):
         self.assertNotIn("tạm", bag.acted("hủy") + bag.acted("chuyển"))
 
     def test_cell_that_never_goes_stops_without_a_click_on_it(self):
-        for frida, text in ((True, "chưa tự mất"), (False, "vẫn là ô tạm")):
-            with self.subTest(frida=frida):
-                bag = Bag([LOW_SKILL], frida=frida)
-                bag.cells[1] = ("tạm", GOOD, 1e9)
-                self.assertIn(text, bag.run())
-                self.assertNotIn("tạm", bag.acted("hủy") + bag.acted("chuyển"))
+        bag = Bag([LOW_SKILL])
+        bag.cells[1] = ("tạm", GOOD, 1e9)
+        self.assertIn("chưa tự mất", bag.run())
+        self.assertNotIn("tạm", bag.acted("hủy") + bag.acted("chuyển"))
 
     def test_quick_clear_only_destroys_what_was_there_before(self):
         bag = Bag([GOOD] + [LOW_SKILL] * 9)

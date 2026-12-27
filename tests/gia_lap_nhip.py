@@ -610,7 +610,7 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
     tab.config.save = lambda *_a: None
     tab.root = Mock()
     tab.root.after.side_effect = lambda _ms, call, *args: call(*args)
-    tab.ocr, tab.game_target = Mock(), None
+    tab.game_target = None
     for name in ("lbl_stats", "lbl_status", "lbl_preview", "txt_ocr", "var_keep_idx"):
         setattr(tab, name, Mock())
     tab._running, tab._stop_event, tab._destroy_mode_active = True, Stop(clock), False
@@ -641,7 +641,7 @@ def play(items, *, fast=True, delays=None, faults=(), stale=0.0, keep="click", s
     tab._game_geometry = lambda: (1, CLIENT)
     tab._dpi_scale = lambda: 1.0
     tab._refresh_shop_items_list = lambda: None
-    tab._read_bag_usage = lambda _region: (clock.sleep(0.15), (game.used, 130))[1]
+    tab._read_bag_usage = lambda: (clock.sleep(0.15), (game.used, 130))[1]
     tab._real_cursor_on_game = lambda: False
     tab._ensure_bag_and_shop_positioned = lambda **_kw: None
     game.images = []

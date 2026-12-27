@@ -128,7 +128,7 @@ class InputRoutingTests(unittest.TestCase):
 
     def test_capture_clips_to_client_and_never_falls_back_to_screen(self):
         tab = make_tab()
-        tab.ocr = Mock()
+        screen = self.enterContext(patch("tu_linh_tab.capture_region"))
         tab._wgc.grab.return_value = DARK
         tab._capture((900, 600, 400, 460))  # Vùng tự tính cạnh ô món lòi ra ngoài client.
         self.assertEqual(tab._wgc.grab.call_args.args[0], (900, 600, 200, 250))
@@ -137,7 +137,7 @@ class InputRoutingTests(unittest.TestCase):
         tab._cursorless = None
         with self.assertRaisesRegex(ValueError, "chỉ chụp bằng WGC"):
             tab._capture((200, 200, 50, 50))
-        tab.ocr.capture_region.assert_not_called()
+        screen.assert_not_called()
 
     def test_no_mouse_mode_never_yields(self):
         tab = make_tab()
@@ -155,8 +155,6 @@ class ScanTooltipTests(unittest.TestCase):
         tab._real_cursor_on_game = Mock(return_value=False)
         tab._capture = Mock(side_effect=list(images))
         tab._crop_green_opt_panel1 = Mock(side_effect=lambda img: (img, green))
-        tab.ocr = Mock()
-        tab.ocr.recognize_image.return_value = (["Ngoại Công +20"], None, 0)
         return tab, TuLinhItemProfile(slot_point=(400, 300))
 
 class AutoLoopTests(unittest.TestCase):
@@ -167,7 +165,6 @@ class AutoLoopTests(unittest.TestCase):
         cfg.profiles["thanh_long"] = TuLinhItemProfile(rules=[StatRule(name="Ngoại Công")], min_matched_rules=1,
                                                        slot_point=(400, 300))
         tab = make_tab(cfg, cursorless=False)
-        tab.ocr = Mock()
         order = []
         tab._snap_game = Mock(side_effect=lambda: order.append("snap") or False)
         tab._cursorless_session = Mock(side_effect=lambda label: order.append(("session", label)) or nullcontext())

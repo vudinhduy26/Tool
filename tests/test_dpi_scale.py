@@ -10,7 +10,6 @@ from PIL import Image, ImageDraw
 from app import AutoTayLuyenApp
 from bag_config import BagFilterConfig
 from bag_filter_tab import BagFilterTab
-from bag_tooltip import tooltip_regions
 from config import AppConfig
 from dpi_scale import (
     GameDpi, compute_tooltip_scale, describe_game_dpi, describe_tooltip_image, measure_game_dpi,
@@ -146,19 +145,9 @@ class BagScaleTests(unittest.TestCase):
         region = tab._compute_tooltip_region(-300, 400)
         image = tab._grab_tooltip(region)
         self.assertEqual(image.size, (360, 460))
-        skill, stats = tooltip_regions(image, "left")
-        expected_skill, expected_stats = tooltip_regions(bag_tooltip(), "left")
-        self.assertLessEqual(abs(stats.height - expected_stats.height), 2)
-        self.assertLessEqual(abs(skill.height - expected_skill.height), 2)
         logs = [entry.args[0] for entry in tab._log_from_thread.call_args_list]
         self.assertTrue(any("[Túi B] [DPI]" in line for line in logs))
         self.assertTrue(any("→ chuẩn hóa 360x460 px (×1.50)" in line for line in logs))
-
-    def test_small_monitor_tooltip_loses_layout_without_normalizing(self):
-        # Ở 100% khoảng cách dòng dưới ngưỡng 12 px của bộ tách dòng; sau chuẩn hóa thì đọc lại được.
-        small = bag_tooltip(1 / 2.0)
-        self.assertIsNone(tooltip_regions(small, "left"))
-        self.assertIsNotNone(tooltip_regions(scale_image(small, 2.0), "left"))
 
     def test_primary_monitor_unchanged(self):
         tab = self.make_tab(1.0)
@@ -176,7 +165,6 @@ class WeaponScaleTests(unittest.TestCase):
         self.app.root.after.side_effect = lambda delay, callback, *args: callback(*args)
         self.app._log = Mock()
         self.app._check_weapon_view = Mock()
-        self.app.ocr = Mock()
         # Game 1054x600 trên màn phụ 100%: client và vùng quét bằng 2/3 so với khi ở màn chính 150%.
         self.target = (123, (-1094, 210, 1054, 600), (-900, 300, 160, 134), (-950, 400))
 

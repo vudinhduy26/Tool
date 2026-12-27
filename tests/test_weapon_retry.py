@@ -1,9 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
-
-from PIL import Image, ImageDraw
+from unittest.mock import Mock
 
 from app import AutoTayLuyenApp
 from config import AppConfig, StatRule, WeaponSkillFilter
@@ -34,68 +32,12 @@ class WeaponRetryTests(unittest.TestCase):
         self.app._check_weapon_view = Mock()
         self.app._on_match_found = Mock()
         self.app.root = Mock()
-        self.app.ocr = Mock()
         self.clock = FakeClock()
         self.clicks = []
         self.reads = []
         self.target = (123, (0, 0, 600, 400), (10, 10, 120, 120), (20, 20))
         self.cfg = AppConfig(click_point=(200, 200), weapon_use_opts=False,
                              weapon_skill_filter=WeaponSkillFilter(True, "Hoa Sơn", "Hữu Phong", 3))
-
-    def run_simulation(self, level_at, *, recognize_level=None, blur=False):
-        images = {}
-        for level, width in ((2, 70), (3, 95), (4, 108)):
-            frame = Image.new("RGB", (120, 120), "#142a48")
-            draw = ImageDraw.Draw(frame)
-            for y in range(12, 87, 15):
-                draw.rectangle((20, y, 80, y + 5), fill="#22e022")
-            draw.rectangle((20, 87, width, 92), fill="#22e022")
-            images[level] = frame
-
-        def current_level():
-            if not self.clicks:
-                return 2
-            return level_at(len(self.clicks), self.clock.now - self.clicks[-1])
-
-        def recognize(image, **_kwargs):
-            level = current_level()
-            self.reads.append((len(self.clicks), self.clock.now, level))
-            if recognize_level is not None:
-                level = recognize_level(level)
-            lines = ["Lực Đạo +1", "Căn Cốt +2", "Thể Phách +3", "Ngoại Công +4", "Sinh Lực +5",
-                     f"[Hoa Sơn] Hữu Phong +{level}"]
-            if blur:
-                lines[1] = "Nội Lue + ?"
-            return lines, image, 0.0
-
-        def click(_hwnd, _x, _y):
-            self.clicks.append(self.clock.now)
-            return True
-
-        def capture(bounds):
-            image = images[current_level()]
-            if blur and bounds[2:] != image.size:
-                scene = Image.new("RGB", bounds[2:], "#142a48")
-                scene.paste(image, (10, 10))
-                return scene
-            return image
-
-        self.app.ocr.capture_region.side_effect = capture
-        self.app.ocr.recognize_image.side_effect = recognize
-        with (
-            patch("weapon_scan.monotonic", self.clock.monotonic),
-            patch("app.send_weapon_hover", return_value=(123, (20, 20))),
-            patch("app.weapon_background_click", side_effect=click),
-            patch("app.click_at") as real_click,
-            patch("app.move_to") as cursor,
-        ):
-            self.app._auto_loop(self.cfg, self.target, self.clock)
-        real_click.assert_not_called()
-        cursor.assert_not_called()
-
-    def stop_reason(self):
-        self.assertEqual(self.app._post_weapon_run.call_args.args[1], self.app.stop_auto)
-        return self.app._post_weapon_run.call_args.args[2]
 
     def test_split_value_and_wrong_skill(self):
         self.assertTrue(is_complete_opt("Nội Lue + 27 10"))

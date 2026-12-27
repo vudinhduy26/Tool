@@ -1,4 +1,4 @@
-"""Quét thử bằng Frida độc lập: chờ theo tín hiệu, chống chuỗi trễ/dở dang, không bao giờ gọi OCR."""
+"""Quét thử bằng Frida độc lập: chờ theo tín hiệu, chống chuỗi trễ/dở dang, không hủy, không mua."""
 import json
 import tempfile
 import threading
@@ -76,7 +76,7 @@ class FakeGame:
 
 def make_tab(game, **config):
     tab = BagFilterTab.__new__(BagFilterTab)
-    tab.config = BagFilterConfig(scan_only=True, frida_text_mode=True, frida_text_compare=False,
+    tab.config = BagFilterConfig(scan_only=True,
                                  bag_grid_region=GRID, tooltip_mode="left", sect_filter_enabled=True,
                                  selected_sects=["Hoa Sơn"], sect_min_level=3,
                                  rules=[StatRule(name="Lực Đạo", min_value=200)], min_matched_rules=1,
@@ -94,9 +94,7 @@ def make_tab(game, **config):
     tab._text_reader = Mock()
     tab._text_reader.arm.side_effect = game.arm
     tab._text_reader.take.side_effect = game.take
-    tab.ocr = Mock()
-    tab._read_bag_tooltip = Mock(side_effect=AssertionError("Frida độc lập không được gọi OCR"))
-    tab._read_bag_usage = Mock(side_effect=AssertionError("Frida độc lập không được đọc 'Dùng' bằng OCR"))
+    tab._read_bag_usage = Mock(side_effect=AssertionError("Quét thử không cần đọc 'Dùng'"))
     for name in ("_do_click", "_do_drag", "_do_press_vk", "_perform_destroy_slot", "_handle_good_item"):
         setattr(tab, name, Mock(side_effect=AssertionError(f"{name} bị gọi khi quét thử")))
     return tab
@@ -122,14 +120,13 @@ class SlotTests(unittest.TestCase):
         tab = make_tab(game)
         return tab, tab._scan_one_slot_frida(idx, *SLOTS[idx], GRID, suspect_empty=suspect, previous=previous)
 
-    def test_reads_full_tooltip_after_partial_one_without_ocr(self):
+    def test_reads_full_tooltip_after_partial_one(self):
         game = FakeGame({0: ITEM_A})
         tab, row = self.slot(game, 0)
         self.assertEqual(row["frida"][-1], "[Hoa Sơn]Tiêu Sử+2")
         self.assertEqual(len(row["frida"]), 5)
         self.assertEqual((row["action"], row["reason"], row["retries"]), ("HỦY", "chỉ Frida", 0))
         self.assertGreaterEqual(game.polls, 3)  # Đã đợi qua phần dở dang tới khi đủ.
-        tab.ocr.assert_not_called()
         self.assertIn("OPT: Khí hải + 172", tab._log_from_thread.call_args.args[0])
 
     def test_good_item_is_kept(self):
@@ -221,7 +218,7 @@ class LoopTests(unittest.TestCase):
             rows = [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines()] if report else []
         return tab, rows, tab.stop_auto.call_args.args[0]
 
-    def test_full_bag_scans_35_unique_slots_including_6_without_ocr(self):
+    def test_full_bag_scans_35_unique_slots_including_6(self):
         items = {i: (ITEM_A if i % 2 else ITEM_B) for i in range(35)}
         items[12] = items[13] = GOOD  # Hai món trùng chỉ số liền nhau.
         empty_map = [False] * 35
@@ -234,8 +231,6 @@ class LoopTests(unittest.TestCase):
         self.assertIn("ô trống 0", reason)
         self.assertIn("cả lượt", reason)
         self.assertIn("Không hủy/mua/chuyển món nào", reason)
-        tab.ocr.assert_not_called()
-        tab._read_bag_tooltip.assert_not_called()
         tab._read_bag_usage.assert_not_called()
         for row in rows:
             for key in ("wait_ms", "confirm_ms", "retries", "slot_ms", "attempts"):
@@ -248,18 +243,15 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(tab._empty_count, 5)
 
     def test_without_frida_it_does_not_scan(self):
-        game = FakeGame({0: ITEM_A})
-        tab = make_tab(game)
-        tab._frida_text_active = False
+        tab = make_tab(FakeGame({0: ITEM_A}))
+        tab._text_reader.attach.side_effect = RuntimeError("bị chặn")
         tab.root = Mock()
         tab.root.after.side_effect = lambda delay, callback, *args: callback(*args)
         tab.stop_auto = Mock()
-        tab._frida_text_session = Mock(return_value=Mock(__enter__=Mock(), __exit__=Mock(return_value=False)))
-        with patch("bag_filter_tab.enable_thread_dpi_awareness"):
+        with patch("bag_filter_tab.enable_thread_dpi_awareness"), patch("bag_filter_tab.frida_problem", return_value=""):
             BagFilterTab._frida_only_loop(tab)
-        self.assertIn("KHÔNG quét", tab.stop_auto.call_args.args[0])
+        self.assertIn("không gắn được vào game", tab.stop_auto.call_args.args[0])
         tab._do_move.assert_not_called()
-        tab.ocr.assert_not_called()
 
 
 if __name__ == "__main__":

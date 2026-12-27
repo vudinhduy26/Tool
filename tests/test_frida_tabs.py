@@ -297,15 +297,14 @@ class WeaponHoverTests(unittest.TestCase):
         app._virtual_hover.hover.return_value = "rê ảo"
         app._check_weapon_view = Mock()
         app._post_weapon_run = Mock()
-        app.ocr = Mock()
-        app.ocr.capture_region.return_value = GREEN
 
         def read(cfg, hwnd, region, hover, capture, stop, previous, scale, **_kwargs):
             hover()
             return "đọc"
 
         app._read_weapon_frida = Mock(side_effect=read)
-        with patch("app.tooltip_scale", return_value=1.0), patch("app.move_to") as move:
+        with patch("app.tooltip_scale", return_value=1.0), patch("app.move_to") as move, \
+                patch("app.capture_region", return_value=GREEN):
             result = app._scan_weapon(cfg, (1, (0, 0, 800, 600), (0, 0, 200, 120), (50, 50)), threading.Event())
         self.assertEqual(result, "đọc")
         self.assertEqual(app._virtual_hover.hover.call_count, 2)  # Nhích rồi về tâm, đều qua hook.

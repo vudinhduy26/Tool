@@ -34,8 +34,8 @@ def judge(item, hovered, title: str) -> str:
 def check(tab, report: Report, stop, deadline: float, *, reader=ProcessReader, base_of=game_base) -> None:
     import layout_source as layout
     c = tab.config
-    c.no_mouse_mode = c.frida_text_mode = c.frida_layout_mode = c.scan_only = True
-    c.no_mouse_click_style, c.frida_text_compare = "plain", False
+    c.no_mouse_mode = c.frida_layout_mode = c.scan_only = True
+    c.no_mouse_click_style = "plain"
     tab._stop_event = stop
     table, tally, kinds, changed, memory_ms, read = [], Counter(), {}, 0, 0, None
     try:

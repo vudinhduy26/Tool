@@ -194,10 +194,12 @@ function material(c) {
   try { return {text: wide(c.add(0xb8).readPointer()), item: c.add(0x12c).readS32(), need: c.add(0x138).readS32()}; }
   catch (e) { return {error: e.message}; }
 }
-// Tên món trong hộp Mua và trong danh sách Shop J, để biết hộp đang mở là của đúng món vừa bấm.
-const LABELS = {popup: /^Txt_Name$/, shop_list: /^Txt_Name\d+$/};
+// Tên món trong hộp Mua và trong danh sách Shop J, để biết hộp đang mở là của đúng món vừa bấm. Số ô đang dùng của Túi B.
+const LABELS = {popup: /^Txt_Name$/, shop_list: /^Txt_Name\d+$/, bag: /^Txt_BagNum$/};
 function label(d, c) {
   if (!LABELS[d.kind] || !LABELS[d.kind].test(text(c.add(0x18).readPointer()))) return {};
+  // 'Dùng X/130' của Túi B: hàm làm mới Túi B (0xa59a00) ghi '%d/%d' = (sức chứa - ô trống)/sức chứa vào đúng control +0x294.
+  if (d.kind === 'bag' && !d.ptr.add(0x294).readPointer().equals(c)) return {};
   try { return {label: wide(c.add(0xb8).readPointer())}; } catch (_) { return {label: ''}; }
 }
 // Từ trên xuống dưới, đúng thứ tự game thử chuột: đuôi danh sách control nằm trên.
@@ -561,7 +563,7 @@ class Snapshot:
         return _item(drag[0].get("held")) if len(drag) == 1 else None
 
     def label(self, kind, control):
-        """Chữ của một dòng tên món; rỗng nếu hộp không hiện hoặc không đọc được."""
+        """Chữ của một dòng trong LABELS; rỗng nếu hộp không hiện hoặc không đọc được."""
         found = [c for d in self.shown(kind) for c in d["controls"] if c["name"] == control and c["shown"]]
         return (found[0].get("label") or "").strip() if len(found) == 1 else ""
 

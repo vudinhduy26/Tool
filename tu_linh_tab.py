@@ -33,7 +33,7 @@ from cursor_guard import OWNED, STILL, RealCursorGuard, cursor_state
 from frida_tooltip import FridaTabReader, describe_read, parse_latest
 from config import APP_DIR, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import EvaluationResult, evaluate_ocr_lines, normalize_text
-from ocr_engine import VietnameseOCREngine
+from screen_capture import capture_region
 from screen_selector import ScreenOverlaySelector
 from virtual_hover import VirtualHoverHook, frida_problem
 from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, tooltip_scale
@@ -272,7 +272,6 @@ class TuLinhTab(ttk.Frame):
         self,
         parent: tk.Misc,
         root: tk.Tk,
-        ocr: VietnameseOCREngine,
         on_before_start: Optional[Callable[[], None]] = None,
         game_target=None,
     ) -> None:
@@ -280,7 +279,6 @@ class TuLinhTab(ttk.Frame):
         self.root = root
         # Game tab này điều khiển (PID/HWND); None = game mặc định của tool.
         self.game_target = game_target
-        self.ocr = ocr
         self._on_before_start = on_before_start
         self.config = TuLinhConfig.load()
 
@@ -1194,7 +1192,7 @@ class TuLinhTab(ttk.Frame):
         do_hover: bool = True,
         previous_key: Optional[str] = None,
     ) -> Tuple[List[str], Image.Image, float]:
-        """Rê vào ô món Tứ Linh và đọc OPT xanh bằng Frida (không OCR). Không chắc thì ValueError để dừng."""
+        """Rê vào ô món Tứ Linh và đọc OPT xanh bằng Frida. Không chắc thì ValueError để dừng."""
         return self._scan_item_frida(prof, previous_key=previous_key)
 
     def _frida_reader(self) -> FridaTabReader:
@@ -1205,7 +1203,7 @@ class TuLinhTab(ttk.Frame):
 
     def _scan_item_frida(self, prof: TuLinhItemProfile, *,
                          previous_key: Optional[str]) -> Tuple[List[str], Image.Image, float]:
-        """Rê vào ô món và đọc OPT xanh bằng Frida. Không OCR. Thiếu/cũ/sai PID/mất hook → ValueError (dừng)."""
+        """Rê vào ô món và đọc OPT xanh bằng Frida. Thiếu/cũ/sai PID/mất hook → ValueError (dừng)."""
         if prof.slot_point is None:
             raise ValueError(f"[Frida Tứ Linh] Chưa chọn ô món '{self._active_item_name()}': Frida cần rê vào ô món để "
                              "game dựng lại tooltip. Bấm 'Chọn ô món'. Đã dừng, không bấm Rèn lại.")
@@ -1466,7 +1464,7 @@ class TuLinhTab(ttk.Frame):
         if self.config.no_mouse_mode:
             # Không bao giờ chụp màn hình thay thế: cửa sổ khác có thể đang đè lên game.
             raise ValueError("Chế độ Không chiếm chuột chỉ chụp bằng WGC trong lúc chạy hoặc khi bấm nút Test.")
-        return self.ocr.capture_region(reg)
+        return capture_region(reg)
 
     def _bot_mouse_at(self, x: int, y: int) -> None:
         self._expected_mouse_pos = (int(x), int(y))

@@ -26,11 +26,11 @@ NO_REQUIRED = desc(["Căn Cốt + 298", "Kháng Độc + 20%", "Ngoại Công + 
 OTHER_SECT = desc(["Lực Đạo + 210", "Khí hải + 166", "Chống Đỡ + 567", "Sát thương Hỏa + 481"], "[Thiếu Lâm ]Nhất Thượng+3")
 
 
-def simulate(bag, *, reads=None, guard=None, frida_active=True, keep_mode="leave"):
+def simulate(bag, *, reads=None, guard=None, attach_error=None, keep_mode="leave"):
     """bag: danh sách mô tả theo ô (None = trống). reads: idx -> kết quả đọc thay thế (lỗi)."""
     tab = Mock()
     c = tab.config = BagFilterConfig(
-        frida_text_mode=True, bag_grid_region=(0, 0, 200, 280), sort_btn_point=(300, 300), page_mode="sort",
+        bag_grid_region=(0, 0, 200, 280), sort_btn_point=(300, 300), page_mode="sort",
         auto_buy_enabled=False, hover_delay=0, keep_move_mode=keep_mode, sect_filter_enabled=True,
         selected_sects=["Hoa Sơn"], sect_skills={"Hoa Sơn": "Hữu Phong"}, sect_min_level=3,
         rules=[StatRule(name="Lực Đạo", min_value=200, required=True)], min_matched_rules=1,
@@ -41,19 +41,18 @@ def simulate(bag, *, reads=None, guard=None, frida_active=True, keep_mode="leave
     tab._batch_count = tab._scanned_count = tab._empty_count = tab._destroyed_count = tab._kept_count = 0
     tab._stop_event.is_set.return_value = tab._stop_event.wait.return_value = False
     tab._stop_event.set.side_effect = lambda: setattr(tab._stop_event.is_set, "return_value", True)
-    tab._yield_if_user_active.return_value = tab._sleep_with_yield.return_value = False
+    tab._yield_if_user_active.return_value = False
     tab.root.after.side_effect = lambda delay, callback, *args: callback(*args)
     tab._reg.side_effect = tab._pt.side_effect = lambda point: point
     tab._game_geometry.return_value = (None, None)
     tab._grab_region.return_value = Image.new("RGB", (1, 1))
     tab._px.side_effect = round
     tab._count_filled_visible_slots.side_effect = lambda *args: sum(item is not None for item in bag)
-    tab._read_bag_usage.side_effect = lambda reg: (sum(item is not None for item in bag), 130)
-    tab._frida_text_active = frida_active
+    tab._read_bag_usage.side_effect = lambda: (sum(item is not None for item in bag), 130)
+    tab._frida_text_active = True
     tab._frida_text_session.return_value = nullcontext()
+    tab._frida_text_session.side_effect = attach_error
     tab._frida_guard_problem.side_effect = lambda: guard
-    tab._read_bag_tooltip.side_effect = AssertionError("F7 Frida không được đọc tooltip bằng OCR")
-    tab._read_tooltip_text.side_effect = AssertionError("F7 Frida không được dùng đường Frida+OCR")
     empty = lambda idx: bag[idx] is None
     tab._scan_only_empty_map.side_effect = lambda reg, cells: [empty(i) for i in range(len(cells))]
     tab._being_destroyed_cells = Mock(return_value=[])  # Không có ô tạm 'Đang tiêu hủy'.
@@ -99,7 +98,6 @@ class FridaFilterTests(unittest.TestCase):
         tab, events, reason = simulate([LOW_SKILL, GOOD, NO_REQUIRED, OTHER_SECT, GOOD])
         acted = [e for e in events if e[0] != "read"]
         self.assertEqual(acted[:5], [("destroy", 0), ("keep", 1), ("destroy", 2), ("destroy", 3), ("keep", 4)])
-        tab._read_bag_tooltip.assert_not_called()
         logs = " ".join(str(c.args[0]) for c in tab._log.call_args_list)
         self.assertIn("Frida: Lực Đạo + 210", logs)
         self.assertIn("Ô #2: Giữ", logs)
@@ -141,11 +139,10 @@ class FridaFilterTests(unittest.TestCase):
         self.assertIn("PID 47904", reason)
         self.assertIn("KHÔNG hủy", reason)
 
-    def test_frida_not_attached_never_falls_back_to_ocr(self):
-        tab, events, reason = simulate([LOW_SKILL], frida_active=False)
+    def test_frida_not_attached_stops_before_reading(self):
+        _tab, events, reason = simulate([LOW_SKILL], attach_error=ValueError("Frida không gắn được vào game"))
         self.assertEqual(events, [])
-        self.assertIn("KHÔNG dùng OCR thay thế", reason)
-        tab._read_bag_tooltip.assert_not_called()
+        self.assertIn("không gắn được vào game", reason)
 
 
 if __name__ == "__main__":
