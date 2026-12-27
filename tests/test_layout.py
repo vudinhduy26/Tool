@@ -677,6 +677,7 @@ class AgentTests(unittest.TestCase):
     def test_unreadable_or_missing_data_is_an_error_not_a_partial_result(self):
         self.assertEqual({k: self.out[k]["data"]["error"] for k in ("unreadable", "loop", "idle", "noGame")},
                          {"unreadable": "read", "loop": "read", "idle": "idle", "noGame": "nogame"})
+        self.assertEqual(self.out["stalledLate"]["error"], "idle")
 
     def test_bad_panel_does_not_break_finding_buttons(self):
         snap = layout.Snapshot(self.out["badPanel"]["data"], Scene().pos)

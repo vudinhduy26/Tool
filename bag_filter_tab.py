@@ -53,6 +53,7 @@ COUNTER_STABLE_MS = 400      # Bộ đếm Frida: số phải đứng yên chừ
 # món thật (Hủy không ăn) → đọc lại từng ô như bình thường. Trong khoảng này phải XÁC NHẬN bằng lưới/số mới được chạy.
 PENDING_FORGET_S = 60.0
 HIDDEN_MAX_S = 120.0    # Cửa sổ game thu nhỏ hoặc tạm ẩn giữa chừng: chờ hiện lại tối đa chừng này rồi mới dừng.
+STALL_MAX_S = 30.0      # Cửa sổ vẫn hiện mà game không vẽ khung hình nào: chờ vẽ lại tối đa chừng này rồi mới dừng.
 COVERED_SORT_S = 10.0   # Nút Sắp xếp đang bị che (VD quả chuông): chờ hở ra tối đa chừng này.
 IDLE_ROUNDS, IDLE_WAIT_S = 4, 3.0  # Lượt không làm được món nào vì game không cho nhấc hoặc ô bị che: chờ rồi thử lại.
 
@@ -68,7 +69,7 @@ from matcher import (
 )
 from bag_tooltip import tooltip_regions
 from bag_cursorless import CLEAR_KEYS, CLICK_STYLE_LABELS, LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, CursorlessInput, cursorless_session, wgc_problem
-from fast_destroy import DROP_BOX, FastDestroy, Known, Stopped, Unsure, leftover, question_boxes
+from fast_destroy import DROP_BOX, FastDestroy, Item as LiftedItem, Known, Stopped, Unsure, leftover, question_boxes
 from loc_loat import Batch
 from mua_hang import MISSES, Purchase
 from quantity_source import denied_error, hidden_reason, supported_build
@@ -243,6 +244,8 @@ def wait_no_tooltip(tab, seconds: float) -> bool:
     while time.perf_counter() < end:
         try:
             clear = 0 if tab._layout.snapshot().panels() else clear + 1
+        except (Stopped, GameWindowError):
+            raise
         except Exception:
             clear = 0
         if clear >= 2:
@@ -276,7 +279,8 @@ class BagFilterTab(ttk.Frame):
     _session_lock = SESSION_LOCK
 
     _wait_hidden = False  # Chỉ trong lúc F7: cửa sổ game tạm ẩn thì chờ thay vì dừng.
-    _hidden_count = 0     # Số lần đã chờ như vậy.
+    _left_by_pid: dict[int, tuple] = {}  # Mỗi tab có bản riêng, đặt trong __init__.
+    _hidden_count = 0     # Số lần đã chờ như vậy, hoặc chờ game khựng vẽ lại.
     _shop_key = False     # Phím J đã được tool bấm để mở Shop J trong lần mua này.
     _fast: Optional[FastDestroy] = None  # Chỉ có trong lúc F7 chạy ở tốc độ nhanh, mỗi phiên (PID) một cái.
 
@@ -310,6 +314,7 @@ class BagFilterTab(ttk.Frame):
         self._destroyed_count = 0
         self._empty_count = 0
         self._destroy_mode_active = False
+        self._left_by_pid: dict[int, tuple] = {}    # (Target, Item) tool nhấc rồi dừng khi món còn trên chuột, theo từng game.
         self._pending_by_pid: dict[int, dict] = {}  # Lệnh Hủy chưa xác nhận của từng game.
         self._run_geometry: tuple[int, tuple[int, int, int, int]] | None = None
         self._last_hover_pt: Tuple[int, int] = (0, 0)
@@ -1718,7 +1723,7 @@ class BagFilterTab(ttk.Frame):
             if waited >= HIDDEN_MAX_S:
                 self._wait_hidden = False  # Chỉ chờ hết giờ một lần: phần dọn dẹp khi dừng không chờ thêm.
                 if self._layout is not None:
-                    self._layout.on_hidden = None
+                    self._layout.on_hidden = self._layout.on_stalled = None
                 what = now or ("cửa sổ game đã đổi vị trí hoặc kích thước" if moved else why)
                 raise GameWindowError(f"Đã chờ {waited:.0f} s mà vẫn chưa dùng được cửa sổ game: {what}. Đã dừng.")
         waited = time.monotonic() - start
@@ -1726,6 +1731,48 @@ class BagFilterTab(ttk.Frame):
         if self._wait_real_cursor_off_game():
             raise Stopped
         return time.monotonic() - start
+
+    def _wait_game_drawing(self, why) -> float:
+        """Cửa sổ game vẫn hiện mà game không vẽ khung hình nào: không gửi gì, chờ tới khi game vẽ đều lại. Trả số giây đã chờ.
+
+        Người gọi phải kiểm lại mọi thứ sau khi về. Cửa sổ bị thu nhỏ hay ẩn trong lúc chờ thì về luôn: lần chụp sau sẽ báo ẩn. Bị dừng
+        thì ném Stopped; cửa sổ đóng hoặc quá STALL_MAX_S thì ném lỗi."""
+        hwnd, reader = self._run_geometry[0], self._layout
+        start, steady = time.monotonic(), 0
+        known = reader.TIMEOUT_MS / 1000  # Đã khựng chừng này trước khi được gọi.
+        self._hidden_count += 1
+        self._log_from_thread(f"⏸ {LOG_PREFIX} Game đang khựng dù cửa sổ vẫn hiện: {str(why).removesuffix(' Đã dừng.')} Tool không bấm gì, "
+                              f"chờ tối đa {STALL_MAX_S:.0f} s cho game vẽ lại.")
+        while steady < 3:  # Ba khung hình: game đã lấy xong các thao tác nằm chờ trong lúc khựng.
+            if self._stop_event.wait(0.05):
+                raise Stopped
+            if not win32gui.IsWindow(hwnd):
+                raise GameWindowError(f"Mất cửa sổ game (HWND={hwnd}): cửa sổ đã đóng. Đã dừng; hãy mở lại game rồi chạy lại.")
+            if hidden_reason(hwnd):
+                return time.monotonic() - start
+            steady = steady + 1 if reader.drawing() else 0
+            waited = time.monotonic() - start + known
+            if waited >= STALL_MAX_S and not steady:
+                self._wait_hidden = False
+                reader.on_hidden = reader.on_stalled = None
+                raise GameWindowError(f"Đã chờ {waited:.0f} s mà game vẫn không vẽ khung hình nào dù cửa sổ không thu nhỏ: game "
+                                      "treo hoặc đang tải. Đã dừng.")
+        self._log_from_thread(f"▶ {LOG_PREFIX} Game vẽ lại sau khi khựng khoảng {time.monotonic() - start + known:.1f} s. Đọc lại "
+                              "trạng thái trong game rồi mới làm tiếp.")
+        if self._wait_real_cursor_off_game():
+            raise Stopped
+        return time.monotonic() - start
+
+    def _redrawn(self) -> bool:
+        """Hỏi game một khung hình, chờ nếu game đang khựng. True nếu vừa phải chờ: thử lại được việc vừa hỏng."""
+        if not self._wait_hidden or self._layout is None:
+            return False
+        seen = self._hidden_count
+        try:
+            self._layout.snapshot()
+        except layout.StopProbe:
+            return False
+        return self._hidden_count != seen
 
     def _input_diagnosis(self, before: Optional[dict] = None) -> str:
         """Dữ liệu để biết vì sao một thao tác không ăn. Không ghi tên cửa sổ khác, không ghi phím chữ người dùng đang gõ."""
@@ -1757,6 +1804,8 @@ class BagFilterTab(ttk.Frame):
             if first.frames is not None and took > 0:
                 parts.append(f"game vẽ {(last.frames - first.frames) / took:.0f} khung hình/s")
             parts.append(f"trong game: {leftover(last) or 'chuột không cầm món, không có hộp hỏi'}")
+        except (Stopped, GameWindowError):
+            raise
         except Exception as exc:
             parts.append(f"không hỏi được giao diện game ({exc})")
         return "Chẩn đoán: " + "; ".join(parts) + "."
@@ -1823,6 +1872,8 @@ class BagFilterTab(ttk.Frame):
                 self._check_game_window(self._cursorless.hwnd)
                 # Game có thể khựng vài frame; lỗi khác (đổi vị trí, đóng, vùng ngoài client) thì dừng ngay.
                 if attempt > WGC_STALL_RETRIES or "hết thời gian" not in str(exc):
+                    if "hết thời gian" in str(exc) and self._redrawn():
+                        return self._grab_wgc(reg)
                     raise GameWindowError(
                         f"Chụp WGC vùng {bounds} lỗi: {exc} Đã dừng để không đọc nhầm. Nếu game bị che hoặc thu nhỏ "
                         "thì game có thể ngừng vẽ: để game hiện một phần trên màn hình rồi chạy lại."
@@ -2039,7 +2090,7 @@ class BagFilterTab(ttk.Frame):
             seen = self._hidden_count
             self._input_window((x, y))
             if self._hidden_count != seen:  # Chỗ vừa kiểm đã cũ.
-                raise GameWindowError(f"Cửa sổ game vừa ẩn rồi hiện lại đúng lúc sắp bấm {(x, y)} px. Đã dừng, không bấm.")
+                raise GameWindowError(f"Cửa sổ game vừa ẩn hoặc khựng rồi hiện lại đúng lúc sắp bấm {(x, y)} px. Đã dừng, không bấm.")
             self._cursorless.click((x, y))
             self._last_hover_pt = (x, y)
             return
@@ -2427,7 +2478,7 @@ class BagFilterTab(ttk.Frame):
             try:
                 yield
             finally:
-                reader.on_hidden = None  # Đang thoát: cửa sổ ẩn thì không chờ nữa.
+                reader.on_hidden = reader.on_stalled = None  # Đang thoát: cửa sổ ẩn hay game khựng thì không chờ nữa.
                 if note := self._held_note():
                     self._log_from_thread(f"⚠ {label} {note}")
                 self._layout = self._boards = None
@@ -2435,12 +2486,30 @@ class BagFilterTab(ttk.Frame):
     def _on_hidden(self, why) -> float:
         return self._wait_game_back(why)
 
+    def _on_stalled(self, why) -> float:
+        return self._wait_game_drawing(why)
+
+    def _remember_left(self, snap) -> None:
+        """Đang thoát: nhớ món còn trên chuột nếu đúng là món tool vừa nhấc, để F7 sau của cùng game tự đặt về."""
+        lift = self._fast.last_lift if isinstance(self._fast, FastDestroy) else None
+        self._left_by_pid.pop(self._layout.pid, None)
+        if lift and snap.held() == layout.cell_key(lift[0]) and snap.held_item() and not question_boxes(snap):
+            self._left_by_pid[self._layout.pid] = lift[0], LiftedItem(snap.held(), snap.held_item(), lift[1])
+
+    def _return_left(self) -> None:
+        """Đầu F7: chuột còn cầm đúng món (cùng ô, cùng số ô và số túi) mà lần chạy trước của tool nhấc trong chính game này thì
+        đặt về ô cũ. Món khác, có hộp hỏi hay ô bị che thì không động vào, _check_leftover() sẽ báo như thường."""
+        left = self._left_by_pid.pop(self._layout.pid, None) if self._layout is not None else None
+        if left and isinstance(self._fast, FastDestroy) and (done := self._fast.put_back_left(*left)):
+            self._log_from_thread(f"[Túi B] Lần chạy trước dừng khi chuột còn cầm món. {done}.")
+
     def _held_note(self) -> str:
         """Hộp hỏi hủy còn mở hoặc món còn dính trên chuột lúc này, để người chơi xử lý. Rỗng: không có, hoặc không hỏi
         được game."""
         try:
             snap = self._layout.snapshot()
             held = snap.held()
+            self._remember_left(snap)
             if DROP_BOX in question_boxes(snap):
                 return (f"Trong game {leftover(snap, only_drop_box=True)}. Bấm nút Hủy trong hộp đó nếu không muốn hủy món; "
                         "bấm Xác nhận là món bị hủy.")
@@ -2480,6 +2549,8 @@ class BagFilterTab(ttk.Frame):
         while True:
             try:
                 found = self._boards.snapshot().board_at(point)
+            except (Stopped, GameWindowError):
+                raise
             except Exception as exc:
                 self._log_from_thread(f"[Túi B] Chưa đọc được bảng món từ game: {exc}")
                 return None
@@ -4299,7 +4370,7 @@ class BagFilterTab(ttk.Frame):
             if isinstance(pid, int) and isinstance(self._pending_by_pid, dict):
                 self._pending_destroys = self._pending_by_pid.get(pid)  # Lệnh Hủy của game khác không liên quan.
             if no_mouse and isinstance(self._layout, layout.LayoutReader) and self._run_geometry:
-                self._wait_hidden, self._layout.on_hidden = True, self._on_hidden
+                self._wait_hidden, self._layout.on_hidden, self._layout.on_stalled = True, self._on_hidden, self._on_stalled
             self._fast = self._new_fast()
             batch = self._new_batch()
             if isinstance(batch, Batch):
@@ -4332,13 +4403,14 @@ class BagFilterTab(ttk.Frame):
                 DỪNG an toàn: không dùng số cũ, không coi thiếu là 0, không quay về OCR giữa chừng."""
                 if counter is None or not counter.verified:
                     return None
-                for _attempt in (1, 2):
+                for attempt in (1, 2, 3):
                     problem, seen = self._frida_guard_problem(), self._hidden_count
                     sample = None if problem else counter.read()
                     if sample is not None or problem or not self._wait_hidden:
                         break
-                    self._game_geometry()  # Cửa sổ game ẩn đúng lúc đang đọc số thì chờ ở đây rồi đọc lại.
-                    if self._hidden_count == seen:
+                    self._game_geometry()  # Cửa sổ game ẩn hay game khựng đúng lúc đang đọc số thì chờ ở đây rồi đọc lại.
+                    self._redrawn()
+                    if self._hidden_count == seen and attempt > 1:  # Lần đầu: game có thể vừa vẽ lại ngay trước khi hỏi.
                         break
                 if sample is None and not problem and not self._stop_event.is_set() and counter.reverify_left > 0:
                     # Gián đoạn tạm thời: kiểm chứng lại nguồn từ đầu với OCR (có giới hạn), không dùng số cũ.
@@ -4388,6 +4460,8 @@ class BagFilterTab(ttk.Frame):
                 try:
                     snap = self._layout.snapshot()
                     names = {by for i in cells for by in [snap.cover(layout.bag_cell(i))] if by}
+                except (Stopped, GameWindowError):
+                    raise
                 except Exception:
                     return "không hỏi được game thứ gì che"
                 return "bị " + ", ".join(sorted(names)) + " che" if names else "không thấy hộp nào của game che"
@@ -4863,8 +4937,8 @@ class BagFilterTab(ttk.Frame):
                         return step(*args, **kwargs)
                     except Stopped:
                         return None
-                    except (Unsure, layout.StopProbe) as exc:
-                        why = f"{exc}"
+                    except (Unsure, layout.StopProbe, GameWindowError) as exc:
+                        why = f"{exc}".rstrip(".")
                         if isinstance(self._fast, FastDestroy) and not self._stop_event.is_set():
                             if back := self._fast.put_back():
                                 why += f". {back}"
@@ -5333,7 +5407,7 @@ class BagFilterTab(ttk.Frame):
                         fast = self._fast if isinstance(self._fast, FastDestroy) else None
                         step_start = time.perf_counter()
                         if fast is not None:
-                            closed_ms = fast.closed_ms
+                            closed_ms, waited = fast.closed_ms, self._hidden_count
                             sent = in_step(idx + 1, self._fast_destroy_slot, idx, sx, sy, lines)
                             if sent is None:
                                 return items_found
@@ -5345,6 +5419,10 @@ class BagFilterTab(ttk.Frame):
                                     skip(page_label, idx, fast.refused)
                                     previous_lines = None
                                     idx += 1
+                                    continue
+                                if self._hidden_count != waited:
+                                    log(f"[{page_label}] Ô #{idx + 1}: vừa phải chờ game, chưa hủy gì → rê đọc lại.")
+                                    previous_lines = None
                                     continue
                                 if idx in missed:
                                     halt(idx + 1, "2 lần bảng món đổi ngay trước khi hủy hoặc game không cho nhấc món")
@@ -5391,6 +5469,7 @@ class BagFilterTab(ttk.Frame):
                     self._fast = None
                     log(f"⚠ [Tốc độ] {label}: game chưa hủy hết các món vừa bấm → về tốc độ cũ cho phần còn lại.")
 
+            self._return_left()
             self._check_leftover()
             self._close_leftover_popup()
             if not confirm_previous_destroys():
@@ -5943,6 +6022,7 @@ class BagFilterTab(ttk.Frame):
         """(ô nguồn trống, ô đích trống) theo ảnh, sau khi đưa chuột ra ngoài lưới Đế Vương để tooltip và viền không che."""
         krx, kry, _krw, krh = keep_reg
         self._do_move(krx - 25, kry + krh // 2)
+        self._redrawn()  # Game đang khựng thì chưa nhận cú bấm vừa rồi: chỉ tính giờ từ lúc game vẽ lại.
         time.sleep(0.30)
         # Ô nguồn vừa trống có thể nhận ngay ô tạm 'Đang tiêu hủy' của món Hủy trước đó: món đạt vẫn đã rời ô.
         return (self._is_slot_empty_fast(sx, sy) or bool(self._being_destroyed_cells([(sx, sy)])),

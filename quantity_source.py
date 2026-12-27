@@ -271,6 +271,7 @@ class QuantityReader:
                  record=lambda row: None, unload_failed=lambda: None):
         self._unload_failed = unload_failed
         self.on_hidden = None  # on_hidden(lỗi): chờ cửa sổ game hiện lại rồi về, hoặc ném lỗi. None: ẩn là dừng.
+        self.on_quiet = None   # on_quiet() -> True: game vẫn đang vẽ hộp Mua (vừa khựng xong), đọc tiếp. Hỏi khi lâu không thấy vẽ ô.
         self._session, self.pid, self.hwnd = session, pid, hwnd
         self._digest, self._pos = digest, pos
         self._allowed, self._max_misses, self._record = allowed, max_misses, record
@@ -278,7 +279,7 @@ class QuantityReader:
         self.data = {}
         self.spot_id = self.center = None
         self._candidate = None
-        self._last_seq = self._misses = 0
+        self._last_seq = self._misses = self._quiet = 0
 
     def __enter__(self):
         try:
@@ -363,6 +364,10 @@ class QuantityReader:
             raise StopProbe("Mất nguồn hoặc lỗi đọc ô. Dừng nhập.")
         self._misses = 0 if data["fresh"] else self._misses + 1
         if self.spot_id is not None:
+            if data["fresh"]:
+                self._quiet = 0
+            if self._misses >= self._max_misses and self._quiet < 3 and self.on_quiet is not None and self.on_quiet():
+                self._misses, self._quiet = 0, self._quiet + 1
             if self._misses >= self._max_misses:
                 raise StopProbe("Hộp Mua đã đóng hoặc ngừng vẽ. Dừng nhập.")
             return rows

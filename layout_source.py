@@ -11,9 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
+import tai_may
 from quantity_source import StopProbe, WindowHidden, geometry, identify, verify
 
 BAG_ROWS, BAG_COLS = 7, 5
@@ -105,7 +107,7 @@ const main = Process.enumerateModules()[0];
 const builds = __BUILDS__, members = __MEMBERS__, named = __NAMED__;
 let profile = null, listener = null, idle = null, pending = null, lower = null;
 let panelProbe = null, panels = [], panelError = null;
-let calls = 0, frames = 0;
+let calls = 0, frames = 0, drawnAt = 0;
 const kinds = new Map();
 function detach() {
   if (idle) clearTimeout(idle);
@@ -241,6 +243,7 @@ function gather(manager) {
 }
 function onRender(manager) {
   calls++;
+  drawnAt = Date.now();
   const kind = kindOf(manager);
   if (kind === 'game') frames++;
   if (!pending) return;
@@ -285,7 +288,9 @@ rpc.exports = {
     idle = setTimeout(detach, 5000);  // Không ai hỏi nữa thì tự gỡ hook.
     return new Promise(resolve => {
       const before = calls;
-      pending = {resolve, full: !!full, timer: setTimeout(() => finish({error: calls === before ? 'idle' : 'nogame'}), timeout)};
+      // Game vẽ được vài lần rồi mới khựng cũng là 'idle': 'nogame' chỉ khi lúc hết giờ game vẫn đang vẽ.
+      const quiet = () => calls === before || Date.now() - drawnAt >= timeout / 2;
+      pending = {resolve, full: !!full, timer: setTimeout(() => finish({error: quiet() ? 'idle' : 'nogame'}), timeout)};
       // Truyền hàm thay cho {onEnter}: Frida chỉ dò tại điểm này, không đụng địa chỉ trả về trên ngăn xếp.
       if (!panelProbe) panelProbe = Interceptor.attach(main.base.add(profile.panel), function () {
         try { onPanel(this.context.ecx); } catch (e) { panelError = e.message; }  // Không làm hỏng việc tìm nút.
@@ -308,6 +313,10 @@ ERRORS = {
     "read": "Không đọc được danh sách hộp thoại",
     "stopped": "Bộ dò khung đã bị gỡ",
 }
+
+
+class GameStalled(StopProbe):
+    """Game không vẽ khung hình nào trong TIMEOUT_MS dù cửa sổ vẫn hiện: thường chỉ khựng rồi chạy tiếp."""
 
 
 ARTIFACT_NAMES = {"Btn_Confirm": "nút Đúc lại", "Img_Equip": "ô vũ khí", "Img_Item": "ô nguyên liệu"}
@@ -689,7 +698,8 @@ class LayoutReader:
         self._digest, self._pos, self._record, self._trace = digest, pos, record, trace
         self._script = self._api = None
         self.on_hidden = None  # on_hidden(lỗi) -> số giây đã chờ cửa sổ game hiện lại, hoặc ném lỗi. None: ẩn là dừng.
-        self.paused = 0.0      # Tổng số giây đã chờ như vậy.
+        self.on_stalled = None  # Như on_hidden, cho lúc cửa sổ vẫn hiện mà game ngừng vẽ. None: ngừng vẽ là dừng.
+        self.paused = 0.0      # Tổng số giây đã chờ như vậy. Đổi là đã có lúc phải chờ: mọi điều biết từ trước đó đã cũ.
         self._grids = {}  # (loại, tên túi) -> khung các ô lúc bắt đầu, chỉ để biết điểm đã quét là ô số mấy.
 
     @property
@@ -747,7 +757,8 @@ class LayoutReader:
                     self._unload_failed()
 
     def snapshot(self, full=False):
-        """Các hộp trong một khung hình. Cửa sổ game tạm ẩn thì chờ (nếu có on_hidden) rồi chụp lại từ đầu."""
+        """Các hộp trong một khung hình. Cửa sổ game tạm ẩn hoặc game khựng thì chờ (nếu có on_hidden, on_stalled) rồi chụp
+        lại từ đầu, nên bản trả về luôn là trạng thái sau khi chờ."""
         while True:
             try:
                 return self._snapshot(full)
@@ -755,17 +766,43 @@ class LayoutReader:
                 if self.on_hidden is None:
                     raise
                 self.paused += self.on_hidden(exc)
+            except GameStalled as exc:
+                if self.on_stalled is None:
+                    raise
+                self.paused += self.TIMEOUT_MS / 1000 + self.on_stalled(exc)
+
+    def drawing(self) -> bool:
+        """Game đang vẽ giao diện không, hỏi một lần và không chờ thêm."""
+        try:
+            self._snapshot(False)
+        except (GameStalled, WindowHidden):
+            return False
+        return True
+
+    @contextmanager
+    def no_waiting(self):
+        """Trong khối này, cửa sổ ẩn hay game khựng là ném lỗi ngay (VD đang giữ nút chuột, đang dọn dẹp)."""
+        waiting, self.on_hidden, self.on_stalled = (self.on_hidden, self.on_stalled), None, None
+        try:
+            yield
+        finally:
+            self.on_hidden, self.on_stalled = waiting
 
     def _snapshot(self, full):
         if self._api is None:
             raise StopProbe("Bộ dò khung chưa mở hoặc đã đóng.")
         verify(self.pid, self.hwnd, self._pos)
         self._trace({"step": "rpc snapshot"})
+        before = tai_may.sample(self.pid)
         data = self._api.snapshot(self.TIMEOUT_MS, True) if full else self._api.snapshot(self.TIMEOUT_MS)
         self._record(data)
         verify(self.pid, self.hwnd, self._pos)  # Trước lỗi của bản chụp: thu nhỏ làm game ngừng vẽ.
         if error := data.get("error"):
-            raise StopProbe(ERRORS.get(error, error) + ". Đã dừng.")
+            why = ERRORS.get(error, error)
+            if error == "idle":
+                load = tai_may.describe(before, tai_may.sample(self.pid))
+                raise GameStalled(why + (f"; {load}" if load else "") + ". Đã dừng.")
+            raise StopProbe(why + ". Đã dừng.")
         return Snapshot(data, self._pos)
 
     def panels(self):

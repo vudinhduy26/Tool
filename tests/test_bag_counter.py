@@ -171,6 +171,7 @@ class FakeAgent:
 def run(bag, *, keep_mode="leave", reads=None, max_batches=1, agent=None, guard=lambda: None, buy_items=None,
         counter_on=True, pending=None, page_mode="sort"):
     tab = Mock()
+    tab._wait_hidden = False  # Không có bộ tìm khung.
     c = tab.config = BagFilterConfig(
         frida_text_mode=True, frida_usage_counter=counter_on, bag_grid_region=(0, 0, 200, 280),
         sort_btn_point=(300, 300), page_mode=page_mode, scroll_pages=1, auto_buy_enabled=True, buy_qty_value=100,

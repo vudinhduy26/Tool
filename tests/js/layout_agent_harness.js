@@ -152,6 +152,17 @@ async function shot(change, ...managers) {
   tamper = null;
   out.idle = await shot(() => {});
   out.noGame = await shot(() => {}, TOP, TOP);
+  {
+    // Vẽ được nửa khung hình rồi mới khựng: vẫn là khựng, không phải 'không ở màn chơi'.
+    const now = Date.now;
+    const api = boot(); api.start(digest);
+    const wait = api.snapshot(1000);
+    draw(TOP);
+    Date.now = () => now() + 1000;
+    fire(1000);
+    out.stalledLate = await wait;
+    Date.now = now;
+  }
   out.wrongBytes = refused(() => mem.set(BASE + profile.render + 5, 0x90));
   out.wrongPanel = refused(() => mem.set(BASE + profile.panel + 2, 0x90));
   out.wrongSlot = refused(() => mem.set(BASE + profile.classes.base[0] + 0x24, 1));
