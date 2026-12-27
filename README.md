@@ -196,7 +196,7 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 
 ### Rê ảo (hook, thử nghiệm)
 
-> **Rủi ro tài khoản:** thư mục game có kèm phần mềm chống hack **Perfect Protector** (`bin\pp`). Rê ảo gắn Frida vào tiến trình `xajh.exe`, nên có thể bị phát hiện, làm game thoát hoặc khóa tài khoản. Chỉ dùng trên game/server bạn tự quản lý. Tool không né hay che giấu gì. Nếu bị chặn, tool báo lỗi và trả về kiểu rê cũ.
+> **Rủi ro tài khoản:** thư mục game có kèm phần mềm chống hack **Perfect Protector** (`bin\pp`). Rê ảo gắn Frida vào tiến trình `xajh.exe`, nên có thể bị phát hiện, làm game thoát hoặc khóa tài khoản. Chỉ dùng trên game/server bạn tự quản lý. Tool không né hay che giấu gì. Nếu bị chặn, tool báo lỗi và dừng, Kiểu rê đã chọn được giữ nguyên. Nếu báo game không còn đủ bộ nhớ thì khởi động lại game, chọn lại PID rồi bấm F9. Bật **Tẩy nhanh** mà Kiểu rê không phải Rê ảo thì F9 báo và không chạy.
 
 - Kiểu này mặc định **tắt**. Khi bật, game đọc vị trí chuột do tool đặt thay cho chuột thật: tool hook `user32!GetCursorPos`, `GetActiveWindow` và `GetFocus` trong game, rồi gửi `WM_MOUSEMOVE` tại cùng điểm rê. Chuột thật đứng yên.
 - Cài thêm Frida bằng chính Python dùng để chạy tool: `python -m pip install -r requirements-hook.txt`. Python 64-bit cài Frida 64-bit vẫn gắn được game 32-bit. Không cần cài Python 32-bit.

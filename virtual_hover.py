@@ -494,10 +494,10 @@ class VirtualHoverHook:
                     self._sessions.release(session, watcher, clean=clean)
             except Exception:
                 pass
+            hint = attach_hint(exc) or (" Có thể thiếu quyền Admin, game đã đóng, hoặc bị phần mềm bảo vệ của game "
+                                        "chặn.")
             raise VirtualHoverError(
-                f"Gắn hook vào {self._describe(pid)} thất bại: {type(exc).__name__}: {exc}."
-                f"{attach_hint(exc)} Có thể thiếu quyền Admin, game đã đóng, hoặc bị phần mềm bảo vệ của game chặn. "
-                "Giữ kiểu rê cũ."
+                f"Gắn hook vào {self._describe(pid)} thất bại: {type(exc).__name__}: {exc}.{hint}"
             ) from exc
         with self._lock:
             self._session, self._script, self._pid, self._hwnd = session, script, pid, int(hwnd)
@@ -625,4 +625,4 @@ class VirtualHoverHook:
                 return  # Phiên cũ hoặc do chính tool gỡ.
             pid = self._pid
             self._session = self._script = self._pid = self._hwnd = None
-        self._log(f"Rê ảo: mất kết nối hook với PID={pid} ({reason}). Hãy chạy lại; tạm dùng kiểu rê cũ.")
+        self._log(f"Rê ảo: mất kết nối hook với PID={pid} ({reason}). Hãy chạy lại.")

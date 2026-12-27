@@ -3,6 +3,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import nullcontext
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -333,10 +334,13 @@ class SessionTests(unittest.TestCase):
         self.assertIsNone(self.tab._cursorless)
 
     def test_attach_failure_does_nothing_in_game(self):
+        self.tab.config.no_mouse_mode = True
+        before = deepcopy(self.tab.config)
         self.hook.attach.side_effect = vh.VirtualHoverError("bị chặn")
         with self.assertRaisesRegex(ValueError, "chưa thao tác gì.*bị chặn"):
             with self.tab._cursorless_session("[Test]"):
                 self.fail("không được chạy thân phiên")
+        self.assertEqual(self.tab.config, before)  # Gắn hỏng không được tự đổi chế độ đã chọn.
         self.assertEqual(self.wgc_events, [])
         self.hook.detach.assert_called_once()
         self.hook.attach.side_effect = None

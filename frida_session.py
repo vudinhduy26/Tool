@@ -66,12 +66,16 @@ def low_space_warning(pid) -> str:
     return "⚠ Game sắp hết vùng nhớ thấp: lần gắn Frida sau có thể thất bại. Nên khởi động lại game khi tiện."
 
 
+def out_of_memory(exc: BaseException) -> bool:
+    """Lỗi gắn do game hết bộ nhớ thấp, đã gặp trên game thật."""
+    # Sau một lần thiếu nhớ, Frida báo các lần sau trong cùng tool bằng lỗi "refused to load frida-agent".
+    return any(text in str(exc) for text in ("allocate target memory", "refused to load frida-agent"))
+
+
 def attach_hint(exc: BaseException) -> str:
     """Gợi ý cách xử lý cho lỗi gắn đã gặp trên game thật."""
-    # Sau một lần thiếu nhớ, Frida báo các lần sau trong cùng tool bằng lỗi "refused to load frida-agent".
-    if any(text in str(exc) for text in ("allocate target memory", "refused to load frida-agent")):
-        return (" Có thể game 32-bit không còn đủ vùng nhớ trống để nạp Frida (thường sau nhiều giờ chơi và nhiều lần "
-                "gắn/gỡ hook). Hãy khởi động lại game rồi thử lại.")
+    if out_of_memory(exc):
+        return " Game không còn đủ bộ nhớ để gắn Frida. Hãy khởi động lại game, chọn lại PID rồi chạy lại."
     return ""
 
 
