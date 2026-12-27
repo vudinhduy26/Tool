@@ -16,6 +16,9 @@ WINDOWS = {
     "game tự nhận DPI": (Geometry((1581, 900), 144, 96, (0, 0), 2), 900 / 768),
 }
 
+# Rộng 240; cao = đáy hàng ô cuối 176 + 40, cộng lề 15. Viết số ở đây để không chép lại mã đang thử.
+KEEP_SIZE = (240, (216, 15))
+
 
 def rescaled(base, scale):
     """Cỡ hộp sau khi cửa sổ đổi tỷ lệ, đúng mã game 0xe8f9d0 (cộng 0,1 rồi bỏ phần lẻ)."""
@@ -23,8 +26,11 @@ def rescaled(base, scale):
 
 
 def assigned(real, scale):
-    """(cỡ hiện, cỡ gốc) sau khi game đặt cỡ, đúng mã game 0xe977a0: bỏ phần lẻ rồi suy ngược cỡ gốc."""
-    size = [int(v * scale + 1e-6) for v in real]
+    """(cỡ hiện, cỡ gốc) sau khi game đặt cỡ, đúng mã game 0xe977a0: bỏ phần lẻ rồi suy ngược cỡ gốc.
+
+    Một chiều có thể là nhiều phần, mỗi phần bỏ phần lẻ riêng (chiều cao Túi Đế Vương, 0xa5d010).
+    """
+    size = [sum(int(p * scale + 1e-6) for p in (v if isinstance(v, tuple) else (v,))) for v in real]
     return size, [int(v / scale + 0.5) for v in size]
 
 
@@ -52,11 +58,11 @@ class Scene:
         self.bag = self.add("bag", "Win_Inventory", (bag_x, bag_y))
         if keep:
             # Như log 23/12 14:26: bên trái Túi B, Extra1 sát đáy, Extra2 ngay trên.
-            x, y, h = bag_x - round(240 * s), self.height, int(230 * s + 1e-6)
+            x, y, h = bag_x - round(240 * s), self.height, assigned(KEEP_SIZE, s)[0][1]
             self.keep2 = self.add("keep", "Win_InventoryExtra2", (x, y - 2 * h))
             self.keep1 = self.add("keep", "Win_InventoryExtra1", (x, y - h))
-            for d in (self.keep1, self.keep2):  # Chiều cao do ảnh nền đặt, chiều rộng lấy từ XML.
-                (_w, d["size"][1]), (_b, d["base"][1]) = assigned((240, 230), s)
+            for d in (self.keep1, self.keep2):  # Chiều cao game đặt theo số hàng ô, chiều rộng lấy từ XML.
+                (_w, d["size"][1]), (_b, d["base"][1]) = assigned(KEEP_SIZE, s)
         if shop:
             self.shop_list = self.add("shop_list", "Win_QshopSubItem", (round(333 * s), round(34 * s)))
             self.shop = self.add("shop", "Win_QShop", (0, 0))

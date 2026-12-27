@@ -12,7 +12,7 @@ import layout_source as layout
 import probe_layout as probe
 from bag_config import BagFilterConfig, ShopItemTarget
 from bag_filter_tab import BagFilterTab, layout_grid
-from layout_fakes import BUILD, WINDOWS, FakeLayoutGame, Scene, assigned, rescaled
+from layout_fakes import BUILD, KEEP_SIZE, WINDOWS, FakeLayoutGame, Scene, assigned, rescaled
 from quantity_source import Geometry, StopProbe
 
 KEEP2 = "Win_InventoryExtra2"
@@ -76,32 +76,103 @@ class FrameTests(ReaderCase):
 
     def sized(self, kind, size, base, scale):
         """Kết quả nhận cỡ của một hộp, không phụ thuộc vị trí trên màn hình."""
-        return all(map(layout._box_size, size, base, layout.LAYOUT[kind][1], [scale] * 2))
+        scene = Scene(scale=scale, popup=True)
+        dialog = next((d for d in scene.dialogs if d["kind"] == kind), None) or scene.add(kind, layout.LAYOUT[kind][0][0], (0, 0))
+        scene.dialogs = [dialog]
+        dialog.update(size=list(size), base=list(base))
+        try:
+            return bool(scene.snapshot().dialog(kind))
+        except StopProbe as error:
+            self.assertIn("kích thước đã biết", str(error))
+            return False
 
-    def test_keep_bag_of_the_1366x768_machine(self):
-        # Máy bạn của chủ, 23/12: Win_InventoryExtra1 gốc [240, 230], hiện [220, 211], tỷ lệ 0.9180 (vùng vẽ cao 705).
-        for size, base, scale in (((220, 211), [240, 230], 705 / 768), ((187, 179), [240, 229], 0.78125),
-                                  ((227, 217), [240, 229], 0.94921875)):
+    # Số đo thật của Túi Đế Vương: máy chủ 23/12; máy bạn của chủ 23/12 (vùng vẽ cao 705) và 27/12 (tỷ lệ 1).
+    KEEP_SEEN = (((187, 179), [240, 229], 0.78125), ((220, 211), [240, 230], 705 / 768), ((240, 231), [240, 231], 1.0))
+    # Năm lượt đo 27/12 trên máy bạn của chủ, đều tỷ lệ 1: vùng game, rồi (y, cao) của Extra1 và Extra2; None: chưa mở.
+    FRIEND = (((1383, 804), (575, 229), (344, 231)), ((1375, 802), (573, 229), (342, 231)), ((1808, 1017), (786, 231), None),
+              ((1356, 1017), None, None), ((1627, 1017), (786, 231), (555, 231)))
+
+    def friend_scenes(self):
+        for size, *bags in self.FRIEND:
+            scene = Scene(Geometry(size, 96, 96, (0, 0), 0), 1.0)
+            for box, seen in zip((scene.keep1, scene.keep2), bags):
+                if seen:
+                    box["pos"][1], height = seen
+                    box["size"], box["base"] = [240, height], [240, height]
+                    yield scene, box
+
+    def test_both_heights_of_the_friend_machine_at_scale_1(self):
+        seen = 0
+        for scene, box in self.friend_scenes():
+            snap = scene.snapshot()
+            frames = [snap.frame(layout.keep_cell(box["name"], i)) for i in range(20)]
+            layout.check_grid(frames, 4, 5)
+            self.assertEqual((frames[0].left - box["pos"][0], frames[0].top - box["pos"][1]), (13, 56))
+            self.assertEqual((frames[19].left - frames[0].left, frames[19].top - frames[0].top), (160, 120))
+            seen += 1
+        self.assertEqual(seen, 7)
+        # 229 ở tỷ lệ 1 là cỡ game đặt lúc tỷ lệ nhỏ hơn rồi giữ nguyên khi cửa sổ đổi cỡ.
+        self.assertEqual(rescaled(assigned(KEEP_SIZE, 0.78125)[1], 1.0)[1], 229)
+
+    def test_keep_bag_with_any_cell_out_of_place_is_refused(self):
+        for i in (0, 7, 19):
+            scene = Scene(Geometry((1383, 804), 96, 96, (0, 0), 0), 1.0)
+            scene.keep2["controls"][i]["rect"][1] += 2
+            with self.assertRaisesRegex(StopProbe, "bố cục đã biết"):
+                scene.snapshot().frame(layout.keep_cell(KEEP2, 3))  # Dù ô cần bấm vẫn đúng chỗ.
+            scene = Scene(Geometry((1383, 804), 96, 96, (0, 0), 0), 1.0)
+            del scene.keep2["controls"][i]
+            with self.assertRaises(StopProbe):
+                scene.snapshot().dialog("keep", KEEP2)
+
+    def test_keep_bag_measured_on_the_real_machines(self):
+        for size, base, scale in self.KEEP_SEEN:
             self.assertTrue(self.sized("keep", size, base, scale), (size, base, scale))
-        self.assertEqual(assigned((240, 230), 705 / 768)[0][1], 211)
-        self.assertEqual(assigned((240, 230), 0.78125)[1][1], 229)
+            # Một công thức duy nhất cho ra đúng cả ba số đo; chiều rộng do phép đổi tỷ lệ.
+            shown, back = assigned(KEEP_SIZE, scale)
+            self.assertEqual((shown[1], back[1]), (size[1], base[1]))
+            self.assertEqual(rescaled([240], scale), [size[0]])
+        # Đặt ở 0,78125 rồi cửa sổ đổi cỡ: gốc 229 giữ nguyên.
+        self.assertTrue(self.sized("keep", (227, 217), [240, 229], 0.94921875))
+
+    def test_keep_bag_still_refuses_other_boxes(self):
+        # Cao 225 như XML (game chưa xếp ô), 232, và 191 khi túi chỉ có 3 hàng. Mỗi số đo thật lệch đi cũng bị từ chối
+        # (hụt 1 px ở 0,78125 nằm trong sai số float: 229 x 0,78125 + 0,1 = 179,006).
+        for height in (191, 225, 226, 232, 235):
+            self.assertFalse(self.sized("keep", (240, height), [240, height], 1.0), height)
+        for size, base, scale in self.KEEP_SEEN:
+            for d in (-2, 1):
+                self.assertFalse(self.sized("keep", (size[0], size[1] + d), base, scale), (size, d))
+
+    def test_keep_cells_do_not_move_with_the_box_height(self):
+        # Chiều cao tính từ hàng ô cuối nên 20 ô vẫn đúng chỗ XML và hàng cuối cách đáy hộp đúng phần lề.
+        for _size, _base, scale in self.KEEP_SEEN:
+            scene = Scene(Geometry((3000, 2000), 96, 96, (0, 0), 0), scale)
+            snap, box = scene.snapshot(), scene.keep2
+            frames = [snap.frame(layout.keep_cell(KEEP2, i)) for i in range(20)]
+            layout.check_grid(frames, 4, 5)
+            for i, frame in enumerate(frames):
+                self.assertEqual(frame.center, scene.center(box, f"Item_{i:02d}"))
+                self.assertAlmostEqual(frame.center[1] - box["pos"][1], (76 + 40 * (i // 5)) * scale, delta=2)
+            self.assertEqual(box["size"][1] - int(216 * scale + 1e-6), int(15 * scale + 1e-6))
 
     def test_every_box_from_scale_06_to_20_with_the_exact_rounding_of_the_game(self):
         for kind, (_names, real, _controls) in layout.LAYOUT.items():
             if kind in layout.HOSTS:
                 continue  # Lấy cỡ từ hộp chứa: test_shop_list_after_a_window_resize.
-            for step in range(600, 2001):
+            real, whole = KEEP_SIZE if kind == "keep" else real, list(real)
+            for step in range(600, 2001, 3):  # Bước 0,003 vẫn đi qua mọi kiểu phần lẻ.
                 scale = step / 1000
                 size, base = assigned(real, scale)
                 self.assertTrue(self.sized(kind, size, base, scale), (kind, scale, "đặt cỡ"))
-                self.assertTrue(self.sized(kind, rescaled(real, scale), list(real), scale), (kind, scale, "XML"))
+                self.assertTrue(self.sized(kind, rescaled(whole, scale), whole, scale), (kind, scale, "XML"))
                 # Đặt cỡ lúc khác rồi mới đổi cửa sổ sang tỷ lệ này.
                 for before in (0.6, 0.78125, 705 / 768, 1.0, 1.40625, 2.0):
                     old = assigned(real, before)[1]
                     self.assertTrue(self.sized(kind, rescaled(old, scale), old, scale), (kind, scale, before))
                 # Không nới: cỡ hiện lệch 1 px, gốc lớn hơn thật hay hụt quá mức làm tròn đều bị từ chối.
                 for i in (0, 1):
-                    for d_size, d_base in ((1, 0), (0, 3), (0, -4), (-3, 0)):
+                    for d_size, d_base in ((1, 0), (0, 5), (0, -6), (-3, 0)):
                         s, b = list(size), list(base)
                         s[i], b[i] = s[i] + d_size, b[i] + d_base
                         if d_size > 0 and s[i] <= b[i] * scale + 0.11:

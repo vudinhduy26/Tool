@@ -57,7 +57,9 @@ Tọa độ = vùng vẽ + vị trí hộp + vị trí control, nhân DPI màn h
 Tỷ lệ giao diện (0x47f3c0) = min(rộng/1024, cao/768). Trên 1 thì người chơi tự chỉnh từ 1 tới mức đó.
 Cao 600 cho 0,78125. Full 1920×1200 ở 150% cho từ 1 tới 1,04. Full 1920×1080 ở 100% cho từ 1 tới 1,41.
 
-Hộp Túi Đế Vương cao 229, không phải 225 như XML: game (0xa97812) lấy số lớn hơn giữa XML và ảnh nền.
+Hộp Túi Đế Vương không cao 225 như XML: game (RVA 0x65d010) đặt lại chiều cao bằng đáy hàng ô cuối cộng lề 15, tức
+int(216 × tỷ lệ) + int(15 × tỷ lệ): 179 ở 0,78125, 211 ở 0,918, 231 ở 1. Cỡ gốc suy ngược từ số đã bỏ phần lẻ (229, 230
+hoặc 231) và giữ nguyên khi cửa sổ đổi cỡ, nên ở tỷ lệ 1 hộp có thể cao 229 hoặc 231. Vị trí 20 ô không đổi theo.
 Danh sách món Shop J là hộp con, lấy cỡ từ control Sub_Item 501×354 của Shop J rồi suy ngược cỡ gốc, nên cỡ gốc
 đổi 354 hoặc 355 theo tỷ lệ. Bản dò so đúng phép làm tròn đó.
 
