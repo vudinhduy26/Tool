@@ -287,6 +287,8 @@ def evaluate_weapon_reading(cfg: AppConfig, reading: WeaponReading) -> WeaponEva
         else:
             return WeaponEvaluation(opts, skill_summary, UNCLEAR_OPT, False, UNCLEAR_OPT)
         return WeaponEvaluation(opts, skill_summary, f"Bỏ qua OPT mờ vì {reason} | {skill_summary}", False)
+    if opts.is_match and rule.enabled and not skill_matches:
+        opts.summary = f"Đủ OPT nhưng chưa đúng kỹ năng (khớp {opts.matched_count} dòng, cần ≥ {opts.target_count})"
     summaries = ([opts.summary] if cfg.weapon_use_opts else []) + ([skill_summary] if rule.enabled else [])
     is_match = ((cfg.weapon_use_opts or rule.enabled) and (opts.is_match or not cfg.weapon_use_opts)
                 and (skill_matches or not rule.enabled) and not issue)
