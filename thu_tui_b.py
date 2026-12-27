@@ -75,8 +75,8 @@ class BagTrial:
             raise self.Refused("Cấu hình đang để món đạt nằm lại Túi B, không chuyển sang Túi Đế Vương.")
         if c.destroy_order != "item_then_btn" or c.destroy_confirm_point or not c.destroy_press_enter:
             raise self.Refused("Lệnh này chỉ hỗ trợ cách hủy: bấm món, bấm nút Hủy, rồi Enter.")
-        c.no_mouse_mode = c.frida_text_mode = c.frida_layout_mode = c.scan_only = True  # arm() mới mở khóa bấm.
-        c.frida_text_compare = c.auto_arrange_windows = c.buy_toggle_j = c.beep_on_match = c.save_match_screenshot = False
+        c.no_mouse_mode = c.frida_layout_mode = c.scan_only = True  # arm() mới mở khóa bấm.
+        c.auto_arrange_windows = c.buy_toggle_j = c.beep_on_match = c.save_match_screenshot = False
         c.buy_qty_value, c.max_batches = QTY, 1
         if self.resume:
             self.pending = pending_items(self.resume)
@@ -103,7 +103,7 @@ class BagTrial:
         return {i for i, is_empty in enumerate(empty) if not is_empty}
 
     def _used(self):
-        first, second = (self.tab._read_bag_usage(self.region) for _ in range(2))
+        first, second = (self.tab._read_bag_usage() for _ in range(2))
         return first if first == second else None
 
     def _expect_used(self, used: int, when: str) -> None:

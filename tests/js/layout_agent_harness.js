@@ -72,6 +72,7 @@ function dialog(d, manager) {
     set(p, { 0x28c: from ? Number(from.id) : 0, 0x288: d.held ? d.held.pack : 0 });
     if (from) mem.set(Number(from.id) + 0x12c, d.held.slot);
   }
+  if (d.used) set(p, { 0x294: Number(d.controls.find(c => c.name === 'Txt_BagNum').id) });
   if (d.ask) set(p, { 0x168: d.ask.slot, 0x16c: d.ask.pack });
   for (const [n, off] of Object.entries(members[d.kind] || {})) mem.set(p + off, Number(d.members[n]));
   return p;
@@ -141,6 +142,8 @@ async function shot(change, ...managers) {
   out.unreadable = await shot(() => mem.delete(last + 0x9c), GAME, TOP);
   const item = scene.dialogs.find(d => d.kind === 'artifact').controls.find(c => c.name === 'Img_Item');
   out.badMaterial = await shot(() => mem.set(mem.get(Number(item.id) + 0xb8) - 8, 99999), GAME, TOP);
+  const bag = Number(scene.dialogs.find(d => d.used).id);
+  out.otherLabel = await shot(() => mem.set(bag + 0x294, 0x777), GAME, TOP);
   const drag = Number(scene.dialogs.find(d => d.kind === 'drag').id);
   out.dragEmpty = await shot(() => mem.set(drag + 0x28c, 0), GAME, TOP);
   out.dragBad = await shot(() => mem.set(drag + 0x28c, 0x777), GAME, TOP);

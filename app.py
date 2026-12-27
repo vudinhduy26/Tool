@@ -34,7 +34,7 @@ from config import (
     default_hoa_son_rules, weapon_change_timeout,
 )
 from matcher import EvaluationResult
-from ocr_engine import VietnameseOCREngine
+from screen_capture import capture_region
 from region_picker import RegionPicker, to_client
 from screen_selector import ScreenOverlaySelector
 from tu_linh_tab import TuLinhTab
@@ -132,7 +132,6 @@ class AutoTayLuyenApp:
         self.config = AppConfig.load()
         if self.config.weapon_capture_mode == "wgc" and not CONFIG_PATH.exists() and wgc_problem():
             self.config.weapon_capture_mode = "screen"  # Máy mới nhưng không chụp được bằng WGC.
-        self.ocr = VietnameseOCREngine()
 
         self._running = False
         self._stop_event = threading.Event()
@@ -159,11 +158,6 @@ class AutoTayLuyenApp:
         self._build_ui()
         self._load_config_to_ui()
         self._start_hotkey_listener()
-        if SCAN_ONLY_FORCED:
-            # Bản quét thử: Túi B đọc bằng Frida; OCR chỉ tải khi thật sự cần (bật 'So sánh với OCR' hoặc nút thử).
-            self._log("Bản QUÉT THỬ: không tải OCR lúc khởi động.")
-        else:
-            self._warmup_ocr_async()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -275,13 +269,13 @@ class AutoTayLuyenApp:
         notebook.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
 
         self.bag_tab = BagFilterTab(
-            notebook, self.root, self.ocr, on_before_start=lambda: self._stop_other_tabs("bag"),
+            notebook, self.root, on_before_start=lambda: self._stop_other_tabs("bag"),
             game_target=self.game_target,
         )
         notebook.add(self.bag_tab, text="Mua & lọc Túi B")
 
         self.tulinh_tab = TuLinhTab(
-            notebook, self.root, self.ocr, on_before_start=lambda: self._stop_other_tabs("tulinh"),
+            notebook, self.root, on_before_start=lambda: self._stop_other_tabs("tulinh"),
             game_target=self.game_target,
         )
         notebook.add(self.tulinh_tab, text="Tứ Linh")
@@ -425,7 +419,7 @@ class AutoTayLuyenApp:
 
         row_b = ttk.Frame(cfg_frame)
         row_b.pack(fill=tk.X, pady=4)
-        ttk.Label(row_b, text="Đọc OPT và kỹ năng bằng Frida (chuỗi của game), không dùng OCR.",
+        ttk.Label(row_b, text="Đọc OPT và kỹ năng bằng Frida (chuỗi của game).",
                   foreground="#475569").pack(side=tk.LEFT)
 
         row_modes = ttk.Frame(cfg_frame)
@@ -1259,7 +1253,7 @@ class AutoTayLuyenApp:
             else:
                 self._check_weapon_view(hwnd, client, bounds)
                 try:
-                    raw = self.ocr.capture_region(bounds)
+                    raw = capture_region(bounds)
                 except Exception as exc:
                     raise WeaponFrameUnavailable(f"Chụp màn hình vùng {bounds} lỗi: {exc}") from exc
                 self._check_weapon_view(hwnd, client, bounds)
@@ -1307,7 +1301,7 @@ class AutoTayLuyenApp:
     def _read_weapon_frida(self, cfg: AppConfig, hwnd: int, region, hover_weapon, capture, stop: threading.Event,
                            previous, scale: float, *, neutral=None, guard=None,
                            client=None, whole_client=lambda: False) -> Optional[WeaponReading]:
-        """Đọc mọi OPT + kỹ năng của vũ khí bằng Frida. Không OCR. Lỗi/không chắc → reading.issue để luồng gọi DỪNG."""
+        """Đọc mọi OPT + kỹ năng của vũ khí bằng Frida. Lỗi/không chắc → reading.issue để luồng gọi DỪNG."""
         blank = Image.new("RGB", (max(1, region[2]), max(1, region[3])), (15, 23, 42))
         reader = self._weapon_frida_reader()
         try:
@@ -2022,17 +2016,6 @@ class AutoTayLuyenApp:
         self.txt_log.insert(tk.END, f"[{now}] {msg}\n")
         self.txt_log.see(tk.END)
         self.txt_log.configure(state=tk.DISABLED)
-
-    def _warmup_ocr_async(self) -> None:
-        def load() -> None:
-            try:
-                self.ocr.ensure_loaded()
-                self.root.after(0, lambda: self._log("Đã tải bộ đọc chữ cho Túi B (dòng 'Dùng' và ô số lượng khi mua). "
-                                                     "Vũ Khí và Tứ Linh đọc bằng Frida."))
-            except Exception as exc:
-                self.root.after(0, lambda err=str(exc): self._log(f"Lỗi tải bộ đọc chữ của Túi B: {err}"))
-
-        threading.Thread(target=load, daemon=True).start()
 
     def _start_hotkey_listener(self) -> None:
         def on_press(key: keyboard.Key | keyboard.KeyCode | None) -> None:

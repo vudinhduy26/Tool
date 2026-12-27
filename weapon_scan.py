@@ -44,7 +44,7 @@ def resolve_weapon_region(region: Rect, reference: Rect | None, client: Rect) ->
             raise ValueError(size_changed("Vùng OPT", reference[2:], client[2:]))
         region = (region[0] - reference[0] + client[0], region[1] - reference[1] + client[1], *region[2:])
     if min(region[2:]) < 10 or not contains_region(client, region):
-        raise ValueError("Vùng OCR phải nằm trọn trong phần hiển thị game. Hãy chọn lại.")
+        raise ValueError("Vùng đọc phải nằm trọn trong phần hiển thị game. Hãy chọn lại.")
     return region
 
 
@@ -175,7 +175,7 @@ class WeaponReading:
     tooltip_missing: bool = False
     # Hệ số chuẩn hóa DPI đã áp cho raw/scene; detected và selection tính theo ảnh đã chuẩn hóa.
     scale: float = 1.0
-    # Đọc bằng Frida: khóa nội dung (OPT + kỹ năng) để nhận ra kết quả cũ sau khi bấm; rỗng = OCR.
+    # Đọc bằng Frida: khóa nội dung (OPT + kỹ năng) để nhận ra kết quả cũ sau khi bấm.
     text_key: str = ""
     # OPT Frida đọc được kể cả khi không xác nhận được bảng đang hiện; chỉ để hiện lúc vẽ vùng, không dùng để quyết định.
     opts_seen: tuple[str, ...] = ()

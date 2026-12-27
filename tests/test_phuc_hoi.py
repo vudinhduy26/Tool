@@ -130,7 +130,7 @@ class DrawnOverTests(Case):
         self.assertEqual(len(game.images), 1)
 
         def lying(game, tab):
-            tab._read_bag_usage = lambda _r: (0, 130)
+            tab._read_bag_usage = lambda: (0, 130)
         game = self.run_f7(BAD[:1], setup=lying)
         self.check(game, BAD[:1], finished=False)
         self.assertIn("bộ nhớ túi đều thấy món ở ô #1", game.reason)

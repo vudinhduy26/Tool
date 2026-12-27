@@ -159,8 +159,8 @@ def check_bag(tab, report: Report, stop: threading.Event, deadline: float) -> No
     from scan_only import frida_read_problem
     name, label = "Túi B", "[Tự kiểm tra]"
     c = tab.config
-    c.no_mouse_mode = c.frida_text_mode = c.frida_layout_mode = c.scan_only = True
-    c.no_mouse_click_style, c.frida_text_compare = "plain", False
+    c.no_mouse_mode = c.frida_layout_mode = c.scan_only = True
+    c.no_mouse_click_style = "plain"
     tab._stop_event = stop
     left = lambda: deadline - time.perf_counter()
     good, bad, compared, opened, others = 0, [], 0, [], 0
@@ -246,7 +246,7 @@ def open_app(app_module, pid: int, report: Report, *, allow=()):
     for name in ("askyesno", "askokcancel", "askretrycancel", "askquestion"):
         setattr(boxes, name, lambda *_a, **_kw: False)
     ui = app_module.AutoTayLuyenApp
-    ui._start_hotkey_listener = ui._warmup_ocr_async = lambda self: None
+    ui._start_hotkey_listener = lambda self: None
     # Đúng PID được giao, không bao giờ rơi sang cửa sổ game khác; không đọc và không ghi game_target.json.
     app_module.GameTarget = type("OnePid", (GameTarget,), {
         "load": classmethod(lambda cls, *_a, **_kw: cls(pid)), "save": lambda self: None})

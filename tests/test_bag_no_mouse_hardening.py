@@ -2,6 +2,7 @@ import tempfile
 import threading
 from pathlib import Path
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -280,6 +281,7 @@ class SingleSortClickTests(unittest.TestCase):
         tab._reg = Mock(return_value=(100, 80, 200, 280))
         tab._pt = Mock(return_value=(1709, 913))
         tab._read_bag_usage = Mock(return_value=(15, 130))
+        tab._frida_text_session = Mock(side_effect=lambda *_a, **_k: nullcontext())
         tab._count_filled_visible_slots = Mock(return_value=15)  # Sắp xếp không đổi số món.
         tab._cursorless = Mock(style=style)
         hook = Mock()

@@ -170,6 +170,21 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.read(world([equipment()])).lines, expected())
         self.assertEqual(expected()[:3], ("Lực Đạo + 100", "Sinh Lực + 9000", "Kháng Thổ+ 20%"))
 
+    def test_usage_counts_filled_cells_within_the_capacity_like_the_game(self):
+        for tab in mem.PACKS:
+            m = world([equipment(), None, equipment(), None, equipment()], tab=tab)
+            bag, dialog = mem.BagMemory(m, BASE, DIGEST), {"id": hex(DIALOG)}
+            for total, used in ((5, 3), (4, 2)):
+                m.u32(BAG + 0x24, total)
+                self.assertEqual(bag.usage(dialog), (used, total))
+            for total in (0, 6):
+                m.u32(BAG + 0x24, total)
+                with self.assertRaisesRegex(mem.Unreadable, "sức chứa"):
+                    bag.usage(dialog)
+        m.u32(DIALOG + 0x288, 9)
+        with self.assertRaisesRegex(mem.Unreadable, "thẻ Túi B lạ"):
+            bag.usage(dialog)
+
     def test_every_tab_uses_its_own_pack(self):
         for tab in mem.PACKS:
             with self.subTest(tab):
@@ -405,7 +420,7 @@ class ProbeTests(unittest.TestCase):
         root = Path(mem.__file__).parent
         users = [p.name for p in root.glob("*.py") if "import bag_memory" in (code := p.read_text(encoding="utf-8"))
                  or "from bag_memory" in code]
-        self.assertEqual(sorted(users), ["do_bo_nho.py", "loc_loat.py", "vu_khi_bo_nho.py"])
+        self.assertEqual(sorted(users), ["bag_counter.py", "do_bo_nho.py", "loc_loat.py", "vu_khi_bo_nho.py"])
 
 
 if __name__ == "__main__":

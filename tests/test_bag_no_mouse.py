@@ -2,12 +2,10 @@ import json
 import tempfile
 import threading
 import unittest
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-import numpy as np
 from PIL import Image
 
 import bag_cursorless as bc
@@ -246,10 +244,9 @@ class ModeTests(unittest.TestCase):
         with patch("bag_filter_tab.get_physical_cursor_pos", return_value=(900, 900)):
             self.assertFalse(tab._user_moved_mouse())
         tab._game_geometry = Mock(return_value=(HWND, (0, 0, 1000, 800)))
-        tab.ocr = Mock()
-        with self.assertRaisesRegex(GameWindowError, "WGC"):
+        with patch("bag_filter_tab.capture_region") as screen, self.assertRaisesRegex(GameWindowError, "WGC"):
             tab._grab_region((1, 2, 3, 4))
-        tab.ocr.capture_region.assert_not_called()
+        screen.assert_not_called()
 
     def test_minimized_or_closed_game_stops_with_clear_reason(self):
         tab = make_tab(BagFilterConfig(no_mouse_mode=True))
@@ -371,64 +368,6 @@ class SessionTests(unittest.TestCase):
         self.hook.detach.assert_called_once_with("Xong [Túi B]")
 
 
-class ScanSafetyTests(unittest.TestCase):
-    def simulate(self, *, tooltip_changes):
-        tab = Mock()
-        c = tab.config = BagFilterConfig(no_mouse_mode=True, auto_arrange_windows=False, frida_text_mode=False)
-        c.bag_grid_region = (0, 0, 200, 280)
-        c.sort_btn_point = (300, 300)
-        c.page_mode = "sort"
-        c.auto_buy_enabled = False
-        c.hover_delay = 0
-        slots = compute_grid_centers(c.bag_grid_region, 7, 5)
-        bag = list(range(10))
-        destroyed = []
-        tab._batch_count = tab._scanned_count = tab._empty_count = tab._destroyed_count = 0
-        tab._stop_event.is_set.return_value = tab._stop_event.wait.return_value = False
-        tab._yield_if_user_active.return_value = tab._sleep_with_yield.return_value = False
-        tab._wait_real_cursor_off_game.return_value = tab._real_cursor_on_game.return_value = False
-        tab._cursorless_session.side_effect = lambda label: nullcontext()
-        tab.root.after.side_effect = lambda delay, callback, *args: callback(*args)
-        tab._reg.side_effect = tab._pt.side_effect = lambda point: point
-        tab._game_geometry.return_value = (None, None)
-        grabs = iter(range(10_000))
-        dark, bright = Image.new("RGB", (40, 40), "#101010"), Image.new("RGB", (40, 40), "#30d040")
-        tab._grab_region.side_effect = lambda reg: bright if tooltip_changes and next(grabs) % 2 else dark
-        tab._grab_tooltip.side_effect = lambda reg: tab._grab_region(reg)
-        tab._px.side_effect = round
-        tab._count_filled_visible_slots.side_effect = lambda *args: sum(1 for item in bag[:35] if item is not None)
-        tab._read_bag_usage.side_effect = lambda reg: (sum(1 for item in bag if item is not None), 130)
-        tab._being_destroyed_cells = Mock(return_value=[])  # Không có ô tạm 'Đang tiêu hủy'.
-        tab._is_slot_empty_fast.side_effect = lambda x, y: (slots.index((x, y)) >= len(bag)
-                                                            or bag[slots.index((x, y))] is None)
-        tab._read_bag_tooltip.return_value = (["Thuộc tính", "Không đạt yêu cầu"], "full")
-        tab._evaluate_tooltip_lines.return_value.is_match = False
-
-        def destroy(x, y):
-            destroyed.append(slots.index((x, y)))
-            bag[slots.index((x, y))] = None
-
-        tab._perform_destroy_slot.side_effect = destroy
-        with patch("bag_filter_tab.time.sleep"), patch("bag_filter_tab.get_monitor_rects"), \
-                patch("bag_filter_tab.enable_thread_dpi_awareness"):
-            BagFilterTab._auto_loop(tab)
-        tab.stop_auto.assert_called_once()
-        return destroyed, tab.stop_auto.call_args.args[0], tab
-
-    def test_unchanged_tooltip_is_never_destroyed(self):
-        destroyed, reason, tab = self.simulate(tooltip_changes=False)
-        self.assertEqual(destroyed, [])
-        self.assertIn("không hiện tooltip khi rê ảo", reason)
-        tab._read_bag_tooltip.assert_not_called()
-        warnings = [entry.args[0] for entry in tab._log.call_args_list if "KHÔNG hủy" in entry.args[0]]
-        self.assertEqual(len(warnings), 3)
-
-    def test_changed_tooltip_scans_and_destroys_as_before(self):
-        destroyed, reason, _ = self.simulate(tooltip_changes=True)
-        self.assertEqual(destroyed, list(range(10)))
-        self.assertIn("Đã lọc xong", reason)
-
-
 class GoodItemTests(unittest.TestCase):
     def test_failed_cursorless_move_stops_at_once_without_retry_clicks(self):
         tab = make_tab(BagFilterConfig(keep_move_mode="drag", keep_grid_region=(500, 0, 100, 100),
@@ -455,68 +394,21 @@ class GoodItemTests(unittest.TestCase):
         tab._save_move_fail_snapshot.assert_called_once()
 
 
-def quantity_frame(ink=True):
-    # Popup 22/12, ô tối giữa đuôi nhãn và hai nút tăng giảm.
-    image = Image.new("RGB", (120, 28), "#182030")
-    image.paste("white", (0, 5, 9, 19))
-    image.paste("white", (100, 3, 109, 11))
-    image.paste("gray", (100, 18, 109, 24))
-    image.paste("#111111", (25, 4, 32, 24))
-    image.paste("#151515", (31, 4, 32, 24))
-    for y in range(2, 26):
-        image.paste((y//2,)*3, (33, y, 92, y+1))
-    if ink:
-        image.paste("white", (40, 6, 55, 20))
-    return image
-
-
-def caret_frame(tail="caret"):
-    """Ô SL '100' như ảnh 22/12 17:40 (chữ số cao 11 px) + nét cuối: 'caret' = vạch 2 px dài xuống dưới chân chữ số
-    8 px (con trỏ), 'one' = vạch cao bằng chữ số (có thể là chữ số 1), None = không có nét, 'blank' = ô trống."""
-    image = quantity_frame(False)
-    if tail == "blank":
-        return image
-    for x0 in (45, 52, 60):
-        image.paste("white", (x0, 7, x0 + 5, 18))
-    if tail == "caret":
-        image.paste("white", (67, 7, 69, 26))
-    elif tail == "one":
-        image.paste("white", (67, 7, 69, 18))
-    return image
-
-
 class BuyQuantityTests(unittest.TestCase):
-    def test_buy_is_not_confirmed_when_quantity_reads_wrong(self):
-        tab = make_tab(BagFilterConfig(buy_qty_value=100))
-        tab._game_geometry = Mock(return_value=(HWND, (0, 0, 1000, 800)))
-        tab._grab_region = Mock(return_value=quantity_frame())
-        tab.ocr = Mock()
-        tab.ocr.recognize_image.return_value = (["1"], None, 0)
-        with self.assertRaisesRegex(ValueError, "Chưa bấm Mua"):
-            tab._verify_buy_qty(500, 400, 100)
-        tab._grab_region.assert_called_once_with((440, 386, 120, 28))
-        tab.ocr.recognize_image.return_value = (["100"], None, 0)
-        tab._verify_buy_qty(500, 400, 100)
-
-    def buy_tab(self, readings, qty=100, *, qty_point=(0.5, 0.5)):
-        """readings: lần lượt các dòng OCR ô SL (sau khi xóa, rồi 2 lần sau khi gõ)."""
-        tab = make_tab(BagFilterConfig(frida_text_mode=False, buy_qty_point=qty_point, buy_confirm_point=(0.6, 0.6), buy_qty_value=qty))
+    def buy_tab(self, qty=100):
+        tab = make_tab(BagFilterConfig(buy_qty_point=(0.5, 0.5), buy_confirm_point=(0.6, 0.6), buy_qty_value=qty))
         tab._cursorless = Mock()
         tab._get_current_buy_point = Mock(return_value=(0.3, 0.1))
         tab._pt = Mock(side_effect=lambda p: (int(p[0] * 1000), int(p[1] * 1000)))
         tab._game_geometry = Mock(return_value=(HWND, (0, 0, 1000, 800)))
-        tab._grab_region = Mock(side_effect=[quantity_frame(lines != [""]) for lines in readings])
-        tab.ocr = Mock()
-        tab.ocr.recognize_image.side_effect = [(lines, None, 0) for lines in readings if lines != [""]]
+        tab._grab_region = Mock(side_effect=AssertionError("mua không được đọc số lượng từ ảnh"))
         order = []
         tab._do_click = Mock(side_effect=lambda x, y: order.append(("click", (x, y))))
         tab._do_clear_number = Mock(side_effect=lambda **kw: order.append(("clear",)))
         tab._do_type_digits = Mock(side_effect=lambda text: order.append(("type", text)))
-        tab._do_type_chars = Mock(side_effect=lambda text: order.append(("chars", text)))
         tab._stop_event = Mock()
         tab._stop_event.wait.return_value = False
         tab._do_type_number = Mock(side_effect=AssertionError("không được gõ nối không xóa"))
-        tab._qty_total_value = Mock(return_value=None)  # Dòng 'Nguyên Bảo' không đọc được trừ khi test đặt.
         return tab, order
 
     def run_buy(self, tab, **kwargs):
@@ -525,7 +417,7 @@ class BuyQuantityTests(unittest.TestCase):
 
     def frida_buy_tab(self, qty=100):
         """Tab Túi B thật + bộ đọc ô SL thật; chỉ game và Frida là giả. Phím của tool đổi chữ trong ô giả."""
-        tab, order = self.buy_tab([], qty=qty)
+        tab, order = self.buy_tab(qty)
         digest = next(d for d, build in BUILDS.items() if "popup" in build)
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "xajh.exe").write_bytes(b"")
@@ -536,10 +428,9 @@ class BuyQuantityTests(unittest.TestCase):
                                 return_value=Geometry((1000, 800), 96, 96, (0, 0), 0)))
         self.enterContext(patch("quantity_source.hashlib.sha256")).return_value.hexdigest.return_value = digest
         game = FakeGame(60480, folder / "xajh.exe", spot={"id": "A", "rect": [479, 491, 42, 18], "scale": 0.75})
-        tab.config.frida_text_mode = tab._frida_text_active = True
+        tab._frida_text_active = True
         tab._text_reader = Mock(pid=60480, attached=True)
         tab._text_reader.quantity_reader.side_effect = lambda hwnd, build: QuantityReader(game, 60480, hwnd, build)
-        tab._qty_box_numbers = Mock(side_effect=AssertionError("OCR không được tham gia khi dùng Frida"))
         tab._do_clear_number.side_effect = lambda **kw: (order.append(("clear",)), setattr(game, "text", ""))
         tab._do_type_digits.side_effect = lambda text: (order.append(("type", text)), setattr(game, "text", text))
         tab._dpi_scale = Mock(return_value=1)
@@ -550,7 +441,6 @@ class BuyQuantityTests(unittest.TestCase):
             self.run_buy(tab, **kwargs)
         self.assertNotIn(("click", (600, 600)), order)
         self.assertEqual(game.live, set())
-        tab.ocr.recognize_image.assert_not_called()
 
     def logs(self, tab):
         return "\n".join(c.args[0] for c in tab._log.call_args_list)
@@ -576,7 +466,6 @@ class BuyQuantityTests(unittest.TestCase):
                         self.assertIn("Nguồn đọc: CDlgQshopCheckSingle/Edt_InputNum", text)
                         self.assertIn(f"sau khi nhập: đọc ['{qty}']", text)
                         self.assertEqual("ngay trước khi bấm Mua" in text, confirm)
-                        tab.ocr.recognize_image.assert_not_called()
                         tab._grab_region.assert_not_called()
 
     def test_layout_mode_buys_only_through_verified_buttons(self):
@@ -690,27 +579,10 @@ class BuyQuantityTests(unittest.TestCase):
             self.assert_stopped(tab, order, game, reason)
             self.assertEqual(order, [])
 
-    def test_frida_turned_off_keeps_ocr_and_logs_reason(self):
-        tab, order = self.buy_tab([[""], ["100"], ["100"]])
-        self.run_buy(tab)
-        self.assertEqual(order[-1], ("click", (600, 600)))
-        self.assertIn("Nguồn đọc: OCR. Lý do", self.logs(tab))
-
     def test_stop_button_during_frida_read_unhooks(self):
         tab, order, game = self.frida_buy_tab()
         tab._stop_event.wait.side_effect = lambda seconds: game.takes >= 6
         self.assert_stopped(tab, order, game, "Đã dừng")
-
-    def test_custom_narrow_stroke_never_counts_as_number_or_blank(self):
-        tab, _ = self.buy_tab([])
-        mark = quantity_frame(False)
-        mark.paste("white", (44, 4, 46, 23))
-        tab._grab_region.side_effect = [mark] * 8 + [mark] * 2 + [quantity_frame(False)]
-        for expected in (None, 100):
-            with self.assertRaisesRegex(ValueError, "Nét quá hẹp"):
-                tab._qty_box_numbers(500, 500, expected=expected, allow_total=False)
-        self.assertEqual(tab._qty_box_numbers(500, 500, allow_total=False), [])
-        tab.ocr.recognize_image.assert_not_called()
 
     @patch("bag_filter_tab.window_pid", return_value=60480)
     @patch("bag_filter_tab.win32gui.SetForegroundWindow")
@@ -750,231 +622,21 @@ class BuyQuantityTests(unittest.TestCase):
             self.run_buy(tab, confirm=False)
         self.assertEqual(order, [])
 
-    def test_missing_or_ambiguous_frame_cannot_authorize_typing(self):
-        flat = quantity_frame(False)
-        flat.paste("black", (33, 2, 92, 26))
-        for bad in (None, Image.new("RGB", (120, 28)), Image.new("RGB", (119, 28)), flat):
-            tab, order = self.buy_tab([])
-            tab._grab_region = Mock(return_value=bad)
-            with self.assertRaisesRegex(ValueError, "không rõ"):
-                self.run_buy(tab)
-            self.assertEqual([o[0] for o in order], ["click", "click", "clear"])
-
-    def test_no_ocr_result_on_visible_marks_never_retypes(self):
-        for lines in ([], [""], ["g �"], ["SL:"], ["1", "00"]):
-            tab, order = self.buy_tab([])
-            tab._grab_region = Mock(side_effect=[quantity_frame(False), quantity_frame()])
-            tab.ocr.recognize_image = Mock(return_value=(lines, None, 0))
-            with self.assertRaisesRegex(ValueError, "không rõ"):
-                self.run_buy(tab)
-            self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
-            self.assertEqual(tab.ocr.recognize_image.call_args.args[0].size, (59, 24))
-
-    def test_popup_region_at_primary_and_secondary_dpi(self):
-        tab, _ = self.buy_tab([])
-        tab._game_geometry.return_value = (HWND, (170, 131, 1581, 900))
-        for scale, size in ((1, (120, 28)), (0.5, (240, 56)), (1.5, (80, 19))):
-            tab._dpi_scale = Mock(return_value=scale)
-            tab._grab_region = Mock(return_value=quantity_frame(False).resize(size))
-            self.assertEqual(tab._qty_box_numbers(897, 591), [])
-            w, h = size
-            tab._grab_region.assert_called_once_with((897 - w//2, 591 - h//2, w, h))
-        tab.ocr.recognize_image.assert_not_called()
-
-    def test_caret_must_disappear_before_blank(self):
-        mark = quantity_frame(False)
-        mark.paste("white", (40, 5, 42, 21))
-        tab, _ = self.buy_tab([])
-        tab._grab_region = Mock(side_effect=[mark, mark, mark, quantity_frame(False)])
-        with self.assertRaisesRegex(ValueError, "không rõ"):
-            tab._qty_box_numbers(500, 500)
-        self.assertEqual(tab._qty_box_numbers(500, 500), [])
-        tab.ocr.recognize_image.assert_not_called()
-
-    def test_default_1_is_cleared_before_typing_100_and_buy_only_after_exact_reads(self):
-        tab, order = self.buy_tab([[""], ["100"], ["100"]])
-        self.run_buy(tab)
-        self.assertEqual(order, [("click", (300, 100)), ("click", (500, 500)), ("clear",), ("type", "100"),
-                                 ("click", (600, 600))])
-
-    def test_quantity_one_is_also_cleared_then_typed(self):
-        tab, order = self.buy_tab([[""], ["1"], ["1"]], qty=1)
-        self.run_buy(tab)
-        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
-        self.assertEqual(order[3], ("type", "1"))
-
-    def test_value_left_after_clearing_stops_before_typing(self):
-        # Xóa không được hoặc game tự điền lại '1': không gõ thêm (tránh '1100'), không bấm Mua.
-        tab, order = self.buy_tab([["1"], ["1"]])
-        with self.assertRaisesRegex(ValueError, "vẫn đọc được \\['1'\\].*Không gõ thêm.*chưa bấm Mua"):
-            self.run_buy(tab)
-        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "clear"])
-
-    def test_clear_stops_early_or_finishes_budget(self):
-        for reads, pairs in [([[""]], [2]), ([["12"], [""]], [2, 6])]:
-            tab, order = self.buy_tab(reads + [["100"], ["100"]])
-            self.run_buy(tab, confirm=False)
-            self.assertEqual([c.kwargs["pairs"] for c in tab._do_clear_number.call_args_list], pairs)
-            self.assertNotIn(("click", (600, 600)), order)
-
-    def test_stop_during_second_read_never_buys(self):
-        tab, order = self.buy_tab([[""], ["100"], ["100"]])
-        tab._stop_event.wait.side_effect = lambda seconds: tab._grab_region.call_count >= 3
-        with self.assertRaisesRegex(ValueError, "dừng"):
-            self.run_buy(tab)
-        self.assertNotIn(("click", (600, 600)), order)
-
-    def test_unclear_text_cannot_pass_as_empty_or_exact(self):
-        for reads in [[["?"]], [[""], ["100?"]], [[""], ["100"], ["l100"]]]:
-            tab, order = self.buy_tab(reads)
-            with self.assertRaisesRegex(ValueError, "không rõ"):
-                self.run_buy(tab)
-            self.assertNotIn(("click", (600, 600)), order)
-
-    def test_wrong_or_unclear_quantity_never_clicks_buy(self):
-        cases = {"1100 (gõ lặp)": [[""], ["1100"]], "1 (chưa nhận phím)": [[""], ["1"]],
-                 "OCR không có số": [[""], ["SL:"], ["SL:"], [""], ["SL:"]], "OCR rác": [[""], ["l0O"]],
-                 "hai số": [[""], ["100 1100"]], "lần 2 khác": [[""], ["100"], ["1100"]]}
-        for name, readings in cases.items():
-            with self.subTest(name):
-                tab, order = self.buy_tab(readings)
-                with self.assertRaisesRegex(ValueError, "Chưa bấm Mua"):
-                    self.run_buy(tab)
-                self.assertNotIn(("click", (600, 600)), order)
-
-    def test_digit_keys_without_chars_are_retyped_as_chars_then_bought(self):
-        # 21/12 22:54: game nhận 19 WM_KEYDOWN nhưng chỉ 8 WM_CHAR (Backspace); ô vẫn trống sau khi gõ '100'.
-        tab, order = self.buy_tab([[""], [""], [""], [""], ["100"], ["100"]])
-        self.run_buy(tab)
-        self.assertEqual(order, [("click", (300, 100)), ("click", (500, 500)), ("clear",), ("type", "100"),
-                                 ("click", (500, 500)), ("clear",), ("chars", "100"), ("click", (600, 600))])
-        self.assertTrue(any("gõ lại bằng ký tự" in c.args[0] for c in tab._log.call_args_list))
-
-    def test_slow_box_is_read_again_before_retyping(self):
-        tab, order = self.buy_tab([[""], [""], ["100"], ["100"]])
-        self.run_buy(tab)
-        self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type", "click"])
-
-    def test_retype_never_buys_unless_exact(self):
-        cases = {"vẫn trống": [[""], [""], [""], [""], [""]],
-                 "phím trễ cộng ký tự": [[""], [""], [""], [""], ["100100"]],
-                 "phím trễ trước khi xóa lại": [[""], [""], [""], ["100"]],
-                 "lần 2 khác": [[""], [""], [""], [""], ["100"], ["1"]]}
-        for name, readings in cases.items():
-            with self.subTest(name):
-                tab, order = self.buy_tab(readings)
-                with self.assertRaisesRegex(ValueError, "Chưa bấm Mua|chưa bấm Mua"):
-                    self.run_buy(tab)
-                self.assertNotIn(("click", (600, 600)), order)
-        tab, _ = self.buy_tab(cases["vẫn trống"])
-        with self.assertRaisesRegex(ValueError, "không có số thay vì đúng 100. Chưa bấm Mua.*bộ gõ") as caught:
-            self.run_buy(tab)
-        self.assertNotIn("Nguyên Bảo", str(caught.exception))
-
-    def test_quantity_1100_is_bought_only_when_it_is_the_wanted_amount(self):
-        tab, order = self.buy_tab([[""], ["1100"], ["1100"]], qty=1100)
-        self.run_buy(tab)
-        self.assertEqual(order[-1], ("click", (600, 600)))
-
-    def caret_tab(self, reads, tails):
-        tab, order = self.buy_tab([[""]] + [[v] for v in reads])
-        tab._grab_region = Mock(side_effect=[quantity_frame(False)] + [caret_frame(t) for t in tails])
-        return tab, order
-
-    def test_caret_after_number_is_a_correct_read_at_once(self):
-        # Chủ 22/12: ô hiện '100|' bấm Mua vẫn mua đúng 100. Con trỏ không cần tắt, không chụp lại vì con trỏ.
-        for reads in (["100|", "100|"], ["100|", "100"], ["100", "100I"], ["100l", "100|"]):
-            with self.subTest(reads=reads):
-                tab, order = self.caret_tab(reads, ["caret" if not v.isdigit() else None for v in reads])
-                self.run_buy(tab)
-                self.assertEqual(order[-1], ("click", (600, 600)))
-                self.assertEqual(tab._grab_region.call_count, 3)  # Trống + đúng hai lần đọc.
-                tab._qty_total_value.assert_not_called()
-        logs = [c.args[0] for c in tab._log.call_args_list]
-        self.assertTrue(any("cuối là con trỏ" in line for line in logs))
-
-    def test_caret_shape_rule(self):
-        drop = BagFilterTab._trailing_caret_drop
-        field = np.asarray(caret_frame("caret").crop((33, 2, 92, 26)).convert("L"))
-        self.assertGreaterEqual(drop(field), 4)
-        for tail in ("one", None):
-            field = np.asarray(caret_frame(tail).crop((33, 2, 92, 26)).convert("L"))
-            self.assertIsNone(drop(field))
-
-    def test_bar_that_may_be_a_digit_needs_the_total_line(self):
-        # Nét cuối cao bằng chữ số (có thể ô là '1001'), hoặc OCR trả '1001': chỉ Mua khi dòng tổng xác nhận đúng 100.
-        for reads, tails in ((["100|", "100|"], ["one", "one"]), (["1001", "1001"], ["caret", "caret"])):
-            with self.subTest(reads=reads):
-                tab, order = self.caret_tab(reads, tails)
-                tab._qty_total_value = Mock(return_value=100)
-                self.run_buy(tab)
-                self.assertEqual(order[-1], ("click", (600, 600)))
-                self.assertEqual(tab._qty_total_value.call_count, 4)  # Hai lần cho mỗi lần xác nhận.
-        for totals in ([None, None], [100, 99], [1000, 1000], [1001, 1001], [0, 0], [150, 150]):
-            with self.subTest(totals=totals):
-                tab, order = self.caret_tab(["100|"], ["one"])
-                tab._qty_total_value = Mock(side_effect=totals)
-                with self.assertRaisesRegex(ValueError, "không chắc là con trỏ.*Nguyên Bảo"):
-                    self.run_buy(tab)
-                self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
-
-    def test_wrong_digits_with_caret_still_stop(self):
-        # 22/12 17:35: '10|' khi đặt 100 (mất một phím) → dừng, không gõ thêm, không Mua; dòng tổng không cứu được.
-        for reads in (["10|"], ["1100|"], ["100|", "1100"], ["100|", "1001|"], ["100|", ""], ["100||"], ["100?"]):
-            with self.subTest(reads=reads):
-                tab, order = self.caret_tab(reads, ["caret" if v else "blank" for v in reads])
-                tab._qty_total_value = Mock(return_value=100)
-                with self.assertRaises(ValueError):
-                    self.run_buy(tab)
-                self.assertEqual([o[0] for o in order], ["click", "click", "clear", "type"])
-
-    def test_total_unambiguous_rule(self):
-        ok = BagFilterTab._qty_total_unambiguous
-        self.assertTrue(ok(100, 100))
-        self.assertTrue(ok(500, 100))
-        self.assertFalse(ok(1000, 100))  # Giá 10 × 100 hay giá 1 × 1000: không phân biệt được.
-        self.assertFalse(ok(1001, 100))
-        self.assertFalse(ok(99, 100))
-        self.assertFalse(ok(0, 100))
-
-    def test_total_line_region_and_reading(self):
-        tab, _ = self.buy_tab([])
-        del tab._qty_total_value
-        tab._game_geometry.return_value = (HWND, (170, 131, 1581, 900))
-        tab._dpi_scale = Mock(return_value=1)
-        for lines, value in ((["100"], 100), (["100 "], 100), (["1OO"], None), (["100", "8"], None), ([], None)):
-            tab._grab_region = Mock(return_value=Image.new("RGB", (70, 18)))
-            tab.ocr.recognize_image = Mock(return_value=(lines, None, 0))
-            self.assertEqual(tab._qty_total_value(897, 591), value)
-            tab._grab_region.assert_called_once_with((917, 615, 70, 18))
-        tab._game_geometry.return_value = (HWND, (0, 0, 900, 600))
-        self.assertIsNone(tab._qty_total_value(897, 591))  # Vùng ngoài client: không đọc.
-
     @patch.dict("os.environ", TNGH_QTY_DIAG="1")
-    def test_diagnostic_only_saves_quantity_and_blocks_purchase(self):
-        with tempfile.TemporaryDirectory() as folder, patch("bag_filter_tab.LOGS_DIR", Path(folder)):
-            tab, order = self.buy_tab([[""], ["100"], ["100"]])
-            tab.start_auto()
-            tab._log.assert_called_once()
-            with self.assertRaises(ValueError):
-                self.run_buy(tab)
-            self.assertEqual(order, [])
-            self.run_buy(tab, confirm=False)
-            files = list(Path(folder).glob("qty_*.png"))
-            self.assertEqual(len(files), 3)
-            for file in files:
-                with Image.open(file) as image:
-                    self.assertEqual(image.size, (120, 28))
-            self.assertNotIn(("click", (600, 600)), order)
-
-    def test_trial_entry_never_clicks_buy(self):
-        tab, order = self.buy_tab([[""], ["100"], ["100"]])
+    def test_diagnostic_only_types_the_quantity_and_blocks_purchase(self):
+        tab, order, _game = self.frida_buy_tab()
+        tab.start_auto()
+        tab._log.assert_called_once()
+        with self.assertRaises(ValueError):
+            self.run_buy(tab)
+        self.assertEqual(order, [])
         self.run_buy(tab, confirm=False)
+        self.assertIn(("type", "100"), order)
         self.assertNotIn(("click", (600, 600)), order)
-        self.assertTrue(any("KHÔNG bấm Mua" in c.args[0] for c in tab._log.call_args_list))
 
     def test_no_quantity_box_means_no_purchase(self):
-        tab, order = self.buy_tab([], qty_point=None)
+        tab, order = self.buy_tab()
+        tab.config.buy_qty_point = None
         with self.assertRaisesRegex(ValueError, "KHÔNG mua"):
             self.run_buy(tab)
         self.assertEqual(order, [])

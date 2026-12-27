@@ -7,7 +7,7 @@ Chỉ mở tiến trình bằng quyền đọc (ReadProcessMemory): không gắn
   g = [0x15282d8]; phiên = [g+0x24]; nhân vật = [phiên+0x90]; kho = [nhân vật+8]          (0x4adf90, 0xa58c40)
   túi loại t = [kho+0xc+4t]                                                                (0x526990)
   Túi B: hộp +0x288 là thẻ đang mở, 0 1 2 3 -> loại 2 6 5 8                                (0xa58ca2)
-  ô i = [[túi+0x2c]+4i], số ô = [túi+0x30]                                                 (0x55ac30)
+  ô i = [[túi+0x2c]+4i], số ô = [túi+0x30], sức chứa = [túi+0x24]   (0x55ac30, 0x55af40)
   món: id mẫu +0xc; trang bị có vtable CECIvtrEquip; dữ liệu máy chủ gửi được mở ra ở +0xec (0x553090)
   Cờ các phần ở +0xf8. Bộ OPT chính (0x8) ở +0x18d dài 0x5f byte                           (0x54f640, 0x5506c0):
     +0 id nhóm, +4 cờ, +5 số OPT cố định, +6 mức của 8 OPT cố định, +0xf 32 cờ OPT ngẫu nhiên, +0x2f 32 mức,
@@ -206,17 +206,29 @@ class BagMemory:
         """Số ô trong kho mà một ô trên màn hình đang hiện (0xa58c71 đọc cùng chỗ này khi bấm vào ô)."""
         return self._u32(control + 0x12C)
 
-    def slots(self, pack: int) -> list[int]:
-        """Con trỏ món của mọi ô, 0 là ô trống."""
+    def _bag(self, pack: int) -> int:
         game = self._pointer(self._base + self._build["game"] - IMAGE, "đối tượng game")
         session = self._pointer(game + 0x24, "phiên chơi")
         owner = self._pointer(session + 0x90, "nhân vật")
         store = self._pointer(owner + 8, "kho đồ")
-        bag = self._pointer(store + 0xC + 4 * pack, f"túi loại {pack}")
+        return self._pointer(store + 0xC + 4 * pack, f"túi loại {pack}")
+
+    def slots(self, pack: int) -> list[int]:
+        """Con trỏ món của mọi ô, 0 là ô trống."""
+        bag = self._bag(pack)
         count = self._u32(bag + 0x30)
         if not 0 < count <= MAX_SLOTS:
             raise Unreadable(f"túi loại {pack} có {count} ô")
         return list(struct.unpack(f"<{count}I", self._read(self._pointer(bag + 0x2C, "mảng ô"), 4 * count)))
+
+    def usage(self, dialog: dict) -> tuple[int, int]:
+        """(số ô có đồ, sức chứa) của thẻ Túi B đang mở, tính như hàm làm mới Túi B của game (0xa59aae, 0x55af40): sức chứa
+        ở túi+0x24, chỉ xét chừng ấy ô đầu của mảng ô."""
+        pack = self.open_pack(int(dialog["id"], 16))
+        slots, total = self.slots(pack), self._u32(self._bag(pack) + 0x24)
+        if not 0 < total <= len(slots):
+            raise Unreadable(f"túi loại {pack} ghi sức chứa {total} mà có {len(slots)} ô")
+        return sum(map(bool, slots[:total])), total
 
     def _node(self, table: int, number: int) -> bytes:
         """Tra bảng băm của game (0xc806c0 cho mẫu, 0xcb2aa0 cho kỹ năng: cùng một mã). Trả 24 byte đầu của nút."""

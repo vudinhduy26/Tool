@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = "TNGH-Tool/"
-SAFE = {"auto_buy_enabled": False, "scan_only": True, "frida_text_mode": True, "frida_layout_mode": True,
+SAFE = {"auto_buy_enabled": False, "scan_only": True, "frida_layout_mode": True,
         "no_mouse_mode": True, "auto_arrange_windows": False, "fast_destroy": True, "batch_filter": True, "destroy_order": "item_then_btn",
         "destroy_press_enter": True, "keep_move_mode": "click"}
 HELP = """8. Goi nay danh cho may moi:

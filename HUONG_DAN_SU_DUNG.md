@@ -1,6 +1,6 @@
 # HƯỚNG DẪN SỬ DỤNG TOOL AUTO TIẾU NGẠO GIANG HỒ (TNGH)
 
-Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ tooltip qua hook **Frida chỉ đọc** (Túi B, Tứ Linh, Vũ Khí; RapidOCR chỉ còn dùng ở Túi B cho dòng 'Dùng', và ô số lượng khi mua nếu đã tắt Frida), **không sửa bộ nhớ game**, gồm 3 tính năng chính:
+Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ, số ngay trong game qua **Frida và bộ nhớ, chỉ đọc** (không dùng OCR), **không sửa bộ nhớ game**, gồm 3 tính năng chính:
 1. **Mua Thương Thành (`J`) & Lọc Túi `B`** (mua đồ theo hàng đợi, lọc OPT xanh + kỹ năng 12 môn phái, cất đồ ngon vào Túi Đế Vương, tự hủy đồ rác & sắp xếp).
 2. **Tẩy Luyện Tứ Linh (`Đúc lại Truyền Kỳ`)**: tự mở bảng Đúc lại, tẩy lần lượt cả **4 món Tứ Linh** với 4 bộ OPT riêng biệt, xong món này tự click phải đổi sang món tiếp theo.
 3. **Tẩy Luyện Vũ Khí**: tự bấm tẩy và dừng khi ra đủ dòng thuộc tính mong muốn.
@@ -14,7 +14,7 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 1. Cài **Python 3.10 – 3.12** (tải từ Microsoft Store hoặc [python.org](https://www.python.org/downloads/), nhớ tick **Add Python to PATH**).
 2. Mở **PowerShell** hoặc **CMD**, dán lệnh sau rồi nhấn **Enter** để cài thư viện cần thiết:
    ```bash
-   pip install rapidocr onnxruntime mss pynput opencv-python pywin32 pillow numpy
+   pip install mss pynput opencv-python pywin32 pillow numpy
    ```
 3. Mở game **Tiếu Ngạo Giang Hồ** (`xajh.exe`) ở **chế độ cửa sổ** (khuyên dùng `1440×900` hoặc tỷ lệ `16:10`).
 4. Vào thư mục `auto_tay_luyen` → **nháy đúp vào `run_tool_admin.bat`** để chạy với quyền **Administrator** *(bắt buộc chạy quyền Admin thì game mới nhận click và phím tắt)*.
@@ -106,7 +106,7 @@ Tool hỗ trợ tự động bằng nhận diện hình ảnh và đọc chữ t
 
 ## 4. Hướng dẫn Tab 2: Tẩy Luyện Tứ Linh (`F5` / `F6`)
 
-> **Đọc bằng Frida:** tab Tứ Linh và Vũ Khí đọc OPT và kỹ năng từ chuỗi chữ của game qua hook Frida chỉ đọc, không dùng OCR. Cần mở tool bằng quyền Admin. Đọc thiếu, ra kết quả cũ sau khi bấm, mất hook hoặc sai PID thì tool dừng, không bấm tiếp.
+> **Đọc bằng Frida:** tab Tứ Linh và Vũ Khí đọc OPT và kỹ năng từ chuỗi chữ của game qua hook Frida chỉ đọc. Cần mở tool bằng quyền Admin. Đọc thiếu, ra kết quả cũ sau khi bấm, mất hook hoặc sai PID thì tool dừng, không bấm tiếp.
 
 Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `Cấp T.Bị` → `Truyền Kỳ` → `Đúc lại Truyền Kỳ` → tẩy lần lượt từng món Tứ Linh → xong món này tự click phải đổi sang món tiếp theo**.
 
@@ -155,8 +155,6 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
   - Chắc chắn bạn đã bấm **Yes** ở hộp thoại UAC (góc trên bên phải tool phải hiện xanh **`✔ Đang chạy quyền Admin`**).
 - **Báo "Frida không bắt được tooltip đủ dòng" hoặc "unable to allocate target memory":**
   - Mở tool bằng `run_tool_admin.bat` (cần quyền Admin). Nếu vẫn báo thiếu bộ nhớ, khởi động lại game rồi chạy lại. Tool luôn dừng, không hủy/tẩy/rèn khi đọc chưa chắc.
-- **Túi B đang đọc bằng OCR (đã bỏ tick Frida) mà tooltip hiện chậm:**
-  - Tăng **`Đợi tooltip(s)`** ở Túi B lên khoảng `0.6s – 1.1s`.
 - **Hủy đồ rác bằng `Nhấn Enter` không ăn ở một số bản game:**
   - Bấm **`Chọn điểm`** ở dòng **`Nút Xác nhận hủy:`** (Tab 1, Mục 2) rồi chấm thẳng vào nút **`✔ Xác nhận`** trên hộp thoại hỏi hủy — tool sẽ click trực tiếp vào nút đó.
 - **Đang chạy mà không dừng được:**

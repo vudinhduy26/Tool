@@ -149,11 +149,11 @@ class BagCoordinatesTest(unittest.TestCase):
     def test_tooltip_and_screen_capture_share_physical_client_pixels(self):
         tab = make_tab(BagFilterConfig(tooltip_mode="left", tooltip_width=360, tooltip_height=460))
         tab._game_geometry = Mock(return_value=(12, FULLSCREEN))
-        tab.ocr = Mock()
         rect = tab._compute_tooltip_region(1200, 400)
         self.assertEqual(rect, (826, 308, 360, 460))
-        tab._grab_region(rect)
-        tab.ocr.capture_region.assert_called_once_with(rect)
+        with patch("bag_filter_tab.capture_region") as screen:
+            tab._grab_region(rect)
+        screen.assert_called_once_with(rect)
 
     def test_remote_cursor_mismatch_logs_results_before_any_capture(self):
         tab = make_tab(BagFilterConfig())

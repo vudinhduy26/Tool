@@ -19,7 +19,7 @@ import frida_tooltip as ft
 import scan_only as so
 from app import AutoTayLuyenApp
 from config import AppConfig, WeaponSkillFilter
-from tooltip_text import dump_line, records_for_log, tooltip_log_lines
+from tooltip_text import records_for_log, tooltip_log_lines
 from wgc_capture import WgcCaptureError, WgcWindowCapture, WindowGeometry, WindowGeometryChanged, _crop_box, _FrameSizeChanged
 
 
@@ -321,7 +321,6 @@ class DiagnosticTests(ReadCase):
         row = json.loads(raw)["records"]
         self.assertEqual(row["other_sources"], {"xajh.exe+0x1": 125})
         self.assertIn("Sinh Lực + 6001", row["tooltip"][-1]["lines"])
-        self.assertNotIn("Nguyễn", dump_line("Ô 1", {"records": [{"out": CHAT}, {"out": NEW}]}, None, None))
         self.assertEqual(records_for_log([{"out": CHAT}])["tooltip"], [])
 
     def test_chat_noise_does_not_break_a_complete_description(self):
@@ -349,7 +348,7 @@ class WeaponWiringTests(unittest.TestCase):
         for mode, rule in (("background", cg.OFF_GAME), ("virtual", cg.STILL), ("foreground", cg.OWNED), ("quick_restore", None)):
             with self.subTest(mode):
                 app = self.app(AppConfig(weapon_hover_mode=mode))
-                app._check_weapon_view, app.ocr, app._virtual_hover = Mock(), Mock(), Mock()
+                app._check_weapon_view, app._virtual_hover = Mock(), Mock()
                 points, seen = [], {}
 
                 def read(*_args, neutral, guard, **_kw):

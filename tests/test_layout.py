@@ -595,7 +595,7 @@ class F7Tests(ReaderCase):
     def test_start_conditions(self):
         tab, _, _ = self.tab()
         self.assertIsNone(tab._layout_start_problem())
-        for change, reason in (({"frida_text_mode": False}, "cần bật"), ({"auto_arrange_windows": True}, "bỏ tick"),
+        for change, reason in (({"auto_arrange_windows": True}, "bỏ tick"),
                                ({"destroy_confirm_point": (.1, .1)}, "xác nhận Hủy"), ({"keep_layout_bag": ""}, "Đế Vương nào"),
                                ({"shop_items": [ShopItemTarget("A", (0, 0))]}, "chưa gán"), ({"shop_items": []}, "chưa gán")):
             tab, _, _ = self.tab(**change)
@@ -693,6 +693,9 @@ class AgentTests(unittest.TestCase):
             (("", "Xác nhận tiêu hủy ^ff00ffMón A không?"), ("IDYES", "Xác nhận"), ("IDNO", None)))]
         box["ask"] = {"slot": 38, "pack": 2, "text": "Xác nhận\nXác nhận tiêu hủy ^ff00ffMón A không?"}
         scene.dialogs[:] = [d for d in scene.dialogs if d["name"] != "DragDrop" or d["kind"]]
+        bag = next(d for d in scene.dialogs if d["kind"] == "bag")
+        bag["controls"].append({**scene.control(bag, 90, "Txt_BagNum", (1, 1, 8, 8)), "words": "13/130"})
+        bag["used"] = True
         scene.panel("^00ff00Lực Đạo + 120", (30, 40, 200, 300))
         scene.panel("Đang mặc", (232, 40, 200, 280), control=None, dialog=None, compare=True)
         cls.scene = scene.data()
@@ -709,8 +712,11 @@ class AgentTests(unittest.TestCase):
             raise AssertionError(done.stderr)
         cls.out = json.loads(done.stdout)
         for dialog in cls.scene["dialogs"]:
+            used = dialog.pop("used", False)
             for control in dialog["controls"]:
-                control.pop("words", None)
+                words = control.pop("words", None)
+                if used and words:
+                    control["label"] = words
 
     def test_agent_returns_the_scene_in_top_to_bottom_order(self):
         for name in ("scene", "midframe"):
@@ -726,6 +732,11 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(held["scene"], layout.cell_key(layout.bag_cell(3)))
         self.assertEqual(layout.held_title(held["scene"]), "ô #4 Túi B")
         self.assertIsNone(Scene().snapshot().held())
+
+    def test_used_cells_line_is_read_only_from_the_control_the_game_writes(self):
+        pos = Scene().pos
+        self.assertEqual(layout.Snapshot(self.out["scene"]["data"], pos).label("bag", "Txt_BagNum"), "13/130")
+        self.assertEqual(layout.Snapshot(self.out["otherLabel"]["data"], pos).label("bag", "Txt_BagNum"), "")
 
     def test_destroy_question_names_the_item_it_will_destroy(self):
         pos = Scene().pos

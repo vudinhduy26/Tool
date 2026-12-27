@@ -303,7 +303,7 @@ def main(case, folder):
     tab._text_hook = lambda self: setattr(self, "_text_reader", text) or text
     tab._game_geometry = lambda self: (1, CLIENT)
     tab._dpi_scale = lambda self: 1.0
-    tab._read_bag_usage = lambda self, _region: game.usage()
+    tab._read_bag_usage = lambda self: game.usage()
     tab._real_cursor_on_game = lambda self: case == "chuột trên game"
     wgc = SimpleNamespace(grab=game.grab, verify=lambda: None)
     for name, value in {"open_wgc_window": lambda *_a: contextlib.nullcontext(wgc), "frida_problem": lambda: "",
@@ -311,7 +311,6 @@ def main(case, folder):
                         "get_monitor_rects": lambda: [(0, 0, 3000, 2000)]}.items():
         assert hasattr(bag_filter_tab, name), name
         setattr(bag_filter_tab, name, value)
-    app_module.VietnameseOCREngine = lambda *_a, **_kw: Mock()
     thu_that.PAUSE_S = 0.0
     for name, value in {"BOARD_S": 0.3, "SETTLE_S": 0.0, "CURSOR_S": 0.1, "BUY_S": 1.0, "GONE_S": 0.6, "BOX_S": 0.2}.items():
         assert hasattr(thu_tui_b, name), name

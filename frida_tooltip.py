@@ -1,6 +1,6 @@
 """Đọc tooltip món (Vũ Khí, Tứ Linh) bằng Frida: dòng OPT xanh + dòng kỹ năng từ chuỗi Lua của game.
 
-Dùng chung cho tab Vũ Khí và Tứ Linh (Túi B có đường riêng trong bag_filter_tab). Không có OCR dự phòng: thiếu dòng,
+Dùng chung cho tab Vũ Khí và Tứ Linh (Túi B có đường riêng trong bag_filter_tab). Không có cách đọc dự phòng: thiếu dòng,
 kết quả cũ (giống lần đọc trước khi bấm), tooltip không hiện trong vùng của tab, mất Frida hoặc sai PID thì trả lỗi
 để luồng gọi DỪNG, không bấm tẩy/rèn tiếp.
 """

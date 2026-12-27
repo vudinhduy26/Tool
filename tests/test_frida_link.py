@@ -231,12 +231,8 @@ class F7Tests(unittest.TestCase):
             tab._text_reader.attach.side_effect = TransportError(LOW)
             tab._game_geometry, tab._log_from_thread = lambda: (5, (0, 0, 9, 9)), Mock()
             with patch("bag_filter_tab.frida_problem", return_value=""):
-                if on:
-                    with self.assertRaisesRegex(ValueError, "không dùng vị trí đã lưu"), tab._frida_text_session("[T]"):
-                        self.fail("không được chạy tiếp")
-                else:
-                    with tab._frida_text_session("[T]"):
-                        self.assertFalse(tab._frida_text_active)  # F7 tự dừng khi thấy cờ này.
+                with self.assertRaisesRegex(ValueError, "không gắn được vào game"), tab._frida_text_session("[T]"):
+                    self.fail("không được chạy tiếp")
             tab._text_reader.attach.assert_called_once()
 
     def test_layout_mode_never_reattaches_then_clicks(self):

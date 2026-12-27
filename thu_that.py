@@ -2,7 +2,7 @@
 
     TNGH-Thu.exe --thu vu-khi --pid <PID> --nhan-vat Nhên --cau-hinh <thư mục tool chính> --mon '<OPT và kỹ năng>' [--bam-that]
 
-Số nguyên liệu lấy từ chữ trong game qua Frida, không được thì OCR. Cả hai không chắc thì không bấm, trừ khi chủ ghi số đã
+Số nguyên liệu lấy từ chữ trong game qua Frida. Không chắc thì không bấm, trừ khi chủ ghi số đã
 nhìn bằng mắt: --nguyen-lieu 229173/10. Tham số này chỉ có ở lệnh thử này và luôn được in ra log khi được dùng.
 --mon là món chủ cho phép đúc, đúng như bước xem trước in ra; OPT trong game khác thì không bấm lần nào.
 Có --bam-that thì xem trước, chờ 5 giây rồi bấm, trong cùng một phiên Frida; xem trước không đạt điều kiện thì không bấm.
@@ -69,7 +69,7 @@ def parse_args(argv):
     parser.add_argument("--cau-hinh", dest="config", type=Path, required=True)
     parser.add_argument("--mon", dest="item", default="", help="món được phép đúc: 'OPT 1; OPT 2; [Phái]Kỹ năng+1'")
     parser.add_argument("--nguyen-lieu", dest="material", default="",
-                        help="'đang có/cần' chủ nhìn thấy trên bảng, chỉ dùng khi Frida và OCR đều không đọc được")
+                        help="'đang có/cần' chủ nhìn thấy trên bảng, chỉ dùng khi Frida không đọc được")
     parser.add_argument("--tiep-tuc", dest="resume", type=Path,
                         help="tui-b: thư mục kết quả của lượt đã mua; xử lý nốt đúng các món đó, KHÔNG mua thêm")
     parser.add_argument("--bam-that", dest="real", action="store_true")
@@ -225,8 +225,8 @@ class WeaponTrial:
     def picture(self, client):
         return self.wgc.grab(tuple(client), self.guard.stopped)
 
-    def material(self, image, client) -> tuple[int, int] | None:
-        """(đang có, cần) của nguyên liệu: chữ trong game, rồi OCR, rồi số chủ xác nhận. None nếu không có nguồn nào."""
+    def material(self) -> tuple[int, int] | None:
+        """(đang có, cần) của nguyên liệu: chữ trong game, không được thì số chủ xác nhận. None nếu không có nguồn nào."""
         from layout_source import StopProbe, artifact_material
         note, snap = self.report.note, self.layout().snapshot()
         try:
@@ -234,35 +234,14 @@ class WeaponTrial:
             note(f"Nguyên liệu đọc từ chữ trong game (Frida): {found[0]}/{found[1]}.")
             return found
         except StopProbe as exc:
-            note(f"Frida không đọc được số nguyên liệu: {exc} Thử OCR.")
-        found = self.material_ocr(image, client, snap)
-        if found:
-            note(f"Nguyên liệu đọc bằng OCR: {found[0]}/{found[1]}.")
-        elif self.seen:
+            note(f"Frida không đọc được số nguyên liệu: {exc}")
+        found = None
+        if self.seen:
             have, need = self.seen
             found = have - self.clicks * need, need
             note(f"DÙNG SỐ NGUYÊN LIỆU CHỦ XÁC NHẬN BẰNG MẮT: --nguyen-lieu {have}/{need}, đã bấm {self.clicks} lần, "
-                 f"còn tính là {found[0]}. Frida và OCR đều không đọc được.")
+                 f"còn tính là {found[0]}.")
         return found
-
-    def material_ocr(self, image, client, snap) -> tuple[int, int] | None:
-        """Ít nhất hai lần đọc rõ 'số/số' và mọi lần đọc rõ đều ra cùng một số."""
-        dialog = snap.dialog("artifact")
-        item = next((c for c in dialog["controls"] if c["name"] == "Img_Item" and c["shown"]), None)
-        if item is None:
-            return None
-        frame = snap.control_frame(dialog, item)
-        # Số dài như 229233/10 tràn ra ngoài biểu tượng: cắt sát biểu tượng sẽ đọc thiếu chữ số.
-        # Biểu tượng cuộn nằm sau chữ làm một cách cắt đọc hỏng (24/12: 229173/10 thành 22917.3/10), nên cắt hai kiểu.
-        x, y, w, h = frame.left - client[0], frame.top - client[1], frame.width, frame.height
-        found = []
-        for left, top, right, bottom in ((-0.85, 0.17, 2.3, 0.93), (-0.2, 0, 2.35, 0.93)):
-            crop = image.crop((round(x + left * w), round(y + top * h), round(x + right * w), round(y + bottom * h)))
-            for upscale, invert in ((2.5, True), (4, False)):
-                text = "".join(self.app.ocr.recognize_image(crop, upscale=upscale, invert=invert)[0] or [])
-                if match := re.fullmatch(r"([0-9]+)/([0-9]+)", text.replace(" ", "")):
-                    found.append((int(match[1]), int(match[2])))
-        return found[0] if len(found) >= 2 and len(set(found)) == 1 else None
 
     def _item_problem(self, reading) -> str:
         if self.item and item_parts(item_text(reading)) != item_parts(self.item):
@@ -300,7 +279,7 @@ class WeaponTrial:
                 name = self.weapon_name()
                 image = self.picture(client)
                 self.report.image("xem_truoc", image)
-                material = self.material(image, client)
+                material = self.material()
             ev = app._evaluate_weapon(cfg, reading)
             skill = reading.skill
             note(f"Nhân vật: {self.guard.name}, PID {self.guard.pid}")
@@ -356,7 +335,7 @@ class WeaponTrial:
                 raise Refused(f"Món trong ô đổi từ {self.name!r} sang {name!r}.")
             image = self.picture(client)
             self.report.image(f"lan_{self.clicks + 1}_truoc", image)
-            material = self.material(image, client)
+            material = self.material()
             self.report.note(f"Trước lần bấm {self.clicks + 1}: nguyên liệu {material and f'{material[0]}/{material[1]}'}.")
             if problem := self._material_problem(material):
                 raise Refused(problem)
@@ -511,8 +490,7 @@ def run(app_module, args) -> int:
             if not hwnd:
                 raise Refused(f"Không thấy cửa sổ xajh.exe có PID {args.pid}.")
             guard.check(hwnd)
-            app.ocr.ensure_loaded()
-            # Nạp chương trình và OCR mất tới 26 giây (log 24/12), nên giới hạn chạy tính từ lúc nạp xong.
+            # Nạp chương trình có thể mất nhiều giây, nên giới hạn chạy tính từ lúc nạp xong.
             loading.cancel()
             for timer in timers:
                 timer.start()

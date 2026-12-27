@@ -1,11 +1,9 @@
 """Dựng bản EXE onedir. Chạy từ gốc repo bằng python của venv build (xem build_exe.ps1)."""
-import hashlib
 import importlib.metadata as md
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import urllib.request
 import zipfile
 
 assert sys.prefix != sys.base_prefix and sys.maxsize > 2**32, "Cần venv Python 64-bit"
@@ -18,18 +16,6 @@ WORK = ROOT / ".build-exe"
 DIST = WORK / "dist" / NAME
 INTERNAL = DIST / "_internal"
 sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "local"
-
-models = Path(sys.prefix) / "Lib/site-packages/rapidocr/models"
-MODELS = {
-    "PP-OCRv4/det/ch_PP-OCRv4_det_mobile.onnx": "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
-    "PP-OCRv5/rec/latin_PP-OCRv5_rec_mobile.onnx": "b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a",
-}
-for key, digest in MODELS.items():
-    dest = models / Path(key).name
-    if not dest.exists():
-        urllib.request.urlretrieve("https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/" + key, dest)
-    if hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
-        raise ValueError(f"Sai SHA256 {dest}")
 
 stage = WORK / "stage"
 shutil.rmtree(stage, ignore_errors=True)
@@ -52,7 +38,7 @@ builds = [subprocess.Popen([sys.executable, "-I", "-m", "PyInstaller", "--noconf
                 "--name", name, "--paths", str(ROOT),
                 "--workpath", str(WORK / f"work-{name}"), "--distpath", str(WORK / "dist"),
                 "--specpath", str(WORK / f"work-{name}"),
-                "--collect-all", "frida", "--collect-all", "rapidocr", "--collect-submodules", "winrt",
+                "--collect-all", "frida", "--collect-submodules", "winrt",
                 "--hidden-import", "pynput.keyboard._win32", "--hidden-import", "pynput.mouse._win32",
                 "--exclude-module", "tests",
                 "--add-data", f"{ROOT / 'weapon_skills.json'};.",
@@ -67,18 +53,13 @@ if files[0] != files[1]:
     raise SystemExit(f"Hai bản dựng khác nhau: {files[0] ^ files[1]}")
 shutil.copy(other / f"{TRIAL}.exe", DIST)
 
-# Máy đích có thể thiếu Visual C++ Redistributable mà ONNX Runtime/OpenCV cần.
+# Máy đích có thể thiếu Visual C++ Redistributable mà OpenCV cần.
 crt = sorted(Path("C:/Program Files (x86)/Microsoft Visual Studio/2022").glob("*/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT"))
 if not crt:
     raise SystemExit("Thiếu Visual Studio 2022 x64 redistributable (Microsoft.VC143.CRT)")
 for dll in crt[-1].glob("*.dll"):
     if not (INTERNAL / dll.name).exists():
         shutil.copy(dll, INTERNAL)
-
-for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "ch_PP-OCRv5_det_mobile.onnx"):
-    (INTERNAL / "rapidocr" / "models" / name).unlink(missing_ok=True)
-for key in MODELS:
-    assert (INTERNAL / "rapidocr" / "models" / Path(key).name).exists(), key
 
 # Cấu hình mặc định để tham khảo; app tự tạo config.json... cạnh exe khi lưu lần đầu.
 defaults = DIST / "cau_hinh_mac_dinh"
