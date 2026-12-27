@@ -65,6 +65,10 @@ def _cells(offset, xs, top, rows):
     return {f"Item_{i:02d}": Spec(offset + 4 * i, (xs[i % 5], top + 40 * (i // 5), 40, 40)) for i in range(rows * 5)}
 
 
+# Chiều cao Túi Đế Vương do CDlgInventoryExtra tính (RVA 0x65d010): đáy hàng ô cuối (56 + 4 x 40) cộng lề 15, mỗi phần
+# nhân tỷ lệ rồi bỏ phần lẻ riêng. Khớp ba số đo thật: 179 ở 0,78125, 211 ở 0,918 (máy 1366x768) và 231 ở 1.
+KEEP_PARTS = (56 + 40 * KEEP_ROWS, 15)
+
 # loại hộp -> (tên hộp được nhận, kích thước gốc, control cần tìm)
 LAYOUT = {
     "bag": (("Win_Inventory",), (280, 490), {
@@ -72,9 +76,8 @@ LAYOUT = {
         "Btn_Arrange": Spec(0x370, (234, 379, 20, 20)),
         "Btn_Destroy": Spec(None, (234, 402, 20, 20)),
     }),
-    # XML ghi cao 225, nhưng game (RVA 0xa97812) lấy số lớn hơn giữa XML và ảnh nền của hộp. Ảnh nền cao 230: số nguyên
-    # duy nhất cho ra cả 179 ở tỷ lệ 0,78125 (log chủ 23/12) lẫn 211 ở 0,918 (máy 1366x768), xem _box_size.
-    "keep": (KEEP_BAGS, (240, 230), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
+    # XML ghi cao 225, nhưng game đặt lại chiều cao theo số hàng ô (KEEP_PARTS).
+    "keep": (KEEP_BAGS, (240, sum(KEEP_PARTS)), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
     "popup": (("Win_QshopCheckSingle",), (350, 200), {"Btn_Buy": Spec(0x2a4, (130, 155, 100, 30)),
                                                           "Edt_InputNum": Spec(0x294, (95, 97, 56, 24)),
                                                           "Btn_Close": Spec(0x2a8, (318, 8, 20, 20))}),
@@ -430,18 +433,19 @@ def _floors(size, value):
     return value - 1 - 0.01 < size <= value + 0.01
 
 
-def _box_size(size, base, known, scale):
-    """Một chiều của hộp có đúng là `known` (cỡ thật trong XML hoặc ảnh nền) sau phép làm tròn của game không.
+def _box_size(size, base, parts, scale):
+    """Một chiều của hộp có đúng là tổng `parts` (cỡ thật ở tỷ lệ 1) sau phép làm tròn của game không.
 
     Game có đúng hai phép tính (đọc trong xajh.exe):
       đổi tỷ lệ (0xe8f9d0): hiện = int(gốc x tỷ lệ + 0,1), gốc giữ nguyên;
-      đặt cỡ (0xe977a0):    hiện = int(cỡ thật x tỷ lệ), gốc = int(hiện / tỷ lệ + 0,5).
-    Phép sau làm gốc hụt dưới 1 / tỷ lệ đơn vị, rồi số hụt đó được giữ khi cửa sổ đổi cỡ: Túi Đế Vương cao 230 thành
-    229 ở 0,78125 và 230 ở 0,918. Hụt tính theo tỷ lệ lúc đặt, không biết được nên lấy MIN_SCALE.
+      đặt cỡ (0xe977a0):    hiện = tổng int(phần x tỷ lệ), gốc = int(hiện / tỷ lệ + 0,5).
+    Phép sau làm gốc hụt dưới 1 / tỷ lệ đơn vị cho mỗi phần, rồi số hụt đó được giữ khi cửa sổ đổi cỡ: Túi Đế Vương cao
+    231 thành 229 ở 0,78125 và 230 ở 0,918. Hụt tính theo tỷ lệ lúc đặt, không biết được nên lấy MIN_SCALE.
     """
     if _floors(size, base * scale + 0.1):
-        return 0 <= known - base < 1 / MIN_SCALE + 0.5
-    return _floors(size, known * scale) and base == int(size / scale + 0.5)
+        return 0 <= sum(parts) - base < len(parts) / MIN_SCALE + 0.5
+    low, high = (sum(int(p * scale + error) for p in parts) for error in (-0.001, 0.001))
+    return low <= size <= high and base == int(size / scale + 0.5)
 
 
 def _inside(rect, x, y):
@@ -453,6 +457,11 @@ def _control_base(c, known, scale):
     return _near(c["base"], known, 0.6) or scale > 0 and all(
         abs(b - k) <= 0.6 or abs(b - v / scale) <= 0.01 and abs(v - k * scale) <= ROUNDING
         for b, k, v in zip(c["base"], known, c["rect"], strict=True))
+
+
+def _in_place(c, spec, scale):
+    """Control nằm đúng chỗ và đúng cỡ đã đối chiếu, tính từ góc hộp."""
+    return _control_base(c, spec.rect, scale) and _near(c["rect"], [v * scale for v in spec.rect], ROUNDING)
 
 
 SPOT_EDGE = 0.08  # Phần của cạnh nút hoặc ô.
@@ -486,16 +495,23 @@ class Snapshot:
             raise StopProbe(f"{title} không mở hoặc không hiện.")
         if len(found) > 1:
             raise StopProbe(f"Thấy {len(found)} hộp {title}, không biết hộp nào đúng.")
-        d, (names, base, _controls) = found[0], LAYOUT[kind]
+        d, (names, base, controls) = found[0], LAYOUT[kind]
         if d["name"] not in names or not d["owner"]:
             raise StopProbe(f"{title} có tên lạ {d['name']!r}.")
         if kind in HOSTS:
             sized = self._fills_host(kind, d)
         else:
-            sized = d["scale"] > 0 and all(map(_box_size, d["size"], d["base"], base, [d["scale"]] * 2))
+            parts = [(base[0],), KEEP_PARTS if kind == "keep" else (base[1],)]
+            sized = d["scale"] > 0 and all(map(_box_size, d["size"], d["base"], parts, [d["scale"]] * 2))
         if not sized or not 0.25 <= d["scale"] <= 4:
             raise StopProbe(f"{title} không đúng kích thước đã biết: gốc {d['base']}, đang hiện {d['size']}, "
                             f"tỷ lệ {d['scale']:.4f}.")
+        if kind == "keep":  # Chiều cao đổi theo lúc game đặt cỡ, nên cả 20 ô phải đúng chỗ mới nhận là đúng túi.
+            for name, spec in controls.items():
+                found = [c for c in d["controls"] if c["name"] == name]
+                if len(found) != 1 or not _in_place(found[0], spec, d["scale"]):
+                    seen = [(c["base"], c["rect"]) for c in found]
+                    raise StopProbe(f"{title}: {name} không đúng bố cục đã biết, thấy {seen}.")
         return d
 
     def unit(self):
@@ -565,7 +581,7 @@ class Snapshot:
             raise StopProbe(f"{target} không phải control mà hộp đang dùng.")
         if not c["shown"]:
             raise StopProbe(f"{target} đang ẩn.")
-        if not _control_base(c, spec.rect, d["scale"]) or not _near(c["rect"], [v * d["scale"] for v in spec.rect], ROUNDING):
+        if not _in_place(c, spec, d["scale"]):
             raise StopProbe(f"{target} không đúng bố cục đã biết: gốc {c['base']}, đang hiện {c['rect']}.")
         return d, c
 
