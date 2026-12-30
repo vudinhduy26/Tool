@@ -16,32 +16,30 @@ from tkinter import messagebox, scrolledtext, ttk
 from typing import Callable, Dict, List, Optional, Tuple
 import winsound
 
-import cv2
-import mss
 import numpy as np
 import win32api
 import win32gui
 from PIL import Image, ImageTk
 
-from bag_config import BAG_CONFIG_PATH, CLIENT_COORDINATES, TEMPLATES_DIR, to_screen_pixels
 from bag_cursorless import LOG_PREFIX, NO_MOUSE_LABEL, SESSION_LOCK, cursorless_session, wgc_problem
 from app_logger import LOGS_DIR, write_log
 from region_picker import RegionPicker, to_client
 from weapon_scan import filter_green_text, find_tooltips, size_changed
 from frida_session import SHARED
 from cursor_guard import OWNED, STILL, RealCursorGuard, cursor_state
-from frida_tooltip import FridaTabReader, describe_read, parse_latest
+from frida_tooltip import FridaTabReader, colored_lines, describe_read, parse_latest
 from config import APP_DIR, MATCHES_DIR, StatRule, TNGH_STAT_PRESETS
 from matcher import EvaluationResult, evaluate_ocr_lines, normalize_text
 from ocr_engine import VietnameseOCREngine
+from quantity_source import StopProbe
 from screen_selector import ScreenOverlaySelector
+from tu_linh_bang import LegendBoard, Stopped
 from virtual_hover import VirtualHoverHook, frida_problem
 from dpi_scale import describe_game_dpi, describe_tooltip_image, scale_image, tooltip_scale
 from wgc_capture import WgcCaptureError, open_wgc_window
 from win_input import (
     bring_window_to_front,
     click_at,
-    drag_and_drop,
     enable_thread_dpi_awareness,
     find_tngh_game_hwnd,
     get_game_scale_factors,
@@ -265,7 +263,11 @@ class TuLinhTab(ttk.Frame):
     _dpi_note = None
     _frida: Optional[FridaTabReader] = None
     _last_frida_key: Optional[str] = None
-    _last_read = None  # FridaItemRead gần nhất, chỉ dùng khi mở cửa sổ vẽ vùng.
+    _last_read = None  # FridaItemRead gần nhất.
+    _legend: Optional[LegendBoard] = None
+    _legend_game = None    # (HWND, không chiếm chuột) của _legend.
+    _piece = None          # (số ô Túi B trên màn hình, món) đang tẩy.
+    _sent = None           # Bộ đếm yêu cầu rèn game đã gửi, ngay trước lần bấm gần nhất.
     _game_client: Optional[Tuple[int, int, int, int]] = None
 
     def __init__(
@@ -360,25 +362,15 @@ class TuLinhTab(ttk.Frame):
         self.var_auto_open_forge = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             open_r1,
-            text="Tự kiểm tra Túi B → Cấp T.Bị → Truyền Kỳ → Đúc lại khi bắt đầu",
+            text="Tự mở Túi B → Cấp T.Bị → Truyền Kỳ → Đúc lại nếu chưa mở",
             variable=self.var_auto_open_forge,
         ).pack(side=tk.LEFT)
         ttk.Button(open_r1, text="Test mở Đúc lại", command=self._test_open_forge).pack(side=tk.RIGHT, padx=2)
 
-        open_r2 = ttk.Frame(f1)
-        open_r2.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(0, 6))
-        self.btn_cap_tb = ttk.Button(open_r2, text="Cấp T.Bị", command=self._pick_cap_tb_pt)
-        self.btn_cap_tb.pack(side=tk.LEFT, padx=(0, 3))
-        self.btn_truyen_ky = ttk.Button(open_r2, text="Truyền Kỳ", command=self._pick_truyen_ky_pt)
-        self.btn_truyen_ky.pack(side=tk.LEFT, padx=(0, 3))
-        self.btn_duc_lai = ttk.Button(open_r2, text="Đúc lại TK", command=self._pick_duc_lai_pt)
-        self.btn_duc_lai.pack(side=tk.LEFT, padx=(0, 3))
-        self.btn_bag_tpl = ttk.Button(open_r2, text="Tiêu đề B", command=self._save_bag_title_tpl)
-        self.btn_bag_tpl.pack(side=tk.LEFT, padx=(0, 3))
-        self.btn_forge_tpl = ttk.Button(open_r2, text="Tiêu đề N.Cấp", command=self._save_forge_title_tpl)
-        self.btn_forge_tpl.pack(side=tk.LEFT, padx=(0, 3))
+        ttk.Label(f1, text="Bảng, nút Rèn lại và 4 món được tìm thẳng từ game. Các điểm chọn tay chỉ để dự phòng.",
+                  foreground="#475569", font=("Segoe UI", 8)).grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 6))
 
-        ttk.Label(f1, text="Nút Rèn lại:").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Label(f1, text="Rèn lại dự phòng:").grid(row=2, column=0, sticky="w", pady=2)
         self.lbl_click_pt = ttk.Label(f1, text="Chưa chọn", foreground="#b91c1c", font=("Consolas", 9, "bold"))
         self.lbl_click_pt.grid(row=2, column=1, sticky="w", padx=6)
         ttk.Button(f1, text="Chọn điểm", command=self._pick_click_pt).grid(row=2, column=2, padx=2)
@@ -642,20 +634,12 @@ class TuLinhTab(ttk.Frame):
         for key, _ in TU_LINH_ITEMS:
             pt = c.profiles[key].slot_point if key in c.profiles else None
             self.lbl_item_slot[key].configure(
-                text=f"X={pt[0]}, Y={pt[1]}" if pt else "(Chưa chọn ô)",
+                text=f"X={pt[0]}, Y={pt[1]}" if pt else "(Tự tìm theo tên)",
                 foreground="#15803d" if pt else "#475569",
             )
-        self.btn_cap_tb.configure(text="✔ Cấp T.Bị" if c.cap_tb_point else "Cấp T.Bị")
-        self.btn_truyen_ky.configure(text="✔ Truyền Kỳ" if c.truyen_ky_point else "Truyền Kỳ")
-        self.btn_duc_lai.configure(text="✔ Đúc lại TK" if c.duc_lai_point else "Đúc lại TK")
-        bag_tpl_ok = (TEMPLATES_DIR / "bag_title.png").exists()
-        forge_tpl_ok = (TEMPLATES_DIR / "forge_title.png").exists()
-        self.btn_bag_tpl.configure(text="✔ Tiêu đề B" if bag_tpl_ok else "Tiêu đề B")
-        self.btn_forge_tpl.configure(text="✔ Tiêu đề N.Cấp" if forge_tpl_ok else "Tiêu đề N.Cấp")
-
         self.lbl_click_pt.configure(
-            text=f"X={c.click_point[0]}, Y={c.click_point[1]}" if c.click_point else "Chưa chọn",
-            foreground="#15803d" if c.click_point else "#b91c1c",
+            text=f"X={c.click_point[0]}, Y={c.click_point[1]}" if c.click_point else "(Tự tìm từ game)",
+            foreground="#15803d" if c.click_point else "#475569",
         )
         self.lbl_confirm_pt.configure(
             text=f"X={c.confirm_point[0]}, Y={c.confirm_point[1]}" if c.confirm_point else "(Tùy chọn)",
@@ -771,41 +755,6 @@ class TuLinhTab(ttk.Frame):
 
         self._pick("point", cb)
 
-    def _pick_cap_tb_pt(self) -> None:
-        self._pick("point", lambda p: (setattr(self.config, "cap_tb_point", p), self._log(f"Đã lưu nút Cấp T.Bị: X={p[0]}, Y={p[1]}")))
-
-    def _pick_truyen_ky_pt(self) -> None:
-        self._pick("point", lambda p: (setattr(self.config, "truyen_ky_point", p), self._log(f"Đã lưu tab Truyền Kỳ: X={p[0]}, Y={p[1]}")))
-
-    def _pick_duc_lai_pt(self) -> None:
-        self._pick("point", lambda p: (setattr(self.config, "duc_lai_point", p), self._log(f"Đã lưu nút Đúc lại Truyền Kỳ: X={p[0]}, Y={p[1]}")))
-
-    def _save_title_tpl(self, filename: str, label: str, target_attr: Optional[str] = None) -> None:
-        def cb(r: Tuple[int, int, int, int]) -> None:
-            left, top, w, h = r
-            TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
-            with mss.mss() as sct:
-                shot = sct.grab({"left": int(left), "top": int(top), "width": int(w), "height": int(h)})
-                img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-            sx, sy = get_game_scale_factors(self._find_game_hwnd())
-            if abs(sx - 1.0) > 0.02 or abs(sy - 1.0) > 0.02:
-                img = img.resize((max(12, int(round(img.width / sx))), max(10, int(round(img.height / sy)))), Image.Resampling.LANCZOS)
-            out_path = TEMPLATES_DIR / filename
-            img.save(out_path)
-            cx, cy = int(left + w // 2), int(top + h // 2)
-            ref_pt = to_ref_point((cx, cy), self._find_game_hwnd())
-            if target_attr:
-                setattr(self.config, target_attr, ref_pt)
-            self._log(f"Đã lưu ảnh mẫu '{label}' ({w}×{h}) tương đối khung game {ref_pt} vào {out_path.name}.")
-
-        self._pick("region", cb, convert_to_ref=False)
-
-    def _save_bag_title_tpl(self) -> None:
-        self._save_title_tpl("bag_title.png", "Tiêu đề Túi B")
-
-    def _save_forge_title_tpl(self) -> None:
-        self._save_title_tpl("forge_title.png", "Tiêu đề Nâng cấp trang bị", target_attr="forge_title_target")
-
     def _pick_click_pt(self) -> None:
         self._pick("point", lambda p: setattr(self.config, "click_point", p))
 
@@ -819,9 +768,6 @@ class TuLinhTab(ttk.Frame):
 
     def _pick_scan_reg(self) -> None:
         # Rê vào ô món cho bảng hiện ra, chụp khung game rồi mở cửa sổ vẽ trên ảnh đó.
-        if self.config.current_profile().slot_point is None:
-            messagebox.showwarning("Chưa chọn ô món", "Hãy bấm 'Chọn ô món' trước để tool rê cho bảng thuộc tính hiện ra.")
-            return
         self._test_ocr(pick_region=True)
 
     def _open_region_picker(self, scene, scale, client, guess, opts, problem) -> None:
@@ -844,8 +790,9 @@ class TuLinhTab(ttk.Frame):
         self._last_read = None
         problem = ""
         try:
+            self._find_piece(prof)
             self._scan_item_tooltip(prof)
-        except ValueError as exc:
+        except (ValueError, StopProbe) as exc:
             problem = str(exc)
         read = self._last_read
         if self._stop_event.is_set():
@@ -864,46 +811,6 @@ class TuLinhTab(ttk.Frame):
         target = getattr(self, "game_target", None)
         return target.resolve_hwnd() if target is not None else find_tngh_game_hwnd()
 
-    def _find_template_on_screen(
-        self, template_path: Path, threshold: float = 0.76
-    ) -> Optional[Tuple[int, int, float]]:
-        """Tìm ảnh mẫu trên màn hình bằng OpenCV. Trả về (center_x, center_y, score) hoặc None."""
-        if not template_path.exists():
-            return None
-        screen = None
-        if self._cursorless is not None:
-            # Không chiếm chuột: chỉ tìm trong client game chụp bằng WGC (cửa sổ khác có thể đang đè lên game).
-            cx, cy, cw, ch = self._game_client
-            screen = (cx, cy, np.ascontiguousarray(np.asarray(self._grab_wgc((cx, cy, cw, ch)).convert("RGB"))[:, :, ::-1]))
-        try:
-            tpl_bgr = cv2.imread(str(template_path), cv2.IMREAD_COLOR)
-            if tpl_bgr is None or tpl_bgr.size == 0:
-                return None
-            sx, sy = get_game_scale_factors(self._find_game_hwnd())
-            if abs(sx - 1.0) > 0.02 or abs(sy - 1.0) > 0.02:
-                nw = max(12, int(round(tpl_bgr.shape[1] * sx)))
-                nh = max(10, int(round(tpl_bgr.shape[0] * sy)))
-                tpl_bgr = cv2.resize(tpl_bgr, (nw, nh), interpolation=cv2.INTER_AREA if sx < 1.0 else cv2.INTER_CUBIC)
-            th, tw = tpl_bgr.shape[:2]
-            if screen is not None:
-                v_left, v_top, scr_bgr = screen
-            else:
-                v_left, v_top, v_width, v_height = get_virtual_screen_rect()
-                with mss.mss() as sct:
-                    shot = sct.grab({"left": v_left, "top": v_top, "width": v_width, "height": v_height})
-                    scr_bgr = np.asarray(shot)[:, :, :3]
-            if scr_bgr.shape[0] < th or scr_bgr.shape[1] < tw:
-                return None
-            res = cv2.matchTemplate(scr_bgr, tpl_bgr, cv2.TM_CCOEFF_NORMED)
-            _min_v, max_val, _min_l, max_loc = cv2.minMaxLoc(res)
-            if float(max_val) < threshold:
-                return None
-            cx = int(v_left + max_loc[0] + tw // 2)
-            cy = int(v_top + max_loc[1] + th // 2)
-            return cx, cy, float(max_val)
-        except Exception:
-            return None
-
     def _snap_game(self) -> bool:
         """Cố định cửa sổ game về vị trí chuẩn (nếu đã lưu ở thanh trên cùng). Trả True nếu bị dừng."""
         ok_win, msg_win = snap_game_window(self._find_game_hwnd())
@@ -912,138 +819,129 @@ class TuLinhTab(ttk.Frame):
             return self._stop_event.wait(0.20)
         return False
 
-    def _bag_title_target(self) -> Optional[Tuple[int, int]]:
-        """Vị trí chuẩn (pixel màn hình) của tiêu đề Túi B đã lưu ở Tab 1, nếu có."""
+    def _board(self) -> LegendBoard:
+        """Bảng Đúc lại Truyền Kỳ của cửa sổ game đang chọn, giữ qua các lần bấm của cùng một game và một chế độ."""
+        hwnd = self._find_game_hwnd()
+        if not hwnd:
+            raise ValueError("Không thấy cửa sổ game đang chọn. Đã dừng.")
+        reader, no_mouse = self._frida_reader(), self._cursorless is not None
         try:
-            raw = json.loads(BAG_CONFIG_PATH.read_text(encoding="utf-8"))
-            tgt = raw.get("bag_title_target")
-            if not (isinstance(tgt, list) and len(tgt) == 2):
-                return None
-            if raw.get("coordinate_space") == CLIENT_COORDINATES:
-                # Tab 1 lưu theo tỷ lệ client game (0..1), không phải tọa độ chuẩn.
-                client = get_physical_client_rect(self._find_game_hwnd())
-                return to_screen_pixels((float(tgt[0]), float(tgt[1])), client) if client else None
-            return self._pt((int(tgt[0]), int(tgt[1])))
-        except (OSError, ValueError, TypeError, AttributeError):
-            return None
+            reader.ensure(hwnd)
+        except Exception as exc:
+            raise ValueError(f"[Frida Tứ Linh] Frida không gắn được vào game: {exc}. Đã dừng, không bấm gì. "
+                             "Chạy tool bằng quyền Admin; nếu báo thiếu bộ nhớ thì khởi động lại game.") from exc
+        if self._legend is None or self._legend_game != (hwnd, no_mouse):
+            self._close_board()
+            self._legend = LegendBoard(reader, hwnd, self, self._stop_event.wait, self._log_from_thread,
+                                       TU_LINH_KEY_TO_NAME, self._who())
+            self._legend_game = (hwnd, no_mouse)
+        return self._legend
+
+    def _close_board(self) -> None:
+        board, self._legend, self._piece = self._legend, None, None
+        if board is not None:
+            board.close()
+
+    def _who(self) -> str:
+        return "Chuột ảo của tool" if self._cursorless is not None else "Tool (bằng chuột thật)"
 
     def _ensure_forge_open(self, snap: bool = True) -> bool:
-        """
-        1. Cố định cửa sổ game về đúng vị trí & kích thước chuẩn (nếu đã lưu ở thanh trên cùng).
-        2. Kiểm tra Túi B -> bấm Cấp T.Bị -> căn bảng Nâng cấp trang bị về vị trí chuẩn -> Truyền Kỳ -> Đúc lại Truyền Kỳ.
+        """Có bảng Đúc lại Truyền Kỳ rồi thì không bấm gì; chưa có thì mở từng bước, bước nào cũng chờ game xác nhận.
+
+        Trả False nếu bị dừng. Không mở được thì ném lỗi nói rõ cần mở bảng nào.
         Không chiếm chuột: gọi với snap=False sau khi đã căn cửa sổ (WGC dừng nếu cửa sổ đổi chỗ sau khi mở).
         """
-        c = self.config
-        if not c.auto_open_forge:
-            return True
-
-        # 0. Cố định cửa sổ game về đúng vị trí chuẩn (dùng chung với Tab 1)
-        if snap and self._snap_game():
+        if self.config.auto_open_forge and snap and self._snap_game():
             return False
-
-        forge_tpl = TEMPLATES_DIR / "forge_title.png"
-        bag_tpl = TEMPLATES_DIR / "bag_title.png"
-
-        def align_forge_window() -> bool:
-            if not (forge_tpl.exists() and c.forge_title_target):
-                return True
-            found = self._find_template_on_screen(forge_tpl, threshold=0.76)
-            if found is None:
-                return True
-            fx, fy, _sc = found
-            tx, ty = self._pt(c.forge_title_target)
-            if abs(fx - tx) > 5 or abs(fy - ty) > 5:
-                self._log_from_thread(f"↔ Kéo bảng Nâng cấp TB ({fx},{fy}) về vị trí chuẩn ({tx},{ty})...")
-                self._drag(fx, fy, tx, ty)
-                if self._stop_event.wait(0.30):
-                    return False
-            return True
-
-        # 1. Nếu bảng Nâng cấp trang bị đã mở sẵn -> căn đúng vị trí rồi bỏ qua bước mở Cấp T.Bị
-        if forge_tpl.exists():
-            found_forge = self._find_template_on_screen(forge_tpl, threshold=0.76)
-            if found_forge is not None:
-                self._log_from_thread(f"✔ Đã thấy bảng Nâng cấp trang bị (khớp {found_forge[2]:.2f}).")
-                return align_forge_window()
-
-        # 2. Kiểm tra Túi B có đang bật không; nếu tắt thì tự bấm phím B
-        if bag_tpl.exists():
-            found_bag = self._find_template_on_screen(bag_tpl, threshold=0.76)
-            if found_bag is None:
-                self._log_from_thread("Chưa thấy Túi B → tự bấm phím B mở Túi...")
-                self._press(ord("B"))
-                if self._stop_event.wait(0.60):
-                    return False
-                found_bag = self._find_template_on_screen(bag_tpl, threshold=0.74)
-            # Nếu Tab 1 có lưu vị trí chuẩn của Túi B mà Túi đang bị lệch -> kéo về đúng vị trí để bấm Cấp T.Bị chuẩn
-            bag_target = self._bag_title_target() if found_bag is not None else None
-            if bag_target is not None:
-                tx, ty = bag_target
-                fx, fy = found_bag[0], found_bag[1]
-                if abs(fx - tx) > 4 or abs(fy - ty) > 4:
-                    self._log_from_thread(f"Kéo Túi B ({fx},{fy}) về vị trí chuẩn ({tx},{ty})...")
-                    self._drag(fx, fy, tx, ty)
-                    if self._stop_event.wait(0.30):
-                        return False
-            elif found_bag is None and self._cursorless is not None:
-                raise ValueError(f"{LOG_PREFIX} Đã bấm phím B ngầm nhưng vẫn chưa thấy Túi B: game có thể không nhận "
-                                 "phím ngầm. Đã dừng, chưa click gì thêm. Hãy mở sẵn Túi B rồi chạy lại.")
-
-        # 3. Bấm Cấp T.Bị -> căn bảng Nâng cấp TB -> Truyền Kỳ -> Đúc lại Truyền Kỳ
-        if c.cap_tb_point:
-            self._log_from_thread("➡ Bấm nút 'Cấp T.Bị' trên Túi B...")
-            self._click(*self._pt(c.cap_tb_point))
-            if self._stop_event.wait(0.55):
-                return False
-            if not align_forge_window():
-                return False
-
-        if c.truyen_ky_point:
-            self._log_from_thread("➡ Bấm tab 'Truyền Kỳ'...")
-            self._click(*self._pt(c.truyen_ky_point))
-            if self._stop_event.wait(0.35):
-                return False
-
-        if c.duc_lai_point:
-            self._log_from_thread("➡ Bấm 'Đúc lại Truyền Kỳ'...")
-            self._click(*self._pt(c.duc_lai_point))
-            if self._stop_event.wait(0.35):
-                return False
-
-        if self._cursorless is not None and c.cap_tb_point and forge_tpl.exists():
-            if self._find_template_on_screen(forge_tpl, threshold=0.76) is None:
-                raise ValueError(f"{LOG_PREFIX} Đã click ngầm Cấp T.Bị → Truyền Kỳ → Đúc lại nhưng chưa thấy bảng Nâng "
-                                 "cấp trang bị: game có thể không nhận click ngầm. Đã dừng trước khi bấm Rèn lại.")
+        if self._cursorless is not None and self._wait_real_cursor_off_game():
+            return False
+        try:
+            self._board().open(self.config.auto_open_forge)
+        except Stopped:
+            return False
         return True
+
+    def _saved_px(self, point) -> Optional[Tuple[int, int]]:
+        return self._pt(point) if point is not None else None
+
+    def _find_piece(self, prof: TuLinhItemProfile) -> None:
+        """Tìm món đang chọn trong Túi B theo tên game; ô chọn tay chỉ để phân xử khi có nhiều món cùng tên."""
+        self._piece = None
+        self._piece = self._board().find(self.config.active_item, self._saved_px(prof.slot_point))
+
+    def _put_in_forge(self, prof: TuLinhItemProfile) -> bool:
+        """Đưa món đang chọn vào ô đúc và chắc là đúng món. False nếu bị dừng."""
+        try:
+            self._find_piece(prof)
+            if self._cursorless is not None and self._wait_real_cursor_off_game():
+                return False
+            index, piece = self._piece
+            self._board().put(index, piece, self.config.select_item_right_click)
+        except Stopped:
+            return False
+        return True
+
+    def _confirm_reading(self):
+        """Gọi ngay sau khi đọc OPT: (tên trên bảng thuộc tính, món trong ô đúc ứng với kết quả vừa đọc)."""
+        panel = getattr(self._last_read, "panel", None)
+        first = next((text for index, text in panel.parts if index == 0), "") if panel is not None else ""
+        shown = next((line for _color, line in colored_lines(first)), "")
+        return shown, self._board().confirm(self.config.active_item, self._piece[1], shown)
+
+    def _roll(self, reading) -> Tuple[int, int]:
+        """Bấm Rèn lại một lần, sau khi kiểm lại bảng, món và OPT. reading: kết quả _confirm_reading() của lần đọc này."""
+        shown, before = reading
+        point = self._board().roll_point(self.config.active_item, self._piece[1], before,
+                                         self._saved_px(self.config.click_point), shown)
+        hwnd = self._find_game_hwnd()
+        self._sent = self._frida_reader().rolls(hwnd)
+        self._frida_reader().mark(cursor_state(hwnd))  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
+        self._click(*point)
+        return point
+
+    def _why_unchanged(self, point) -> str:
+        """Bấm rồi mà OPT không đổi: game đã gửi yêu cầu lên máy chủ chưa."""
+        now, before = self._frida_reader().rolls(self._find_game_hwnd()), self._sent
+        click = f"{self._who()} đã bấm Rèn lại tại {tuple(point)} px"
+        if not now or not before or tuple(now[:-1]) != tuple(before[:-1]):
+            return f"{click}, không rõ game có nhận không"
+        if now[-1] == before[-1]:
+            return f"{click} nhưng game CHƯA gửi yêu cầu rèn (cú bấm không ăn, hoặc game đang hỏi xác nhận)"
+        return f"{click} và game ĐÃ gửi yêu cầu rèn, nhưng chưa thấy OPT mới"
 
     def _test_open_forge(self) -> None:
         if SCAN_ONLY_FORCED:
             self._log("Bản QUÉT THỬ: không tự mở lò rèn (sẽ phải bấm). Hãy tự mở bảng Đúc lại rồi bấm 'Test đọc'.")
             return
         self.sync_ui_to_config()
-        if not self.config.cap_tb_point and not self.config.truyen_ky_point and not self.config.duc_lai_point:
-            messagebox.showwarning(
-                "Chưa lưu tọa độ",
-                "Hãy chọn ít nhất 3 điểm: 'Cấp T.Bị', 'Truyền Kỳ', 'Đúc lại TK' trước khi bấm Test.",
-            )
-            return
-        if self.config.no_mouse_mode:
-            def open_forge() -> None:
-                if self._ensure_forge_open(snap=False):
-                    self._log_from_thread("[Test mở Đúc lại ngầm] Đã gửi xong chuỗi click; hãy xem bảng Đúc lại trong game.")
+        self._run_test("[Test mở Đúc lại]", lambda: self._ensure_forge_open(snap=False),
+                       snap_first=self.config.auto_open_forge)
 
+    def _run_test(self, label: str, body: Callable[[], object], *, snap_first: bool = False) -> None:
+        """Chạy một bước thử trên luồng riêng, theo chế độ chuột đang chọn. Lỗi thì ghi vào nhật ký."""
+        if self.config.no_mouse_mode:
             # Căn cửa sổ trước khi mở WGC: WGC dừng nếu cửa sổ đổi vị trí sau đó.
-            self._start_no_mouse_test("[Test mở Đúc lại ngầm]", open_forge, snap_first=self.config.auto_open_forge)
+            self._start_no_mouse_test(label, body, snap_first=snap_first)
+            return
+        if self._running:
+            self._log(f"⚠ {label} Hãy dừng tẩy Tứ Linh trước khi bấm nút Test.")
             return
         self.root.iconify()
 
         def worker() -> None:
             self._stop_event.clear()
-            time.sleep(0.25)
-            bring_window_to_front(self._find_game_hwnd())
-            time.sleep(0.25)
-            self._ensure_forge_open()
-            self.root.after(0, lambda: (self.root.deiconify(), self._log("Đã test xong chuỗi mở Đúc lại Truyền Kỳ.")))
+            try:
+                enable_thread_dpi_awareness()
+                time.sleep(0.25)
+                bring_window_to_front(self._find_game_hwnd())
+                time.sleep(0.25)
+                if not (snap_first and self._snap_game()):
+                    body()
+            except Exception as exc:
+                self._log_from_thread(f"⚠ {label} {exc}")
+            finally:
+                self._close_board()
+                self.root.after(0, self.root.deiconify)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1174,13 +1072,12 @@ class TuLinhTab(ttk.Frame):
             return ""
         return size_changed("Vùng OPT Tứ Linh", size, client[2:])
 
-    def _resolve_scan_region(self, slot_point: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int, int, int]]:
+    def _resolve_scan_region(self, hover: Tuple[int, int]) -> Tuple[int, int, int, int]:
+        """Vùng OPT dự phòng: vùng đã vẽ, hoặc vùng cạnh điểm rê `hover` (px màn hình)."""
         if self.config.scan_region is not None:
             return self._reg(self.config.scan_region)
-        if slot_point is None:
-            return None
         v_left, v_top, v_width, v_height = get_virtual_screen_rect()
-        hx, hy = self._pt(slot_point)
+        hx, hy = hover
         sx, sy = get_game_scale_factors(self._find_game_hwnd())
         rx = max(v_left, int(round(hx + 24 * sx)))
         ry = max(v_top, int(round(hy - 220 * sy)))
@@ -1206,10 +1103,6 @@ class TuLinhTab(ttk.Frame):
     def _scan_item_frida(self, prof: TuLinhItemProfile, *,
                          previous_key: Optional[str]) -> Tuple[List[str], Image.Image, float]:
         """Rê vào ô món và đọc OPT xanh bằng Frida. Không OCR. Thiếu/cũ/sai PID/mất hook → ValueError (dừng)."""
-        if prof.slot_point is None:
-            raise ValueError(f"[Frida Tứ Linh] Chưa chọn ô món '{self._active_item_name()}': Frida cần rê vào ô món để "
-                             "game dựng lại tooltip. Bấm 'Chọn ô món'. Đã dừng, không bấm Rèn lại.")
-        reg = self._resolve_scan_region(prof.slot_point)
         hwnd = self._find_game_hwnd()
         region_problem = self._scan_region_problem(hwnd)
         if not hwnd:
@@ -1222,7 +1115,14 @@ class TuLinhTab(ttk.Frame):
                              "Chạy tool bằng quyền Admin; nếu báo thiếu bộ nhớ thì khởi động lại game.") from exc
         if self._cursorless is not None and self._wait_real_cursor_off_game():
             return [], Image.new("RGB", (60, 40), (15, 23, 42)), 0.0
-        hx, hy = self._pt(prof.slot_point)
+        if self._piece is not None:
+            hx, hy = self._board().cell_point(*self._piece)
+        elif prof.slot_point is not None:
+            hx, hy = self._pt(prof.slot_point)
+        else:
+            raise ValueError(f"[Frida Tứ Linh] Chưa có ô món '{self._active_item_name()}' để rê vào đọc. "
+                             "Đã dừng, không bấm Rèn lại.")
+        reg = self._resolve_scan_region((hx, hy))
 
         def hover() -> None:
             self._move(hx + 3, hy)
@@ -1247,8 +1147,6 @@ class TuLinhTab(ttk.Frame):
         def shows_tooltip():
             if region_problem:
                 return False, None
-            if reg is None:
-                return True, Image.new("RGB", (60, 40), (15, 23, 42))
             image = scale_image(self._capture(reg), self._tooltip_scale(reg))
             crop, found_green = self._crop_green_opt_panel1(image)
             return found_green, crop
@@ -1269,6 +1167,7 @@ class TuLinhTab(ttk.Frame):
         self._log_from_thread(describe_read(f"Tứ Linh {self._active_item_name()}", read))
         if read.problem or read.item is None:
             raise ValueError(f"[Frida Tứ Linh] {self._active_item_name()}: {read.problem}. "
+                             f"{self._who()} đang rê ô món tại ({hx}, {hy}) px. "
                              "Đã dừng an toàn, không bấm Rèn lại."
                              + (f" Vùng dự phòng không dùng được: {region_problem}" if region_problem else ""))
         image = read.image if read.image is not None else Image.new("RGB", (60, 40), (15, 23, 42))
@@ -1298,40 +1197,37 @@ class TuLinhTab(ttk.Frame):
             self._log("Bản QUÉT THỬ: không bấm Rèn lại thử (chỉ đọc). Dùng 'Test đọc' để đọc bằng Frida.")
             return
         self.sync_ui_to_config()
-        if not self.config.click_point:
-            messagebox.showwarning("Chưa chọn điểm", "Hãy chọn Nút Rèn lại trước.")
-            return
-        x, y = self.config.click_point
-        if self.config.no_mouse_mode:
-            def click() -> None:
-                rx, ry = self._pt((x, y))
-                self._click(rx, ry)
-                self._log_from_thread(f"[Test Click ngầm] Đã gửi click nút Rèn lại tại ({rx}, {ry}) px. "
-                                      "Hãy xem trong game OPT có đổi (đã rèn lại) không.")
+        prof, name = self.config.current_profile(), self._active_item_name()
 
-            self._start_no_mouse_test("[Test Click ngầm]", click)
-            return
-        self.root.iconify()
+        def roll_once() -> None:
+            self._board().open(auto=False)
+            if not self._put_in_forge(prof):
+                return
+            lines, _image, _elapsed = self._scan_item_tooltip(prof)
+            if self._stop_event.is_set():
+                return
+            reading = self._confirm_reading()
+            ev = evaluate_ocr_lines(lines, prof.rules, prof.min_matched_rules, ignore_diacritics=self.config.ignore_diacritics)
+            if ev.is_match:
+                self._log_from_thread(f"[Test Click] {name} đang ĐẠT yêu cầu ({ev.summary}): không bấm Rèn lại.")
+                return
+            if self._cursorless is not None and self._wait_real_cursor_off_game():
+                return
+            point = self._roll(reading)
+            if self._stop_event.wait(1.0):
+                return
+            self._log_from_thread(f"[Test Click] {name}: {self._why_unchanged(point)}." if self._piece_unchanged(reading)
+                                  else f"[Test Click] {name}: đã rèn lại 1 lần, OPT đã đổi. {self._who()} bấm tại {point} px.")
 
-        def worker() -> None:
-            time.sleep(0.25)
-            bring_window_to_front(self._find_game_hwnd())
-            time.sleep(0.2)
-            rx, ry = self._pt((x, y))
-            click_at(rx, ry, mode="sendinput")
-            self.root.after(0, lambda: (self.root.deiconify(), self._log(f"Đã test click nút Rèn lại tại ({rx}, {ry}).")))
+        self._run_test("[Test Click]", roll_once)
 
-        threading.Thread(target=worker, daemon=True).start()
+    def _piece_unchanged(self, reading) -> bool:
+        shown, before = reading
+        return self._board().confirm(self.config.active_item, self._piece[1], shown).data == before.data
 
     def _test_ocr(self, pick_region: bool = False) -> None:
         self.sync_ui_to_config()
         prof = self.config.current_profile()
-        if not self.config.scan_region and prof.slot_point is None:
-            messagebox.showwarning(
-                "Chưa chọn vùng hoặc ô món",
-                "Hãy chọn 'Chọn ô món' cho món đang chọn hoặc chọn 'Vùng quét Tooltip' trước.",
-            )
-            return
         no_mouse = self.config.no_mouse_mode
 
         def pick() -> None:
@@ -1355,8 +1251,10 @@ class TuLinhTab(ttk.Frame):
             if pick_region:
                 return pick()
             try:
+                self._find_piece(prof)
                 lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
-            except ValueError as exc:
+                self._log_from_thread(f"[Test đọc {self._active_item_name()}] {self._describe_piece()}")
+            except (ValueError, StopProbe) as exc:
                 def failed(err=str(exc)) -> None:
                     if not no_mouse:
                         self.root.deiconify()
@@ -1386,12 +1284,29 @@ class TuLinhTab(ttk.Frame):
 
         def worker() -> None:
             self._stop_event.clear()
+            enable_thread_dpi_awareness()
             time.sleep(0.25)
             bring_window_to_front(self._find_game_hwnd())
             time.sleep(0.25)
-            scan()
+            try:
+                scan()
+            finally:
+                self._close_board()
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _describe_piece(self) -> str:
+        """Món vừa đọc và tình trạng bảng Đúc lại, theo game. Chỉ xem, không bấm."""
+        index, piece = self._piece
+        text = f"Túi B ô #{index + 1}, tên trong game: {piece.name or 'không đọc được'}."
+        board = self._board()
+        snap = board.look()
+        if not board.is_open(snap):
+            return text + " Bảng Đúc lại Truyền Kỳ đang đóng."
+        placed = board.placed(snap)
+        return text + (" Bảng Đúc lại Truyền Kỳ đang mở, ô đúc " + (
+            "trống." if placed is None else "đang giữ đúng món này." if placed.place == piece.place
+            else f"đang giữ món khác ({placed.name or 'không rõ tên'})."))
 
     # ---------------- Không chiếm chuột (rê ảo + click ngầm + WGC) ----------------
 
@@ -1495,13 +1410,6 @@ class TuLinhTab(ttk.Frame):
         right_click()
         self._bot_mouse_at(x, y)
 
-    def _drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
-        if self._cursorless is not None:
-            self._cursorless.drag((x1, y1), (x2, y2), steps=12, hold=0.06)
-            return
-        drag_and_drop(x1, y1, x2, y2, steps=12, hold_sec=0.06)
-        self._bot_mouse_at(x2, y2)
-
     def _press(self, vk: int) -> None:
         if self._cursorless is not None:
             self._cursorless.key(vk, self._focus_point())
@@ -1517,6 +1425,8 @@ class TuLinhTab(ttk.Frame):
 
     def _rest_point(self) -> Optional[Tuple[int, int]]:
         """Chỗ để chuột ảo đứng khi chụp ảnh nền: nút Rèn lại, nơi chuột thật vẫn đứng giữa hai lần tẩy."""
+        if self._legend is not None and self._legend.button is not None:
+            return self._legend.button
         return self._pt(self.config.click_point) if self.config.click_point else None
 
     def _real_cursor_on_game(self) -> bool:
@@ -1597,6 +1507,8 @@ class TuLinhTab(ttk.Frame):
                     body()
             except Exception as exc:
                 self._log_from_thread(f"⚠ {label} {exc}")
+            finally:
+                self._close_board()
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1652,15 +1564,6 @@ class TuLinhTab(ttk.Frame):
         self.sync_ui_to_config()
         c = self.config
         prof = c.current_profile()
-        if not c.click_point:
-            messagebox.showwarning("Thiếu cấu hình", "Vui lòng chọn Nút Rèn lại trước.")
-            return
-        if not c.scan_region and prof.slot_point is None:
-            messagebox.showwarning(
-                "Thiếu cấu hình",
-                "Vui lòng chọn 'Chọn ô món' cho món Tứ Linh (hoặc chọn Vùng quét Tooltip) trước.",
-            )
-            return
         if not any(r.enabled for r in prof.rules):
             messagebox.showwarning("Thiếu điều kiện", f"Vui lòng bật ít nhất 1 dòng OPT cho {self._active_item_name()}.")
             return
@@ -1713,20 +1616,11 @@ class TuLinhTab(ttk.Frame):
             except Exception:
                 pass
 
-    def _select_item_slot(self, pt: Tuple[int, int]) -> None:
-        """Click trái (hoặc phải nếu bật) vào ô trang bị Tứ Linh để đưa vào ô Đúc lại."""
-        rx, ry = self._pt(pt)
-        if self.config.select_item_right_click:
-            self._right_click(rx, ry)
-        else:
-            self._click(rx, ry)
-
     def _auto_loop(self) -> None:
         session = ExitStack()
         try:
             enable_thread_dpi_awareness()
             c = self.config
-            assert c.click_point is not None
             no_mouse = c.no_mouse_mode
 
             if no_mouse:
@@ -1772,19 +1666,9 @@ class TuLinhTab(ttk.Frame):
 
                 self.root.after(0, ui_switch)
 
-                # Chọn món Tứ Linh đưa vào ô Đúc lại Truyền Kỳ
-                if prof.slot_point is not None:
-                    self.root.after(0, lambda nm=item_name: self._log(f"➡ Chọn món đưa vào Đúc lại: {nm}..."))
-                    self._select_item_slot(prof.slot_point)
-                    if self._stop_event.wait(0.35):
-                        return
-                elif q_pos > 0:
-                    self.root.after(
-                        0,
-                        lambda nm=item_name: self.stop_auto(
-                            f"Đã xong món trước nhưng '{nm}' chưa chọn tọa độ ô món nên không thể tự chuyển!"
-                        ),
-                    )
+                # Tìm món theo tên trong Túi B rồi đưa vào ô Đúc lại; món đã nằm trong ô thì không bấm.
+                self._log_from_thread(f"➡ Chọn món đưa vào Đúc lại: {item_name}...")
+                if not self._put_in_forge(prof):
                     return
 
                 # Kiểm tra OPT xanh hiện tại của món này trước khi bấm Rèn lại lần đầu
@@ -1792,6 +1676,7 @@ class TuLinhTab(ttk.Frame):
                 lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True)
                 if self._stop_event.is_set():
                     return
+                reading = self._confirm_reading()
                 ev = evaluate_ocr_lines(lines, prof.rules, prof.min_matched_rules, ignore_diacritics=c.ignore_diacritics)
                 self.root.after(0, lambda img=shown_img, r=ev, t=elapsed: self._update_preview(img, r, t))
                 matched_this_item = ev.is_match
@@ -1805,11 +1690,10 @@ class TuLinhTab(ttk.Frame):
                         self.root.after(0, lambda: self.stop_auto(f"Đã đạt giới hạn {c.max_clicks} lần bấm."))
                         return
 
-                    # 1. Bấm nút Rèn lại
+                    # 1. Kiểm lại bảng, đúng món, OPT chưa đổi từ lần đọc chưa đạt, rồi bấm Rèn lại theo vị trí của game
                     if no_mouse and self._wait_real_cursor_off_game():
                         return
-                    self._frida_reader().mark(cursor_state(self._find_game_hwnd()))  # Từ đây mọi chuỗi ghi được đều có sau lần bấm này.
-                    self._click(*self._pt(c.click_point))
+                    point = self._roll(reading)
 
                     if c.confirm_point:
                         if self._stop_event.wait(0.18):
@@ -1823,10 +1707,14 @@ class TuLinhTab(ttk.Frame):
 
                     # 2. Trỏ chuột lại vào ô trang bị Tứ Linh để hiện tooltip & check OPT xanh
                     #    (Frida: phải là kết quả MỚI, khác lần đọc trước khi bấm; còn giống thì dừng, không bấm tiếp)
-                    lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True,
-                                                                        previous_key=self._last_frida_key)
+                    try:
+                        lines, shown_img, elapsed = self._scan_item_tooltip(prof, do_hover=True,
+                                                                            previous_key=self._last_frida_key)
+                    except ValueError as exc:
+                        raise ValueError(f"{exc} {self._why_unchanged(point)}.") from exc
                     if self._stop_event.is_set():
                         return
+                    reading = self._confirm_reading()
                     ev = evaluate_ocr_lines(lines, prof.rules, prof.min_matched_rules, ignore_diacritics=c.ignore_diacritics)
                     self.root.after(
                         0,
@@ -1865,6 +1753,7 @@ class TuLinhTab(ttk.Frame):
             err = str(exc)
             self.root.after(0, lambda: self.stop_auto(f"Lỗi: {err}"))
         finally:
+            self._close_board()
             try:
                 session.close()
             except Exception as exc:

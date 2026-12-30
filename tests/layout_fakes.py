@@ -89,8 +89,10 @@ class Scene:
                                  if spec.offset is not None}
         elif kind:
             dialog["members"] = {}
-        if kind == "artifact":
+        if kind in ("artifact", "legend"):
             self.material(dialog, 229173, 10)
+        for control in dialog["controls"] if kind == "forge" else ():
+            control["label"] = ""
         self.dialogs.insert(0, dialog) if top else self.dialogs.append(dialog)
         return dialog
 

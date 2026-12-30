@@ -58,7 +58,8 @@ BUILDS = {
 
 
 # Hộp chưa tra được lớp RTTI nên nhận bằng tên, rồi vẫn phải đúng kích thước, đúng hộp chứa và đúng chỗ control.
-NAMED = {"Win_EquipServ_Main": "forge", "Win_EquipServ_ArtifactRebuild": "artifact"}
+NAMED = {"Win_EquipServ_Main": "forge", "Win_EquipServ_ArtifactRebuild": "artifact",
+         "Win_EquipServ_LegendRebuild": "legend"}
 
 
 class Spec(NamedTuple):
@@ -80,6 +81,8 @@ LAYOUT = {
         **_cells(0x2d0, (57, 97, 137, 177, 216), 93, BAG_ROWS),
         "Btn_Arrange": Spec(0x370, (234, 379, 20, 20)),
         "Btn_Destroy": Spec(None, (234, 402, 20, 20)),
+        # Nút 'Cấp T.Bị'. Game (0xa588d0) BẬT/TẮT bảng Nâng cấp trang bị: bấm lúc bảng đang mở là đóng nó.
+        "Btn_EquipCompose": Spec(0x37c, (54, 379, 40, 40)),
     }),
     # XML ghi cao 225, nhưng game đặt lại chiều cao theo số hàng ô (KEEP_PARTS).
     "keep": (KEEP_BAGS, (240, sum(KEEP_PARTS)), _cells(0x290, (13, 53, 93, 133, 173), 56, KEEP_ROWS)),
@@ -90,18 +93,27 @@ LAYOUT = {
     "shop_list": (("Win_QshopSubItem",), (500, 354), {
         f"Btn_Buy{i + 1}": Spec(None, ((215, 465)[i % 2], 45 + 71 * (i // 2), 28, 18)) for i in range(10)}),
     # Khớp log dò của chủ 23/12 21:59 (1600x900, tỷ lệ 0,78125).
-    "forge": (("Win_EquipServ_Main",), (490, 500), {}),
+    # Thẻ lớn 'Truyền Kỳ' và thẻ con thứ hai dưới nó. Game xếp lại chiều dọc các thẻ (0xa8bf50), xem MOVING.
+    "forge": (("Win_EquipServ_Main",), (490, 500), {
+        "Btn_Sort3": Spec(0x2f0, (12, 207, 106, 34)), "Btn_SubSort2": Spec(0x304, (12, 371, 106, 30))}),
     "artifact": (("Win_EquipServ_ArtifactRebuild",), (364, 352), {
         "Btn_Confirm": Spec(None, (187, 203, 97, 32)), "Img_Equip": Spec(None, (204, 116, 64, 64)),
         "Img_Item": Spec(None, (218, 40, 36, 36))}),
+    # Chỗ lớp CDlgEquipServLegend lưu control: 0xa9ca00.
+    "legend": (("Win_EquipServ_LegendRebuild",), (364, 352), {
+        "Btn_Confirm": Spec(0x294, (187, 203, 97, 32)), "Img_Equip": Spec(0x290, (204, 116, 64, 64)),
+        "Img_Item": Spec(0x2a0, (218, 40, 36, 36))}),
 }
+MOVING = {"forge": (139, 500)}  # Loại hộp có control bị game dời theo chiều dọc -> khoảng y (đơn vị gốc) được phép nằm.
 TITLES = {"bag": "Túi B", "keep": "Túi Đế Vương", "popup": "hộp Mua", "shop": "Shop J", "shop_list": "danh sách món Shop J",
-          "forge": "Nâng cấp trang bị", "artifact": "bảng Đúc lại Thần Khí"}
+          "forge": "Nâng cấp trang bị", "artifact": "bảng Đúc lại Thần Khí",
+          "legend": "bảng Đúc lại Truyền Kỳ"}
 CELL_NAMES = [f"Item_{i:02d}" for i in range(BAG_ROWS * BAG_COLS)]
 # Hộp con của Shop J lấy cỡ từ control chứa nó, không lấy cỡ trong XML riêng (500x354).
 SHOP_HOST = ("Sub_Item", (333, 34, 501, 354))
 # Hộp con -> (hộp chứa, control chứa nó, khung gốc của control đó).
-HOSTS = {"shop_list": ("shop", *SHOP_HOST), "artifact": ("forge", "Sub_Content", (118, 139, 364, 352))}
+HOSTS = {"shop_list": ("shop", *SHOP_HOST), "artifact": ("forge", "Sub_Content", (118, 139, 364, 352)),
+         "legend": ("forge", "Sub_Content", (118, 139, 364, 352))}
 # Game bỏ phần lẻ khi nhân tỷ lệ nên số nguyên lệch dưới 1 đơn vị; 0.01 là sai số float.
 ROUNDING = 1.01
 # Tỷ lệ nhỏ nhất tính tới khi suy ngược cỡ gốc: 0,5 là vùng vẽ 512x384.
@@ -200,9 +212,10 @@ function label(d, c) {
   if (!LABELS[d.kind] || !LABELS[d.kind].test(text(c.add(0x18).readPointer()))) return {};
   try { return {label: wide(c.add(0xb8).readPointer())}; } catch (_) { return {label: ''}; }
 }
+LABELS.forge = /^Btn_(Sub)?Sort\d$/;  // Chữ trên các thẻ: cùng một nút mang tên khác nhau theo thẻ lớn đang mở.
 // Từ trên xuống dưới, đúng thứ tự game thử chuột: đuôi danh sách control nằm trên.
 function controls(d) {
-  const counted = c => d.kind === 'artifact' && text(c.add(0x18).readPointer()) === 'Img_Item';
+  const counted = c => (d.kind === 'artifact' || d.kind === 'legend') && text(c.add(0x18).readPointer()) === 'Img_Item';
   const out = walk(d.ptr.add(0x24c).readPointer(), 8, 4, 2000).map(c => ({
     ...label(d, c),
     ...(counted(c) ? {material: material(c)} : {}),
@@ -346,7 +359,12 @@ class GameStalled(StopProbe):
     """Game không vẽ khung hình nào trong TIMEOUT_MS dù cửa sổ vẫn hiện: thường chỉ khựng rồi chạy tiếp."""
 
 
-ARTIFACT_NAMES = {"Btn_Confirm": "nút Đúc lại", "Img_Equip": "ô vũ khí", "Img_Item": "ô nguyên liệu"}
+CONTROL_NAMES = {
+    "artifact": {"Btn_Confirm": "nút Đúc lại", "Img_Equip": "ô vũ khí", "Img_Item": "ô nguyên liệu"},
+    "legend": {"Btn_Confirm": "nút Rèn lại", "Img_Equip": "ô đặt món", "Img_Item": "ô nguyên liệu"},
+    "forge": {"Btn_Sort3": "thẻ Truyền Kỳ", "Btn_SubSort2": "thẻ Đúc lại Truyền Kỳ"},
+    "bag": {"Btn_EquipCompose": "nút Cấp T.Bị"},
+}
 
 
 class Target(NamedTuple):
@@ -359,8 +377,8 @@ class Target(NamedTuple):
         title = TITLES[self.kind] + (f" {self.bag}" if self.bag else "")
         if self.control.startswith("Item_"):
             return f"ô #{int(self.control[5:]) + 1} {title}"
-        if self.kind == "artifact":
-            return f"{ARTIFACT_NAMES[self.control]} của {title}"
+        if name := CONTROL_NAMES.get(self.kind, {}).get(self.control):
+            return f"{name} của {title}"
         return f"{'ô SL' if self.control == 'Edt_InputNum' else 'nút'} {self.control} của {title}"
 
 
@@ -403,6 +421,12 @@ CLOSE = Target("popup", "Btn_Close")
 ARTIFACT_CONFIRM = Target("artifact", "Btn_Confirm")
 ARTIFACT_ITEM = Target("artifact", "Img_Equip")
 ARTIFACT_MATERIAL = Target("artifact", "Img_Item")
+LEGEND_CONFIRM = Target("legend", "Btn_Confirm")
+LEGEND_ITEM = Target("legend", "Img_Equip")
+LEGEND_MATERIAL = Target("legend", "Img_Item")
+FORGE_LEGEND = Target("forge", "Btn_Sort3")
+FORGE_LEGEND_REBUILD = Target("forge", "Btn_SubSort2")
+BAG_FORGE = Target("bag", "Btn_EquipCompose")
 
 
 class Frame(NamedTuple):
@@ -486,6 +510,14 @@ def _control_base(c, known, scale):
 def _in_place(c, spec, scale):
     """Control nằm đúng chỗ và đúng cỡ đã đối chiếu, tính từ góc hộp."""
     return _control_base(c, spec.rect, scale) and _near(c["rect"], [v * scale for v in spec.rect], ROUNDING)
+
+
+def _in_column(c, spec, scale, span):
+    """Như _in_place cho control bị game dời theo chiều dọc: chiều ngang và cỡ phải đúng, chiều dọc nằm trong `span`."""
+    x, _y, w, h = spec.rect
+    left, top, width, height = c["rect"]
+    return (scale > 0 and _near((left, width, height), [v * scale for v in (x, w, h)], ROUNDING)
+            and span[0] * scale - ROUNDING <= top and top + height <= span[1] * scale + ROUNDING)
 
 
 SPOT_EDGE = 0.08  # Phần của cạnh nút hoặc ô.
@@ -605,7 +637,8 @@ class Snapshot:
             raise StopProbe(f"{target} không phải control mà hộp đang dùng.")
         if not c["shown"]:
             raise StopProbe(f"{target} đang ẩn.")
-        if not _in_place(c, spec, d["scale"]):
+        span = MOVING.get(target.kind)
+        if not (_in_column(c, spec, d["scale"], span) if span else _in_place(c, spec, d["scale"])):
             raise StopProbe(f"{target} không đúng bố cục đã biết: gốc {c['base']}, đang hiện {c['rect']}.")
         return d, c
 
@@ -689,6 +722,12 @@ class Snapshot:
                    for dx, dy in ((0, 0), (-SPOT_EDGE, 0), (SPOT_EDGE, 0), (0, -SPOT_EDGE), (0, SPOT_EDGE))):
                 return (round(frame.left + frame.width * fx), round(frame.top + frame.height * fy)), None
         return None, by
+
+    def cover_at(self, target, point):
+        """Như cover() cho một điểm px màn hình nằm trong control."""
+        d, c = self.control(target)
+        frame = self.frame(target)
+        return self._cover_at(target, d, c, (point[0] - frame.left) / frame.width, (point[1] - frame.top) / frame.height)
 
     def _cover_at(self, target, d, c, fx, fy):
         x = d["pos"][0] + c["rect"][0] + c["rect"][2] * fx
@@ -992,9 +1031,9 @@ def reference_problem(snap, kind):
     return f"{TITLES[kind]} cách góc {corner} {gaps[0]:.0f}, {gaps[1]:.0f} đơn vị giao diện, khác cách bày chuẩn"
 
 
-def artifact_material(snap):
+def artifact_material(snap, target=ARTIFACT_MATERIAL):
     """(đang có, cần) của nguyên liệu Đúc lại, đọc từ chính chuỗi game đang vẽ. Không chắc thì dừng."""
-    _d, c = snap.control(ARTIFACT_MATERIAL)
+    _d, c = snap.control(target)
     data = c.get("material") or {}
     match = re.fullmatch(r"([0-9]{1,9})/([0-9]{1,6})", data.get("text") or "")
     if not match or not (data.get("item") or 0) > 0 or int(match[2]) != data.get("need") or int(match[2]) <= 0:
