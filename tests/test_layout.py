@@ -682,6 +682,9 @@ class AgentTests(unittest.TestCase):
         scene = Scene(popup=True)
         scene.add("forge", "Win_EquipServ_Main", (0, 0))  # Agent nhận loại hộp này bằng tên.
         scene.add("artifact", "Win_EquipServ_ArtifactRebuild", (10, 10))
+        scene.add("legend", "Win_EquipServ_LegendRebuild", (12, 12))
+        for control, words in zip(scene.dialogs[-3]["controls"], ("Truyền Kỳ", "Đúc lại Truyền kỳ")):
+            control.update(label=words, words=words)
         scene.add(None, "Win_Top", (5, 5), size=(20, 20), top=True)
         for i, dialog in enumerate(d for d in scene.dialogs if not d["kind"]):
             dialog["controls"] = [scene.control(dialog, i, "Btn_Khac", (1, 1, 8, 8))]

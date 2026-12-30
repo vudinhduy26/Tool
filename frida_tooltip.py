@@ -225,6 +225,7 @@ class FridaTabReader:
         self._layout = None         # LayoutReader mở trên cùng phiên Frida của tab.
         self._layout_pid = None     # PID đã thử mở; mở không được thì không thử lại tới khi đổi game.
         self._panel_notes = set()
+        self._ask_error = ""        # Vì sao lần hỏi giao diện game gần nhất không có câu trả lời.
         # Chỉ tin khung bảng thuộc tính sau khi chữ trong bảng đã khớp đúng món Lua vừa dựng, trong phiên này.
         self._panel_proven = False
         self._owners = {}           # Điểm rê -> (control, hộp, phần chữ) khi bảng khớp đúng món ở điểm đó.
@@ -271,6 +272,15 @@ class FridaTabReader:
         """Một bản chụp giao diện game (Snapshot); None nếu không hỏi được."""
         return self._ask(hwnd, lambda layout: layout.fresh())
 
+    def look(self, hwnd: int):
+        """Như snapshot() nhưng tự gắn vào game nếu cần, và không hỏi được thì ném StopProbe kèm lý do."""
+        self.ensure(hwnd)
+        self._ask_error = ""
+        snap = self.snapshot(hwnd)
+        if snap is None:
+            raise StopProbe("không hỏi được giao diện game" + (f": {self._ask_error}" if self._ask_error else ""))
+        return snap
+
     def rolls(self, hwnd: int):
         """(phiên, lần gắn, số yêu cầu tẩy game đã gửi lên máy chủ); None nếu không đếm được."""
         return self._ask(hwnd, lambda layout: layout.rolls())
@@ -297,6 +307,7 @@ class FridaTabReader:
                 self._layout = reader.layout_reader(hwnd).__enter__()
                 self._log(f"[Frida {self.tab}] đọc được khung bảng thuộc tính từ game, SHA-256 {self._layout.digest}.")
             except Exception as exc:  # Bản game lạ: câu lỗi có SHA-256.
+                self._ask_error = str(exc)
                 self._log(f"[Frida {self.tab}] không lấy được khung bảng thuộc tính từ game: {exc}. "
                           "Tự tìm bảng trên ảnh, hoặc dùng vùng đã vẽ.")
         if self._layout is None:
@@ -304,6 +315,7 @@ class FridaTabReader:
         try:
             return question(self._layout)
         except Exception as exc:
+            self._ask_error = str(exc)
             if str(exc) not in self._panel_notes:
                 self._panel_notes.add(str(exc))
                 self._log(f"[Frida {self.tab}] chưa đọc được giao diện game: {exc}")

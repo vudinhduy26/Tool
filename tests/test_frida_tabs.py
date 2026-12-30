@@ -343,7 +343,7 @@ class TuLinhTests(unittest.TestCase):
         tab = tu_linh_tab(FakeReader([T1]), hover_after_click=False)
         self.assertEqual(self.scan(tab)[0][0], "Sinh Lực + 300")
         tab = tu_linh_tab(FakeReader([T1]))
-        with patch.object(ft, "STABLE_S", 0.0), self.assertRaisesRegex(ValueError, "Chưa chọn ô món"):
+        with patch.object(ft, "STABLE_S", 0.0), self.assertRaisesRegex(ValueError, "Chưa có ô món"):
             tab._scan_item_tooltip(tab.config.current_profile(), do_hover=True)
 
     def test_real_sample_set_bonus_is_not_taken_as_item_opts(self):

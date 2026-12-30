@@ -9,7 +9,6 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 import bag_cursorless as bc
-from config import StatRule
 from tu_linh_tab import TuLinhConfig, TuLinhItemProfile, TuLinhTab
 
 HWND = 77
@@ -103,28 +102,18 @@ class InputRoutingTests(unittest.TestCase):
     def test_no_mouse_actions_never_touch_the_real_mouse(self):
         tab = make_tab()
         with patch("tu_linh_tab.click_at") as click_at, patch("tu_linh_tab.move_to") as move_to, \
-                patch("tu_linh_tab.right_click") as right_click, patch("tu_linh_tab.drag_and_drop") as drag, \
+                patch("tu_linh_tab.right_click") as right_click, \
                 patch("tu_linh_tab.press_vk") as press_vk:
             tab._click(300, 200)
             tab._right_click(310, 210)
             tab._move(320, 220)
-            tab._drag(1, 2, 3, 4)
             tab._press(ord("B"))
-        for real in (click_at, move_to, right_click, drag, press_vk):
+        for real in (click_at, move_to, right_click, press_vk):
             real.assert_not_called()
         tab._cursorless.click.assert_called_once_with((300, 200))
         tab._cursorless.right_click.assert_called_once_with((310, 210))
         tab._cursorless.move.assert_called_once_with((320, 220))
-        tab._cursorless.drag.assert_called_once_with((1, 2), (3, 4), steps=12, hold=0.06)
         tab._cursorless.key.assert_called_once_with(ord("B"), (600, 450))  # Giữa client khi chưa rê đâu.
-
-    def test_select_slot_uses_posted_right_click(self):
-        tab = make_tab()
-        tab._select_item_slot((400, 300))
-        tab._cursorless.right_click.assert_called_once_with((400, 300))
-        tab.config.select_item_right_click = False
-        tab._select_item_slot((400, 300))
-        tab._cursorless.click.assert_called_once_with((400, 300))
 
     def test_capture_clips_to_client_and_never_falls_back_to_screen(self):
         tab = make_tab()
@@ -158,87 +147,6 @@ class ScanTooltipTests(unittest.TestCase):
         tab.ocr = Mock()
         tab.ocr.recognize_image.return_value = (["Ngoại Công +20"], None, 0)
         return tab, TuLinhItemProfile(slot_point=(400, 300))
-
-class AutoLoopTests(unittest.TestCase):
-    def run_loop(self, readings, *, match_at=None):
-        cfg = TuLinhConfig(no_mouse_mode=True, click_point=(700, 700), auto_next_item=False, auto_open_forge=True,
-                           beep_on_match=False, save_match_screenshot=False, delay_after_click=0.05,
-                           delay_between_loops=0.02)
-        cfg.profiles["thanh_long"] = TuLinhItemProfile(rules=[StatRule(name="Ngoại Công")], min_matched_rules=1,
-                                                       slot_point=(400, 300))
-        tab = make_tab(cfg, cursorless=False)
-        tab.ocr = Mock()
-        order = []
-        tab._snap_game = Mock(side_effect=lambda: order.append("snap") or False)
-        tab._cursorless_session = Mock(side_effect=lambda label: order.append(("session", label)) or nullcontext())
-        tab._ensure_forge_open = Mock(side_effect=lambda snap: order.append(("forge", snap)) or True)
-        tab._select_item_slot = Mock()
-        tab._wait_real_cursor_off_game = Mock(return_value=False)
-        tab._click = Mock(side_effect=lambda x, y: order.append(("click", x, y)))
-        reads = iter(readings)
-        tab._scan_item_tooltip = Mock(side_effect=lambda prof, do_hover, previous_key=None: (next(reads), DARK, 0.1))
-        tab._update_preview = Mock()
-        tab.stop_auto = Mock()
-        tab._record_item_match = Mock()
-        tab.var_active_item = tab.var_min_matched = Mock()
-        tab._refresh_profile_header = tab._refresh_rules_tree = Mock()
-        tab.lbl_status = Mock()
-        with patch("tu_linh_tab.enable_thread_dpi_awareness"), patch("tu_linh_tab.bring_window_to_front") as front:
-            tab._auto_loop()
-        front.assert_not_called()
-        return tab, order
-
-    def test_snaps_before_session_and_stops_when_clicks_change_nothing(self):
-        tab, order = self.run_loop([["Lực Đạo +5"]] * 10)
-        self.assertEqual(order[:3], ["snap", ("session", "[Tứ Linh]"), ("forge", False)])
-        self.assertEqual([o for o in order if o[0] == "click"], [("click", 700, 700)] * 3)
-        reason = tab.stop_auto.call_args.args[0]
-        self.assertIn("OPT đọc được không đổi", reason)
-        tab._record_item_match.assert_not_called()
-
-    def test_changing_reads_keep_rolling_until_match(self):
-        tab, order = self.run_loop([["Lực Đạo +5"], ["Thể Phách +3"], ["Lực Đạo +5"], ["Ngoại Công +20"]])
-        self.assertEqual(len([o for o in order if o[0] == "click"]), 3)
-        tab.stop_auto.assert_not_called()
-        tab._record_item_match.assert_called_once()
-
-
-class ForgeOpenTests(unittest.TestCase):
-    def test_bag_key_not_working_stops_before_any_click(self):
-        tab = make_tab(TuLinhConfig(no_mouse_mode=True, cap_tb_point=(500, 500)))
-        tab._find_template_on_screen = Mock(return_value=None)
-        with tempfile.TemporaryDirectory() as tmp, patch("tu_linh_tab.TEMPLATES_DIR", Path(tmp)):
-            (Path(tmp) / "bag_title.png").write_bytes(b"x")
-            with patch("tu_linh_tab.time.sleep"), self.assertRaisesRegex(ValueError, "chưa thấy Túi B"):
-                tab._ensure_forge_open(snap=False)
-        tab._cursorless.key.assert_called_once()
-        tab._cursorless.click.assert_not_called()
-
-    def test_forge_panel_missing_after_posted_clicks_stops(self):
-        tab = make_tab(TuLinhConfig(no_mouse_mode=True, cap_tb_point=(500, 500), truyen_ky_point=(510, 510),
-                                    duc_lai_point=(520, 520)))
-        tab._find_template_on_screen = Mock(return_value=None)
-        with tempfile.TemporaryDirectory() as tmp, patch("tu_linh_tab.TEMPLATES_DIR", Path(tmp)):
-            (Path(tmp) / "forge_title.png").write_bytes(b"x")
-            with self.assertRaisesRegex(ValueError, "chưa thấy bảng Nâng cấp"):
-                tab._ensure_forge_open(snap=False)
-        self.assertEqual([c.args[0] for c in tab._cursorless.click.call_args_list],
-                         [(500, 500), (510, 510), (520, 520)])
-
-    def test_bag_title_target_reads_client_fraction_config(self):
-        tab = make_tab()
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "bag_config.json"
-            path.write_text(json.dumps({"coordinate_space": "client_fraction_v1", "bag_title_target": [0.5, 0.25]}),
-                            encoding="utf-8")
-            with patch("tu_linh_tab.BAG_CONFIG_PATH", path), \
-                    patch("tu_linh_tab.get_physical_client_rect", return_value=CLIENT), \
-                    patch("tu_linh_tab.find_tngh_game_hwnd", return_value=HWND):
-                self.assertEqual(tab._bag_title_target(), (600, 250))
-            path.write_text(json.dumps({"bag_title_target": [1488, 533]}), encoding="utf-8")
-            with patch("tu_linh_tab.BAG_CONFIG_PATH", path):
-                self.assertEqual(tab._bag_title_target(), (1488, 533))
-
 
 class ConfigTests(unittest.TestCase):
     def test_no_mouse_mode_round_trips_and_defaults_off(self):

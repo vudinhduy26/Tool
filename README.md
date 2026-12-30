@@ -134,7 +134,12 @@ Dựng lại trên máy có Python 3.12 x64 (`py -3.12-64`), Internet và Visual
 
 > **Đọc bằng Frida (PR #18):** tab Tứ Linh và Vũ Khí đọc OPT và kỹ năng từ chuỗi chữ của game qua hook Frida chỉ đọc, không dùng OCR. Cần mở tool bằng quyền Admin. Đọc thiếu, ra kết quả cũ sau khi bấm, mất hook hoặc sai PID thì tool dừng, không bấm tiếp. Ảnh chụp vùng quét chỉ dùng để xác nhận tooltip đang hiện.
 
-Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `Cấp T.Bị` → `Truyền Kỳ` → `Đúc lại Truyền Kỳ` → tẩy lần lượt từng món Tứ Linh → xong món này tự click phải đổi sang món tiếp theo**.
+Tool tự động chạy trọn quy trình: **kiểm tra bảng → mở phần còn thiếu (Túi `B` → `Cấp T.Bị` → `Truyền Kỳ` → `Đúc lại Truyền Kỳ`) → tẩy lần lượt từng món Tứ Linh → xong món này tự click phải đổi sang món tiếp theo**.
+
+- **Vị trí lấy từ game:** Túi B, bảng Đúc lại Truyền Kỳ, nút **Rèn lại** và ô đặt món đều đọc từ bố cục của game, không cần ảnh mẫu và không cần chọn điểm. Bảng đang mở thì tool không bấm `B`, không kéo túi, không bấm `Cấp T.Bị` (nút này là nút bật/tắt, bấm lần nữa sẽ đóng bảng). Thiếu bảng nào thì mở đúng bước đó và xem lại rồi mới sang bước sau; không mở được thì dừng và ghi bảng cần mở.
+- **Món tìm theo tên:** tool đọc tên món trong Túi B từ bộ nhớ game. Có hai món cùng tên thì cần chọn ô để chỉ món nào. Ô đã chọn chứa món khác tên thì tool tìm lại theo tên, không thấy thì dừng.
+- **Trước mỗi lần Rèn lại:** đúng món phải đang nằm trong ô đúc, OPT chưa đổi kể từ lần đọc, và món chưa đạt bộ lọc. Món đã đạt thì không bao giờ bấm tiếp.
+- **`Rèn lại dự phòng`** chỉ dùng khi giữa nút bị che, và điểm đã chọn phải nằm trong nút thật. Điểm nằm ngoài nút thì bị bỏ qua, có ghi log.
 
 ### Bước 1: Thiết lập bộ OPT riêng cho từng món (Mục 1 & Mục 3)
 - Tick chọn những món muốn tẩy trong 4 món:
@@ -145,21 +150,22 @@ Tool tự động chạy trọn quy trình: **Kiểm tra Túi `B` → bấm `C�
 - Click vào tên từng món để chỉnh bộ OPT riêng, **`Số dòng tối thiểu cần đạt`**, **`Giá trị >=`** và **`Bắt buộc`** cho món đó.
 - Tick **`Xong món này tự chuyển món tiếp theo`** để tool tự roll hết tất cả các món đã tick.
 
-### Bước 2: Kiểm tra thao tác mở & đọc OPT xanh (Mục 2)
-- Các tọa độ chuẩn (`Cấp T.Bị`, `Truyền Kỳ`, `Đúc lại TK`, `Rèn lại`, 4 ô món Tứ Linh) đã được lưu sẵn theo hệ tọa độ tương đối.
-- Bấm **`Test mở Đúc lại`** để kiểm tra tool tự mở bảng `Đúc lại Truyền Kỳ`.
-- Bấm **`Test đọc`** để kiểm tra tool tự trỏ chuột vào ô Tứ Linh, đợi tooltip hiện và cắt riêng **5 dòng OPT xanh lá** (tự bỏ dòng xanh dương cố định `Thể Phách + 142 / Căn Cốt + 142`, bỏ ngọc khảm và bỏ bảng `Thuộc tính bộ` bên phải).
+### Bước 2: Kiểm tra trước khi chạy (Mục 2)
+- Bấm **`Test mở Đúc lại`**: bảng đang mở thì tool chỉ báo đã mở, không bấm gì.
+- Bấm **`Test đọc`**: tool tìm món theo tên, rê vào ô đó và ghi ra tên món cùng các dòng OPT. Nút này không bấm Rèn lại.
+- Bấm **`Test Click`**: tool đọc món trước, món đã đạt bộ lọc thì không bấm; chưa đạt thì Rèn lại thật **một lần** (tốn nguyên liệu).
 - Bấm **`BẮT ĐẦU TỨ LINH (F5)`** để chạy tự động cả 4 linh! Khi trúng món nào, tool sẽ kêu bíp, tự lưu ảnh vào thư mục `matches/` rồi tự click phải sang món kế tiếp.
 
 ### Bước 3 (thử nghiệm): Không chiếm chuột (rê ảo + click ngầm + WGC)
 > **Rủi ro tài khoản:** giống Túi B và tab Vũ Khí, chế độ này gắn Frida vào `xajh.exe` (có Perfect Protector). Chỉ dùng trên game/server bạn tự quản lý. Cần cài `requirements-hook.txt` và `requirements-wgc.txt`, chạy tool cùng mức quyền Admin với game.
 
-- Tích **`Không chiếm chuột (rê ảo + click ngầm + WGC)`** ở khung **Tốc độ & Tự nhường chuột** (mặc định tắt). Cơ chế dùng chung với Túi B: rê vào ô Tứ Linh bằng vị trí giả của hook; click **Rèn lại**, **Xác nhận**, chuột phải chọn món, kéo bảng bằng `PostMessage`; phím `B` bằng `WM_KEYDOWN/WM_CHAR/WM_KEYUP`; mọi ảnh chụp (tooltip, tìm tiêu đề Túi B/Nâng cấp) bằng WGC theo HWND game. Tool không ẩn mình, không đưa game lên trước, bỏ **Tự nhường chuột**.
-- Khi chế độ đang bật, các nút **`Test đọc`**, **`Test mở Đúc lại`**, **`Test Click`** chạy ngầm, mỗi nút gắn hook rồi gỡ khi xong. Thử theo thứ tự đó trước khi chạy F5. Lưu ý **`Test Click`** bấm Rèn lại thật một lần, như khi tắt chế độ.
+- Tích **`Không chiếm chuột (rê ảo + click ngầm + WGC)`** ở khung **Tốc độ & Tự nhường chuột** (mặc định tắt). Cơ chế dùng chung với Túi B: rê vào ô Tứ Linh bằng vị trí giả của hook; click **Rèn lại**, **Xác nhận**, chuột phải chọn món bằng `PostMessage`; phím `B` bằng `WM_KEYDOWN/WM_CHAR/WM_KEYUP`; ảnh chụp tooltip bằng WGC theo HWND game. Tool không ẩn mình, không đưa game lên trước, bỏ **Tự nhường chuột**.
+- Khi chế độ đang bật, các nút **`Test đọc`**, **`Test mở Đúc lại`**, **`Test Click`** chạy ngầm, mỗi nút gắn hook rồi gỡ khi xong. Thử theo thứ tự đó trước khi chạy F5. Lưu ý **`Test Click`** bấm Rèn lại thật một lần nếu món chưa đạt, như khi tắt chế độ.
 - Khi game không nhận một bước ngầm, tool dừng thay vì tẩy mù:
   - Trước mỗi lần đọc, chuột ảo đứng ở nút Rèn lại để chụp ảnh nền, rồi mới rê vào ô món. Rê 3 lần mà tooltip không đổi thì tool dừng và không bấm Rèn lại nữa.
   - Click ngầm Rèn lại 3 lần liền mà OPT đọc được không đổi thì tool dừng (game có thể không nhận click, đang hiện hộp xác nhận hoặc hết nguyên liệu).
-  - Bấm phím B ngầm mà không thấy Túi B, hoặc click ngầm Cấp T.Bị → Truyền Kỳ → Đúc lại mà không thấy bảng Nâng cấp trang bị, thì tool dừng trước khi bấm Rèn lại.
+  - Bấm một bước mở bảng mà game không mở thì tool dừng ngay ở bước đó, không bấm bước sau và không bấm Rèn lại.
+  - Câu lỗi ghi rõ **chuột ảo của tool** hay **chuột thật** đã bấm, và game đã gửi yêu cầu rèn lên máy chủ hay chưa.
   - Chuột thật nằm trên cửa sổ game thì tool tạm không rê/đọc/bấm Rèn lại cho tới khi chuột rời đi.
 - Chế độ này dùng chung một phiên hook với Túi B: đang chạy F7 không chiếm chuột thì không bấm thử/chạy được Tứ Linh không chiếm chuột, và ngược lại.
 
